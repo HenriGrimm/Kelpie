@@ -1,0 +1,529 @@
+# Tern: plan
+
+> Working name **Tern** (a seabird that dives for minnows). A local, open-source, voice-driven desktop agent for Apple Silicon.
+> Standalone repo; reuses code from Minnow (port from Minnow `27dca8151`).
+> Status: plan **v3**, 2026-12-17. v2 was reviewed independently; that review's findings are folded in and listed in Appendix A.
+> Targets: Apple Silicon Macs with **24, 32, 64 and 128 GB**, macOS 14+. Windows and Linux later.
+> Background research: [research/skydive.md](research/skydive.md).
+
+## 0. Goals
+
+1. You say (or type) what you want, and Tern does it on your Mac, fast enough that it feels like delegation, not supervision.
+2. **Fully local by default.** No account, no cloud, no telemetry. The only optional extra is pointing Tern at a bigger machine on your own network.
+3. **Each tier gets a tuned stack.** We optimize for the 24 GB MacBook Air as hard as for the 128 GB Max, because that is where most users are.
+4. Open source and scriptable (MCP server, CLI). It learns how you work.
+
+Non-goals for v1: wake word, open-mic listening, Windows/Linux, App Store distribution (impossible: Tern needs Accessibility and global input, which the sandbox forbids), untrusted plugins.
+
+## 1. What we are matching
+
+OpenAI Skydive (shipped 2026-12-14):
+- **Voice:** goes straight into the model as audio tokens.
+- **Screen:** a live video stream of the desktop, not one screenshot per action.
+- **Model:** GPT‑6.1 "Terra"-class.
+- **Speed:** OpenAI claims 10–26× faster than its earlier computer use.
+- **Cursor:** its own, separate from yours.
+- **Safety:** a pause before sends and deletes, plus a two-tier real-time safety monitor.
+- **Privacy:** screen and audio are not retained.
+- **Limits:** cloud-only, Mac-only, region-locked, about 5 hours a week on the $100 plan.
+
+Full notes are in [research/skydive.md](research/skydive.md).
+
+**Our openings:**
+- local and private;
+- no usage caps;
+- open and scriptable;
+- remembers you;
+- teach by demonstration;
+- AX-first precision.
+
+## 2. Core bet: AX-first, vision as fallback
+
+A local STT → LLM → control loop is only about a third of the system. The rest is:
+- perception;
+- a signed action executor;
+- grounding;
+- turn-taking and settle detection;
+- deterministic safety;
+- an overlay;
+- a model manager.
+
+Perception leads with the macOS accessibility (AX) tree:
+- The Offstage audit ran the same Qwen3.8‑27B weights two ways: **16.7%** as pure vision, **91.7%** in a hybrid harness (a 12-task suite, self-reported, but every source points the same way).
+- A pruned AX tree costs hundreds of tokens and no vision-encoder pass.
+- Pressing element `#42` never misses by 4 pixels.
+
+Vision (crops, not full screens) is for canvases, games and apps with broken AX.
+
+## 3. Hardware tiers
+
+### 3.1 What limits each tier
+
+- **Memory: what Tern may keep resident** next to the user's browser, Slack and IDE, which typically use 8–16 GB. macOS lets the GPU wire about 75% of RAM by default (community-measured). The model manager enforces Tern's budget.
+- **Bandwidth: decode speed.**
+  - Base M-series chips: about 100–150 GB/s.
+  - Pro: about 270 GB/s.
+  - Max: about 400–600 GB/s.
+  - Decode speed scales with bandwidth divided by the bytes of *active* weights, which is why 3B-active MoE models win wherever they fit.
+- **Prefill: the real constraint on base chips.** A 9B Q4 model on a base M2 prefills at roughly **140–180 tok/s** (reviewer estimate; Phase 0 measures it on day 1). At that rate:
+  - An uncached 1,200-token observation takes about 7–8 s.
+  - A full-resolution screenshot takes about 4k image tokens on a 13" Air and about 14k on a 5K display, which is tens of seconds.
+  - So the small tiers depend on **append-only diffs of 150 tokens or fewer per step, and cropped images** (§3.3).
+
+### 3.2 Tier mapping
+
+Tier selection uses detected RAM, chip and a 20 s first-run calibration (prefill and decode tok/s, grounder latency). Users can override it.
+
+| RAM | Profile |
+|---|---|
+| 16 GB, 18 GB | Not supported in v1. "Lite" is planned (§8, Later). A **LAN endpoint** (§5.10) works today. |
+| 24 GB | **Compact** |
+| 32 GB, 36 GB | **Standard** |
+| 48 GB | Standard+ (Standard, plus a resident grounder and 64k context) |
+| 64 GB | **Pro** |
+| 96 GB, 128 GB, 192 GB+ | **Max** |
+
+(No M1 configuration offers 24 GB. The Compact tier floor is base M2, M3, M4 or M5.)
+
+### 3.3 Per-tier stacks
+
+These are **default candidates**. Phase 0 locks them per tier. Memory is resident at the stated quantization and includes the vision encoder (mmproj, about 0.6–1.2 GB), the vision compute buffer, KV cache and Electron (about 0.6 GB).
+
+| | **Compact (24 GB)** | **Standard (32 GB)** | **Pro (64 GB)** | **Max (128 GB)** |
+|---|---|---|---|---|
+| Tern resident budget | **≈ 10 GB** | **≈ 14 GB** | **≈ 30 GB** | **≈ 55 GB** |
+| STT + VAD | Silero VAD + Parakeet, **chosen by locale, not tier** (110M for English, 0.6B v3 for 25 European languages, another model for CJK), CPU | same | same | same |
+| Driver (plans and acts over AX) | **One 8–9B VLM, Q4, that drives *and* grounds.** Candidates: Qwen3.5‑9B, GUI‑Owl‑1.5‑8B (MIT), offstage macos‑agent‑9b (Apache 2.0) | 8–9B VLM, Q4 | **Qwen3.6‑35B‑A3B** MoE, Q4 | Qwen3.6‑35B‑A3B Q6, or **Qwen4‑35B‑A3B** Q4 (≈57B total parameters ≈ 32 GB; license to be verified) |
+| Grounder | the driver | dedicated **4B**, Q4, on demand. Candidates: Holo‑3.1‑4B (Apache 2.0), macos‑ground‑v2 (MIT), GUI‑Owl‑1.5‑4B (MIT) | the driver if Phase 0 shows it grounds well enough (saves ≈ 6.5 GB); else an 8B grounder, Q4 | 8–9B grounder, Q8 |
+| Thinker (escalation) | driver in thinking mode, then a LAN endpoint, then ask | same | driver in thinking mode | **Qwen3.8‑27B** Q4, warm |
+| Context per task | 16k, KV q8 | 32k | 64k | 128k |
+| Max image tokens per vision step | **768** (focused-region crop) | 1,024 | 1,536 | 2,048 |
+| Residency | driver warm; unloaded after 10 min idle; prompt cache persisted to disk (`--slot-save-path`); preload on hotkey | driver warm; grounder on demand | all warm | all warm |
+| TTS (optional) | macOS system voice | system voice | system voice / Kokoro (optional download, §4) | same |
+| Speed mode default | Balanced | Balanced | Fast | Fast |
+| **Targets** (Phase 0 validates or revises) | AX step ≤ 2 s · vision step ≤ 7 s · cold first action ≤ 8 s · ≥ 40% of the eval suite | ≤ 1.5 s · ≤ 4 s · ≤ 5 s · ≥ 50% | ≤ 1 s · ≤ 2.5 s · ≤ 3 s · ≥ 60% | ≤ 0.7 s · ≤ 2 s · ≤ 2 s · ≥ 70% |
+
+**Excluded:** a 35B‑A3B at 3-bit on 32 GB (≈15 GB). It breaks the budget once the user's apps are open. It can come back later as a "dedicated machine" profile.
+
+### 3.4 Making the small tiers fast
+
+These apply to every tier, and the small tiers can't ship without them.
+
+1. **Prompt layout is append-only.**
+   - Order: `system (fixed)` → `task request` → `app context` → `observation₀` → `action₁` → `diff₁` → `action₂` → …
+   - Memory snippets go in once, right after the request, before any observation.
+   - Never rewrite the middle. Compact the history only when the hard cap is hit, as one summarize-and-restart.
+   - Each step then prefills only its new diff (≈ 50–150 tokens).
+2. **Speculative prefill only of what won't change.**
+   - On hotkey down: load the model, take the AX snapshot, prefill the `system` prefix.
+   - The request is appended once the transcript is final.
+   - Qwen3.5/3.6 are hybrid linear-attention models whose KV cache can't be rolled back, so we never prefill partial transcripts. Phase 0 tests llama.cpp context checkpoints. If they work, speculative prefill of the request returns as an optimization.
+3. **Compact observations.**
+   - Focused window, interactive elements only, viewport-pruned, collapsed lists (`… 214 more rows`), truncated labels.
+   - A hard token cap per tier (Compact: 800 for the first observation).
+   - For large trees, a `find "<query>"` action instead of a full dump.
+4. **Images are crops.**
+   - Vision steps send the focused region or window, downscaled to the tier's image-token cap.
+   - The grounder gets a crop around the candidate area, never the full screen.
+5. **A grammar-constrained action language** (§5.4): about 5–15 tokens per action, never malformed.
+6. **Fast paths with no LLM:** app launch, URL open, common hotkeys, media keys, learned routines.
+7. **Batching:** up to 4 actions per call, each verified. No reasoning text on the fast path.
+
+## 4. Product, licensing, reuse
+
+**Standalone, with a Minnow bridge.** Tern is an always-on menu-bar utility. Users grant Accessibility and Screen Recording to a small, auditable driver, not an IDE. Tern exposes an **MCP server**, so Minnow and Claude Code get desktop control. It can also use Minnow, LM Studio or any OpenAI-compatible endpoint as an engine.
+
+**License: Apache‑2.0 (proposed, not yet decided).**
+- **Relicensing ported Minnow code (AGPL‑3.0):** all commits are Henri's (three aliases), from AI agents, or from Cursor, except one. The outside commit is Bohdan Kikot's #1244, which only touches `server/providers/sanitize-completion-body.js`, `server/tools/builtin-catalog.js` and `src/chat/build-api-messages.ts`. None of those are in the port list.
+- **GPL trap:** Minnow's Kokoro path uses the `phonemizer` npm package. It is labelled Apache‑2.0 but is **eSpeak NG (GPL‑3.0) compiled to WASM**. Tern doesn't bundle it. The default TTS is the macOS system voice; Kokoro stays an optional, separately downloaded add-on, until the grapheme-to-phoneme (G2P) step is replaced with a permissively licensed one.
+- **Models:** profile defaults must be Apache‑2.0, MIT or CC‑BY‑4.0 (Parakeet: attribution in About). No CC‑BY‑NC (Holo4‑27B is out). Qwen4's license is checked before adoption. A CI check runs every profile's model against a license allowlist.
+
+## 5. System design
+
+### 5.1 Processes and trust boundaries
+
+```
+┌──────────── Tern.app (Electron, menu bar) ────────────────────┐
+│ HUD: non-activating panel · agent cursor · highlights · cards │
+│ Mic capture · text box · settings · onboarding                │
+└──────────┬────────────────────────────────────────────────────┘
+           │ utility process
+┌──────────▼──────────────── tern-core (Node) ──────────────────┐
+│ Voice (VAD, STT, [TTS]) · Agent loop · Safety classifier      │
+│ ModelManager + engines (signed llama-server) · BYO endpoint   │
+│ Routines · memory · audit log · MCP server · CLI · logging    │
+└──────────┬────────────────────────────────────────────────────┘
+           │ XPC (Mach service), peer code-signing requirement = Tern Team ID
+┌──────────▼──── TernDriver (Swift, signed launchd agent) ──────┐
+│ AX · CGEvent (tagged source) · Carbon hotkeys · ScreenCaptureKit│
+│ NSWorkspace · vetted script library · permission status       │
+│ FLOOR RULES ENFORCED HERE TOO · dead-man switch               │
+└────────────────────────────────────────────────────────────────┘
+```
+
+- **The driver is its own launchd agent** so that macOS attributes TCC grants (Accessibility, Screen Recording, Automation) to it, not to Electron.
+  - Packaging: `Tern.app/Contents/Library/LaunchAgents/com.tern.driver.plist` with `BundleProgram` pointing at the embedded `TernDriver.app`, registered with `SMAppService.agent(plistName:)`, and `MachServices` for XPC.
+  - A **Phase 0 signed spike** proves three things before anything else is built on it:
+    - grant attribution;
+    - grants surviving updates;
+    - the re-grant flow.
+- **No confused deputy.** A unix socket with mode 0600 would let *any* process running as the user (an npm postinstall script, for example) borrow Tern's Accessibility and Screen Recording powers. So:
+  - The driver speaks **XPC only**, with `setCodeSigningRequirement` pinned to Tern's Team ID and the bundle id of tern-core's host.
+  - **Floor rules (§5.5) are enforced inside the driver as well as in core.** A compromised or buggy core can't drive TCC prompts, password managers or secure fields.
+- **Dead-man switch.** If the XPC peer disappears, the driver releases held keys and mouse buttons, stops capture and cancels the task. On launch it also restores any AX flags it set (§5.3).
+- **Electron:** about 0.5–0.7 GB across its processes. That is counted in the budgets above. If the 24 GB tier is squeezed, a native or Tauri shell is reconsidered *before* the launch, not after. The HUD is a non-activating `type: 'panel'` window, so it never steals focus from the target app.
+
+### 5.2 Driver protocol (v0, over XPC)
+
+All coordinates are global points with a top-left origin. They may be negative, and displays can have mixed scale factors.
+
+| Method | Notes |
+|---|---|
+| `permissions.status` / `permissions.open(kind)` | Accessibility, Screen Recording, Automation per app, Input Monitoring (only if modifier-only push-to-talk is enabled). |
+| `apps.*` | List, frontmost, activate, open by bundle id. URLs go through the safety scheme allowlist. |
+| `ax.snapshot({scope, maxTokens, viewportOnly})` | AX messaging timeout of **250 ms** per app, batched attribute reads, viewport pruning. Each node carries id, role, subrole, label, value (redacted for secure fields), enabled, focused, actions, frame and a **fingerprint** (role + label + path). |
+| `ax.diff(since)` / `ax.find(query)` | Incremental observations; search instead of a full dump. |
+| `ax.perform(id, action)` | Re-validates the fingerprint first. Recycled table rows and web nodes fail closed and trigger a re-observe. If `AXPress` has no effect, falls back to an occlusion-checked click at the element's frame center. |
+| `ax.setValue(id, text)` | Verifies the value stuck. React and Electron inputs often drop it, so it falls back to focus + paste. |
+| `ax.select(id, range)`, `ax.showMenu(id)`, `ax.menu(path[])` | Text selection, context menus (AXShowMenu) and menu-bar paths. |
+| `input.click/drag/scroll/keys/type` | A private `CGEventSource` with a Tern `eventSourceUserData` tag, so Tern's own events are filtered out of user-activity detection. The cursor is saved and restored around clicks. Drags are stepped. Keys are mapped through `UCKeyTranslate` for the current layout. Text goes through clipboard paste (saved and restored) when an IME is active or the layout is non-US. Refused if the **target** process holds secure input (`kCGSSessionSecureInputPID`) or the focused element is secure. |
+| `screen.frame({region, maxImageTokens})` | ScreenCaptureKit stream at reduced resolution with a small queue, running only during tasks. Tern's own windows are excluded with `SCContentFilter`, because `setContentProtection` no longer hides windows from ScreenCaptureKit on macOS 15.4+. |
+| `screen.settle({timeoutMs})` | Quiet AX events plus a frame-change metric that masks known-animating regions (video, spinners), with a hard timeout. Spaces switches add an animation allowance. |
+| `events.subscribe` | AX notifications; *untagged* (real user) mouse and key activity; hotkeys; display, sleep, lock and fast-user-switch events. |
+| `script.run(libraryId, params)` | **No free-form AppleScript** (§5.5). Only vetted, parameterized scripts from the library. |
+| `clipboard.save/restore/set` | Used by paste-typing; access is logged. |
+
+### 5.3 Browsers: likely more than half of all tasks
+
+The plan needs a dedicated browser path, because web AX trees are huge and full of recycled nodes.
+
+- **Phase 1:**
+  - Safari, Chrome and Arc via AX with **viewport pruning and `ax.find`**.
+  - `AXEnhancedUserInterface` is set only for the task's duration and unset afterwards (it slows Chrome and confuses window managers).
+  - It is never touched while VoiceOver is running; `AXManualAccessibility` is used for Electron apps.
+- **Phase 2:** an optional **Tern browser extension** (Chrome and Safari) over native messaging.
+  - It gives a compact, semantic DOM observation (forms, links, buttons, landmarks) and reliable actions on the *user's own* profile.
+  - That profile can't be driven over CDP: Chrome 136+ blocks remote debugging on the default profile.
+- **URL safety:** see §5.5 (scheme allowlist, exfiltration check).
+
+### 5.4 Action language
+
+One action per line, grammar-constrained:
+
+```
+press #42                      # AXPress (fingerprint-checked)
+set #17 "Q4 report"            # AXSetValue, verified, falls back to paste
+type "hello"                   # keystrokes/paste into focus (no raw newlines; use key return)
+key cmd+shift+4
+menu "File > Export…"
+select #17 0..5                # text selection
+context #42                    # AXShowMenu
+click "blue Export button"     # → grounder on a crop → hit-test → input.click
+click 812,430                  # vision steps only; hit-tested to an AX element before classifying
+scroll #9 down 3
+drag #3 -> #11
+find "Subject field"           # search the AX tree instead of dumping it
+open_app "com.tinyspeck.slackmacgap"
+open_url "https://…"           # scheme allowlist + exfiltration check
+script "finder.rename_sequence" folder="~/Desktop" pattern="trip-{nn}"
+shortcut "Make GIF"            # user's own Shortcuts; always confirmed
+wait 500
+ask "Which Dana — Dana Ruiz or Dana Lee?"
+done "Sent the draft to Dana"
+```
+
+The same actions are exposed as MCP tools with JSON arguments; the DSL is Tern's internal, token-cheap encoding. External MCP callers go through the same classifier and floor.
+
+### 5.5 Safety (deterministic: identical on every tier)
+
+The classifier runs in tern-core **after the model and before the driver**. The floor is enforced again in the driver. Ported from Minnow's `src/lib/permissions.mjs` (`classifyToolCall`, `decidePermission`), with desktop branches.
+
+**Resolve what an action will actually do before classifying it:**
+- **Key actions:** Return, Enter, Space, ⌘Return and ⌘⌫ are resolved against the focused element and the window's `AXDefaultButton`/`AXCancelButton`. If Return would fire "Delete", "Replace", "Don't Save" or "Send", that is the action being classified.
+- **Coordinate clicks:** hit-tested to an AX element and classified by its label and role. With no element in a risk app, Tern confirms.
+- **Per-app shortcut table:** for example ⌘Return sends in Mail, Return sends in Slack and Messages composers, ⌘⌫ moves to Trash in Finder, ⌘Q quits.
+- **Localized risk word lists** (send/senden/envoyer/送信 …), which ship with the STT locales.
+
+**Risk classes under Auto (the default):**
+
+| Class | Examples | Behavior |
+|---|---|---|
+| Reversible, local | navigation, typing into a non-sending field, selection, opening apps | proceed |
+| Reversible, notable | bulk file moves and renames, Settings toggles, Shortcuts | confirm card. The countdown auto-proceeds **only here** |
+| Irreversible or external | send, post, submit, reply; delete or empty trash; purchase or pay; anything typed into a terminal; installs | confirm card, **explicit yes required, even in Full mode** |
+| Floor | below | always denied, in core *and* the driver |
+
+**The floor:**
+- Typing into secure fields or targets holding secure input.
+- Acting in password managers or Keychain Access.
+- Clicking in **TCC, SecurityAgent, UserNotificationCenter, or the Privacy & Security / Login Items settings** (no self-granting).
+- Touching Tern's own config, logs or app bundle, through any app, including terminals and editors.
+- `script` entries outside the vetted library.
+- URL schemes outside the allowlist (`http`, `https`, `mailto`, plus per-app schemes the user enabled).
+- Disabling the audit log.
+- Apps on the user's per-app deny list.
+
+**Exfiltration:**
+- After a task has read content from a sensitive app (mail, messages, notes, files), navigation to a domain the user didn't name, or pasting into a different app, requires confirmation.
+- Clipboard writes are logged.
+
+**Confirmation UX** (it must not be approvable by accident):
+- The card is a non-activating panel, so focus stays in the target app.
+- It shows the transcript of the request and the **key values**: recipient, count, amount and destination.
+- **Approve:** a dedicated approval hotkey registered only while the card is up, or **voice only while push-to-talk is held**, repeating the verb ("send it", "delete them").
+- Plain Return never approves, because it goes to the target app.
+
+**Interrupts:**
+- **Stop:** a Carbon hotkey registered only during tasks, so it works even while another app holds secure input, unlike Esc monitoring. Esc twice works as a secondary stop.
+- **Real user activity** (untagged mouse or key events) pauses the task.
+- **Resume:** press the hotkey again. There is no "say continue" open mic.
+
+**Prompt injection:**
+- On-screen and AX text enters the prompt as quoted data.
+- Actions must serve the user's stated request.
+- An injection eval suite gates releases.
+
+**Voice misfires:**
+- No open mic: listening happens only while the hotkey is held or toggled on.
+- STT hotwords bias recognition toward contacts' names (sherpa-onnx hotwords).
+- Destructive verbs always go to a confirm card that shows the transcript.
+
+### 5.6 Hotkeys
+
+- **Default push-to-talk:** ⌃⌥Space via Carbon `RegisterEventHotKey`. It gets press *and* release events (`kEventHotKeyPressed`/`Released`) with no extra permission. ⌃Space is avoided because it is macOS's input-source switch.
+- **Optional modifier-only push-to-talk** (for example right ⌥) needs a listen-only event tap and therefore **Input Monitoring**. It is opt-in, with its own onboarding step.
+- **macOS 15+** rejects Option/Shift-only Carbon hotkeys, so the picker validates combinations.
+
+### 5.7 ModelManager
+
+- **Profiles** (`profiles/*.json`). Each declares role, pinned artifact plus SHA-256, quantization, measured resident bytes (weights + mmproj + compute buffers + KV at cap), context, residency (`pinned | warm | on-demand`) and engine flags.
+- **Engines:**
+  - **Signed, bundled llama.cpp `llama-server` binaries** (MIT), one per resident model, on 127.0.0.1 with a per-boot key.
+  - Prompt-cache slots are persisted to disk so a cold start doesn't lose the system prefix.
+  - Phase 0 benchmarks MLX; if it wins clearly on a tier, it becomes a second engine.
+  - Minnow's runtime fork-downloader is **not** ported.
+- **Reuse before load:** detect LM Studio, Ollama or Minnow already serving a compatible model and use it. Import weights LM Studio already downloaded instead of downloading twice.
+- **Memory pressure** (dispatch memory-pressure source, via the driver):
+  - On *warning*: unload on-demand models.
+  - On *critical*: drop to the next-lower profile until idle, and tell the user.
+  - Watch for latency spikes from mmap'd weights being evicted, and measure them on the floor machine. Wire the driver model if it matters.
+- **Downloads:** resumable, SHA-pinned, disk-space checked; optional models (thinker, Kokoro) are deferred until first use. Approximate first-run size:
+
+  | Tier | Download |
+  |---|---|
+  | Compact | ≈ 6.5 GB |
+  | Standard | ≈ 10 GB |
+  | Pro | ≈ 22–28 GB |
+  | Max | ≈ 50 GB |
+
+- **Thermals and battery:** on battery or under thermal pressure, use Balanced mode and shorter idle timeouts. The fanless Air is the realistic worst case.
+
+### 5.8 Context, memory, routines
+
+- **Per-task context:** append-only (§3.4); summarize-and-restart only at the cap.
+- **Long-term memory:** local and opt-out. People, folders, app preferences and phrasing, stored with local embeddings (ported from Minnow). At most 300 tokens, inserted once per task.
+- **Routines (teach by demonstration):**
+  - Record yourself once. Driver events, AX fingerprints and frames are captured (building on Minnow's Fluid capture).
+  - Tern turns the recording into a parameterized routine.
+  - Replays are deterministic, and the LLM only fills parameters and recovers from drift.
+  - This is the biggest speed win on small tiers.
+
+### 5.9 End-to-end walkthrough (Compact, 24 GB)
+
+**"Rename the screenshots on my Desktop to trip-01, trip-02…"**
+
+1. **Hotkey down** (⌃⌥Space). The driver starts mic capture via Tern.app, ModelManager preloads the driver model if it was idle (SSD plus Metal init plus the restored prompt-cache slot), and the driver snapshots the frontmost app.
+2. **Speech streams in** (16 kHz PCM → sherpa-onnx child process on the CPU), producing partials. The `system` prefix is already in the cache.
+3. **Hotkey up.** The final transcript arrives about 150–300 ms later. The fast-path matcher finds no match.
+4. **Decide.** The prompt is `system` (cached) + request + memory snippet + observation (≤ 800 tokens). The driver emits `open_app "com.apple.finder"` / `key cmd+shift+d`.
+5. **Act and verify.** Each action goes through the classifier (allowed), then the driver, then settle, then an `ax.diff`. The diff (≈ 100 tokens) is appended to the cache.
+6. **Pick a tool.** The driver picks `script "finder.rename_sequence" folder="~/Desktop" filter="Screenshot*" pattern="trip-{nn}"`. This is a bulk rename, so it is *reversible, notable*:
+   - The confirm card shows "Rename 14 files on Desktop → trip-01…trip-14" with a 3 s countdown that auto-proceeds unless the user cancels.
+   - The first time, macOS asks to let TernDriver control Finder (Automation).
+7. **Done.** `done "Renamed 14 files"`. The audit log stores the actions and the original names (undo hint).
+8. **Idle.** After 10 minutes the driver unloads (the prompt-cache slot was saved); STT stays resident.
+
+**Failure handling:**
+
+| Situation | What happens |
+|---|---|
+| User moves the mouse or types (untagged events) | Pause; press the hotkey to resume |
+| Stop hotkey | Hard stop; dead-man release |
+| Screen lock, sleep or user switch | Cancel the task |
+| Memory pressure | Profile downgrade, with a notice |
+| Thin AX tree | Vision crop → grounder → hit-test → click |
+| Two failures on a step | Thinking mode / LAN endpoint, then `ask` |
+| Target holds secure input | Explain and stop |
+
+### 5.10 LAN endpoint
+
+"Use a model on another computer": any OpenAI-compatible URL on the LAN or tailnet, for example Minnow on a desktop.
+- It lets 16 GB Macs participate today, and lets small tiers escalate.
+- Screens and observations only go to a host the user configured. It is off by default.
+- It also lets Phase 0 eval VMs use host models.
+
+### 5.11 Shipping essentials
+
+- **Signing:**
+  - Developer ID plus notarization for Tern.app and TernDriver.app (same Team ID), with a hardened runtime.
+  - TernDriver needs `com.apple.security.automation.apple-events` and `NSAppleEventsUsageDescription`. Without them, Apple Events fail with -1743 and no prompt ever appears.
+  - Tern.app needs `com.apple.security.device.audio-input`, `NSMicrophoneUsageDescription` and Electron's JIT entitlements.
+  - Apply early for `com.apple.developer.persistent-content-capture`, which avoids the periodic ScreenCaptureKit re-approval prompts.
+  - Source builds are ad-hoc signed and need permissions granted again; document this.
+- **Install, update and uninstall:**
+  - Homebrew cask plus a DMG; signed auto-update.
+  - `tern uninstall`:
+    - unregisters the SMAppService agent;
+    - runs `tccutil reset` for Tern's bundle ids;
+    - removes models (up to about 50 GB), memory and logs, after showing the sizes.
+- **Resilience:**
+  - launchd `KeepAlive` for the driver.
+  - Crash-restore of AX flags.
+  - Structured local logs with rotation, plus a "copy diagnostics" button (redacted).
+- **Audit log:** encrypted at rest (key in the user's Keychain), with retention (30 days by default) and purge. It never contains secure-field content or screenshots unless the user turns them on.
+- **Multi-user:** per-user driver and settings. Models live in a shared `/Users/Shared/Tern/models` folder if an admin opts in, to avoid duplicate downloads.
+- **Tern's own accessibility:** HUD, cards and settings are fully usable with VoiceOver and the keyboard.
+- **Telemetry:** none. `tern bench` exports a reviewed, anonymous JSON that users can attach to GitHub issues to build the public per-tier results table.
+
+### 5.12 Onboarding
+
+1. Welcome and the privacy promise.
+2. Detect the tier and calibrate; show what this Mac gets.
+3. Background model download (or import from LM Studio).
+4. Microphone (Tern.app).
+5. Accessibility, then Screen Recording (TernDriver), each with a deep link and live status.
+6. A practice task in a sandbox window Tern draws itself.
+7. Hotkey, autonomy level, per-app deny list.
+
+## 6. Reuse from Minnow (port from `27dca8151`)
+
+| Minnow path | In Tern | Notes |
+|---|---|---|
+| `server/voice/*` (engine-host, engine/child, listen-session, hub, catalog, models) | `packages/voice` | STT and VAD as is; Kokoro and `phonemes.js` go into an optional add-on (GPL, §4). |
+| `src/voice/input.ts`, `output.ts` | `apps/desktop` | Mic worklet and playback. |
+| `electron/fluid-windows.ts` | HUD and overlays | Swap content protection for the driver's `SCContentFilter` exclusion; use a non-activating panel. |
+| `electron/fluid-capture.ts` | permission-status pattern | |
+| `electron/tray*.ts`, `login-item.ts` | menu bar, open at login | |
+| `src/lib/permissions.mjs` | `packages/core/safety` | Plus desktop branches and resolve-before-classify. |
+| `src/providers/presets.ts`, `constrained-tool-calls.ts`, `harmony-tool-calls.ts`, `xml-tool-calls.ts` | BYO endpoints | |
+| `server/models/llama-args.js`, fit estimation, `server/system/vram.js` | ModelManager | **Not** `llama-fork-build.js` (we bundle signed binaries). |
+| `server/engine/embeddings.js`, `server/memory/*` | memory | |
+| `src/fluid/engine/*`, `electron/fluid-context-track.ts` | routine recording | |
+| `scripts/fake-model-server.mjs` | test harness | |
+
+## 7. Repo layout
+
+```
+tern/
+  apps/desktop/            Electron main + HUD/onboarding renderer
+  packages/core/           agent loop, action DSL + grammar, safety, ModelManager, profiles, memory, routines, MCP, CLI
+  packages/voice/          ported Minnow voice engine
+  packages/driver-client/  typed XPC bridge (Node addon) + mock driver for tests
+  native/driver-macos/     Swift package → TernDriver.app (+ vetted script library)
+  profiles/                compact / standard / pro / max (+ license allowlist check)
+  eval/                    tasks, checkers, harness, VM images, results/<tier>/*.json
+  docs/                    PLAN.md, research/, architecture/, contributing
+```
+
+- **Bridging Node to XPC** needs a small native addon (or a Swift CLI shim that tern-core spawns, which then becomes the signed peer). Phase 0 picks one.
+- **CI:** unit tests with the mock driver, recorded AX fixtures and a scripted fake model. GUI and model evals run on real Macs, in **resettable macOS VMs** (with models on the host via the LAN endpoint) and on the floor machine.
+
+## 8. Phases
+
+**Phase 0: de-risk (≈ 2–3 weeks).**
+
+*Week 1: platform and floor machine.*
+- **Signed driver spike:**
+  - SMAppService agent plus XPC with code-signing requirement;
+  - TCC attribution, survival across an update, and the re-grant flow;
+  - `ax.snapshot`/`perform`, tagged CGEvent, ScreenCaptureKit crop.
+  - Or adopt trycua/cua-driver if its license and design (XPC auth, floor-in-driver) fit.
+- **Floor-machine latency:**
+  - Machine: a used **24 GB base M2/M3 MacBook Air**.
+  - Measure prefill and decode for the Compact candidates, image-token cost per crop size, and the cold-first-action time.
+  - Test llama.cpp context checkpoints on Qwen3.5/3.6.
+
+*Weeks 2–3: per-tier eval.*
+- **15 tasks with scripted checkers**, run in resettable VMs:
+  - Finder rename, Mail draft, Safari search + copy, Chrome form, Notes checklist, Calendar event, System Settings toggle, Preview export, a VS Code edit, two multi-app tasks;
+  - plus 8 **injection** and **Return-key/default-button** traps.
+- **Harness modes:** AX-only and hybrid. Vision-only is dropped; we know the answer.
+- **Candidates, kept narrow:**
+  - Compact and Standard: 3 drivers and 2 grounders.
+  - Pro and Max: Qwen3.6‑35B‑A3B and Qwen4‑35B‑A3B.
+  - Max thinker: Qwen3.8‑27B.
+  - Engines: llama.cpp vs MLX on Compact and Pro only.
+- **Memory tiers:** 64 and 32 GB budgets are emulated on the M5 Max (budget caps plus memory ballast), which is valid for memory but not for bandwidth. Real Pro and Standard numbers come from early `tern bench` users.
+
+**Exit:** locked profiles per tier, with §3.3 targets met or revised with written reasons.
+
+**Phase 1: MVP voice loop.**
+- Tern.app and TernDriver over XPC, onboarding, push-to-talk and text, streaming STT, AX loop with the DSL and grammar.
+- **Safety in full:**
+  - resolve-before-classify;
+  - floor in core and driver, including TCC-prompt denial;
+  - confirmation UX;
+  - dead-man switch.
+- **Basic structured logging and the audit log** (dogfooding happens on real accounts).
+- Compact and Pro profiles; browsers via AX with viewport pruning and `find`.
+
+**Exit:** 8 of 15 tasks hands-free on the Air and the M5 Max; 0 floor violations.
+
+**Phase 2: vision and speed.**
+- Crops and grounder routing, settle masking, batching, fast paths, slot persistence, Standard and Max profiles, calibration, memory-pressure downgrades, thinker escalation, LAN endpoint, browser extension.
+
+**Exit:** every tier meets §3.3.
+
+**Phase 3: hardening.**
+- Expanded injection and exfiltration suite, localized risk lists, red-team pass, crash and resilience work, encrypted audit log with replay.
+
+**Phase 4: make it yours.**
+- Memory, routines (teach by demo), vetted script library growth, per-app skills, MCP server, `tern` CLI, Minnow bridge, optional Kokoro add-on.
+
+**Phase 5: open-source launch.**
+- Notarized builds, persistent-content-capture entitlement, Homebrew, auto-update, uninstall, docs, contributing guide, public per-tier benchmarks.
+
+**Later:**
+- A 16 GB **Lite** tier (4B single model, routines-first). This is the largest install base, so decide with Phase 2 data.
+- Windows and Linux drivers, an opt-in wake word, an omni audio-in model, a local fine-tuned driver from donated routines.
+
+## 9. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Base-chip prefill makes Compact feel slow | Append-only diffs, crops, slot persistence, fast paths, routines; measured in week 1 on the real Air; targets revised honestly. |
+| TCC and SMAppService behave differently than planned | Signed spike in Phase 0 week 1, before anything depends on it. |
+| Browser tasks dominate and web AX is poor | Viewport pruning and `find` (Phase 1); extension (Phase 2). |
+| Safety holes from keys, default buttons, coordinate clicks | Resolve-before-classify, per-app tables, hit-testing, trap tasks in eval. |
+| Small models plan poorly on multi-app tasks | Routines, `ask` early, LAN escalation, honest capability messaging per tier. |
+| GPU contention with the user's apps | STT on CPU, grounder on demand, memory-pressure downgrades. |
+| GPL via the eSpeak phonemizer | System voice default; Kokoro as an optional add-on until the G2P step is replaced. |
+| Qwen4 immaturity or unverified license | Qwen3.6‑35B‑A3B stays the default until Qwen4 passes Phase 0. |
+| Self-reported benchmarks | Our own suite, with public results. |
+| Name collision ("Tern") | Trademark and GitHub search before going public. |
+
+## Appendix A: review findings folded into v3
+
+From the independent review of v2:
+
+| Finding | Where it landed |
+|---|---|
+| Socket confused-deputy | XPC with code-signing requirement; floor in the driver (§5.1, §5.5) |
+| SMAppService packaging corrected; signed spike moved to Phase 0 week 1 | §5.1, §8 |
+| Free-form AppleScript removed | Vetted script library (§5.4, §5.5) |
+| Return/Space/default-button/coordinate-click resolution; localized lists; per-app shortcut table | §5.5 |
+| Confirmation UX: no accidental approval; Full mode still confirms irreversible actions | §5.5 |
+| Append-only prompt layout; no speculative prefill of partial transcripts on hybrid-attention models | §3.4 |
+| Image-token budgets; crops; realistic base-chip prefill; cold-first-action metric | §3.1, §3.3 |
+| Budgets raised for mmproj, compute buffers and Electron; full RAM-to-tier mapping; no M1 with 24 GB | §3.2, §3.3 |
+| Tagged CGEvent source; cursor restore; secure-input target check; Carbon Stop hotkey; ⌃Space conflict | §5.2, §5.5, §5.6 |
+| AX realities: timeouts, fingerprints, setValue fallback, selection, context menus, drags, IME/layouts, multi-display | §5.2 |
+| Browser plan | §5.3 |
+| SCContentFilter instead of content protection; reduced-resolution capture; persistent-content-capture entitlement | §5.2, §5.11 |
+| Entitlements; signed bundled llama-server; no App Store | §0, §5.7, §5.11 |
+| Floor gaps: TCC/SecurityAgent prompts, Tern config, URL schemes, exfiltration | §5.5 |
+| Voice: STT by locale, hotwords, no open mic | §3.3, §5.5 |
+| Shipping pieces: dead-man switch, KeepAlive, encrypted audit log, uninstall, lock/sleep, multi-user, VoiceOver | §5.11 |
+| Phase 0 narrowed and reordered; safety and logging moved into Phase 1; VM-based evals | §8 |
+| eSpeak (GPL) phonemizer | Verified by reading Minnow's `server/voice/engine/phonemes.js` and the package manifest (§4) |
+| The one external Minnow commit | Verified that it touches no ported file (§4) |
