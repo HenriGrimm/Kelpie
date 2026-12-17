@@ -54,14 +54,14 @@ GPT‑6.1 "Terra" per the system card appendix (DataCamp, Founderz). TechCrunch 
 | Pro $500 | 25 h (2.7 h in Fastest mode) |
 | Business Premium | 5 h |
 
-## What this means for Tern
+## What this means for Kelpie
 
-- Skydive's speed comes from three things: no screenshot round trips, audio straight into the model, and short action outputs. Tern gets the equivalent locally through:
+- Skydive's speed comes from three things: no screenshot round trips, audio straight into the model, and short action outputs. Kelpie gets the equivalent locally through:
   - AX-first perception;
   - streaming STT with speculative prefill;
   - a grammar-constrained action language;
   - fast paths and routines.
-- Skydive's weak spots are the cloud, usage caps, region locks, being closed, no memory, and pixel-first perception. These are Tern's openings.
+- Skydive's weak spots are the cloud, usage caps, region locks, being closed, no memory, and pixel-first perception. These are Kelpie's openings.
 
 ## Sources
 

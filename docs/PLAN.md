@@ -1,6 +1,6 @@
-# Tern: plan
+# Kelpie: plan
 
-> Working name **Tern** (a seabird that dives for minnows). A local, open-source, voice-driven desktop agent for Apple Silicon.
+> Name: **Kelpie**, after the Australian working dog that does the job on spoken commands (and the Scottish water spirit, in keeping with Minnow). A local, open-source, voice-driven desktop agent for Apple Silicon.
 > Standalone repo; reuses code from Minnow (port from Minnow `27dca8151`).
 > Status: plan **v3**, 2026-12-17. v2 was reviewed independently; that review's findings are folded in and listed in Appendix A.
 > Targets: Apple Silicon Macs with **24, 32, 64 and 128 GB**, macOS 14+. Windows and Linux later.
@@ -8,12 +8,12 @@
 
 ## 0. Goals
 
-1. You say (or type) what you want, and Tern does it on your Mac, fast enough that it feels like delegation, not supervision.
-2. **Fully local by default.** No account, no cloud, no telemetry. The only optional extra is pointing Tern at a bigger machine on your own network.
+1. You say (or type) what you want, and Kelpie does it on your Mac, fast enough that it feels like delegation, not supervision.
+2. **Fully local by default.** No account, no cloud, no telemetry. The only optional extra is pointing Kelpie at a bigger machine on your own network.
 3. **Each tier gets a tuned stack.** We optimize for the 24 GB MacBook Air as hard as for the 128 GB Max, because that is where most users are.
 4. Open source and scriptable (MCP server, CLI). It learns how you work.
 
-Non-goals for v1: wake word, open-mic listening, Windows/Linux, App Store distribution (impossible: Tern needs Accessibility and global input, which the sandbox forbids), untrusted plugins.
+Non-goals for v1: wake word, open-mic listening, Windows/Linux, App Store distribution (impossible: Kelpie needs Accessibility and global input, which the sandbox forbids), untrusted plugins.
 
 ## 1. What we are matching
 
@@ -59,7 +59,7 @@ Vision (crops, not full screens) is for canvases, games and apps with broken AX.
 
 ### 3.1 What limits each tier
 
-- **Memory: what Tern may keep resident** next to the user's browser, Slack and IDE, which typically use 8–16 GB. macOS lets the GPU wire about 75% of RAM by default (community-measured). The model manager enforces Tern's budget.
+- **Memory: what Kelpie may keep resident** next to the user's browser, Slack and IDE, which typically use 8–16 GB. macOS lets the GPU wire about 75% of RAM by default (community-measured). The model manager enforces Kelpie's budget.
 - **Bandwidth: decode speed.**
   - Base M-series chips: about 100–150 GB/s.
   - Pro: about 270 GB/s.
@@ -91,7 +91,7 @@ These are **default candidates**. Phase 0 locks them per tier. Memory is residen
 
 | | **Compact (24 GB)** | **Standard (32 GB)** | **Pro (64 GB)** | **Max (128 GB)** |
 |---|---|---|---|---|
-| Tern resident budget | **≈ 10 GB** | **≈ 14 GB** | **≈ 30 GB** | **≈ 55 GB** |
+| Kelpie resident budget | **≈ 10 GB** | **≈ 14 GB** | **≈ 30 GB** | **≈ 55 GB** |
 | STT + VAD | Silero VAD + Parakeet, **chosen by locale, not tier** (110M for English, 0.6B v3 for 25 European languages, another model for CJK), CPU | same | same | same |
 | Driver (plans and acts over AX) | **One 8–9B VLM, Q4, that drives *and* grounds.** Candidates: Qwen3.5‑9B, GUI‑Owl‑1.5‑8B (MIT), offstage macos‑agent‑9b (Apache 2.0) | 8–9B VLM, Q4 | **Qwen3.6‑35B‑A3B** MoE, Q4 | Qwen3.6‑35B‑A3B Q6, or **Qwen4‑35B‑A3B** Q4 (≈57B total parameters ≈ 32 GB; license to be verified) |
 | Grounder | the driver | dedicated **4B**, Q4, on demand. Candidates: Holo‑3.1‑4B (Apache 2.0), macos‑ground‑v2 (MIT), GUI‑Owl‑1.5‑4B (MIT) | the driver if Phase 0 shows it grounds well enough (saves ≈ 6.5 GB); else an 8B grounder, Q4 | 8–9B grounder, Q8 |
@@ -131,11 +131,11 @@ These apply to every tier, and the small tiers can't ship without them.
 
 ## 4. Product, licensing, reuse
 
-**Standalone, with a Minnow bridge.** Tern is an always-on menu-bar utility. Users grant Accessibility and Screen Recording to a small, auditable driver, not an IDE. Tern exposes an **MCP server**, so Minnow and Claude Code get desktop control. It can also use Minnow, LM Studio or any OpenAI-compatible endpoint as an engine.
+**Standalone, with a Minnow bridge.** Kelpie is an always-on menu-bar utility. Users grant Accessibility and Screen Recording to a small, auditable driver, not an IDE. Kelpie exposes an **MCP server**, so Minnow and Claude Code get desktop control. It can also use Minnow, LM Studio or any OpenAI-compatible endpoint as an engine.
 
 **License: Apache‑2.0 (proposed, not yet decided).**
 - **Relicensing ported Minnow code (AGPL‑3.0):** all commits are Henri's (three aliases), from AI agents, or from Cursor, except one. The outside commit is Bohdan Kikot's #1244, which only touches `server/providers/sanitize-completion-body.js`, `server/tools/builtin-catalog.js` and `src/chat/build-api-messages.ts`. None of those are in the port list.
-- **GPL trap:** Minnow's Kokoro path uses the `phonemizer` npm package. It is labelled Apache‑2.0 but is **eSpeak NG (GPL‑3.0) compiled to WASM**. Tern doesn't bundle it. The default TTS is the macOS system voice; Kokoro stays an optional, separately downloaded add-on, until the grapheme-to-phoneme (G2P) step is replaced with a permissively licensed one.
+- **GPL trap:** Minnow's Kokoro path uses the `phonemizer` npm package. It is labelled Apache‑2.0 but is **eSpeak NG (GPL‑3.0) compiled to WASM**. Kelpie doesn't bundle it. The default TTS is the macOS system voice; Kokoro stays an optional, separately downloaded add-on, until the grapheme-to-phoneme (G2P) step is replaced with a permissively licensed one.
 - **Models:** profile defaults must be Apache‑2.0, MIT or CC‑BY‑4.0 (Parakeet: attribution in About). No CC‑BY‑NC (Holo4‑27B is out). Qwen4's license is checked before adoption. A CI check runs every profile's model against a license allowlist.
 
 ## 5. System design
@@ -143,18 +143,18 @@ These apply to every tier, and the small tiers can't ship without them.
 ### 5.1 Processes and trust boundaries
 
 ```
-┌──────────── Tern.app (Electron, menu bar) ────────────────────┐
+┌──────────── Kelpie.app (Electron, menu bar) ────────────────────┐
 │ HUD: non-activating panel · agent cursor · highlights · cards │
 │ Mic capture · text box · settings · onboarding                │
 └──────────┬────────────────────────────────────────────────────┘
            │ utility process
-┌──────────▼──────────────── tern-core (Node) ──────────────────┐
+┌──────────▼──────────────── kelpie-core (Node) ──────────────────┐
 │ Voice (VAD, STT, [TTS]) · Agent loop · Safety classifier      │
 │ ModelManager + engines (signed llama-server) · BYO endpoint   │
 │ Routines · memory · audit log · MCP server · CLI · logging    │
 └──────────┬────────────────────────────────────────────────────┘
-           │ XPC (Mach service), peer code-signing requirement = Tern Team ID
-┌──────────▼──── TernDriver (Swift, signed launchd agent) ──────┐
+           │ XPC (Mach service), peer code-signing requirement = Kelpie Team ID
+┌──────────▼──── KelpieDriver (Swift, signed launchd agent) ──────┐
 │ AX · CGEvent (tagged source) · Carbon hotkeys · ScreenCaptureKit│
 │ NSWorkspace · vetted script library · permission status       │
 │ FLOOR RULES ENFORCED HERE TOO · dead-man switch               │
@@ -162,13 +162,13 @@ These apply to every tier, and the small tiers can't ship without them.
 ```
 
 - **The driver is its own launchd agent** so that macOS attributes TCC grants (Accessibility, Screen Recording, Automation) to it, not to Electron.
-  - Packaging: `Tern.app/Contents/Library/LaunchAgents/com.tern.driver.plist` with `BundleProgram` pointing at the embedded `TernDriver.app`, registered with `SMAppService.agent(plistName:)`, and `MachServices` for XPC.
+  - Packaging: `Kelpie.app/Contents/Library/LaunchAgents/com.kelpie.driver.plist` with `BundleProgram` pointing at the embedded `KelpieDriver.app`, registered with `SMAppService.agent(plistName:)`, and `MachServices` for XPC.
   - A **Phase 0 signed spike** proves three things before anything else is built on it:
     - grant attribution;
     - grants surviving updates;
     - the re-grant flow.
-- **No confused deputy.** A unix socket with mode 0600 would let *any* process running as the user (an npm postinstall script, for example) borrow Tern's Accessibility and Screen Recording powers. So:
-  - The driver speaks **XPC only**, with `setCodeSigningRequirement` pinned to Tern's Team ID and the bundle id of tern-core's host.
+- **No confused deputy.** A unix socket with mode 0600 would let *any* process running as the user (an npm postinstall script, for example) borrow Kelpie's Accessibility and Screen Recording powers. So:
+  - The driver speaks **XPC only**, with `setCodeSigningRequirement` pinned to Kelpie's Team ID and the bundle id of kelpie-core's host.
   - **Floor rules (§5.5) are enforced inside the driver as well as in core.** A compromised or buggy core can't drive TCC prompts, password managers or secure fields.
 - **Dead-man switch.** If the XPC peer disappears, the driver releases held keys and mouse buttons, stops capture and cancels the task. On launch it also restores any AX flags it set (§5.3).
 - **Electron:** about 0.5–0.7 GB across its processes. That is counted in the budgets above. If the 24 GB tier is squeezed, a native or Tauri shell is reconsidered *before* the launch, not after. The HUD is a non-activating `type: 'panel'` window, so it never steals focus from the target app.
@@ -186,8 +186,8 @@ All coordinates are global points with a top-left origin. They may be negative, 
 | `ax.perform(id, action)` | Re-validates the fingerprint first. Recycled table rows and web nodes fail closed and trigger a re-observe. If `AXPress` has no effect, falls back to an occlusion-checked click at the element's frame center. |
 | `ax.setValue(id, text)` | Verifies the value stuck. React and Electron inputs often drop it, so it falls back to focus + paste. |
 | `ax.select(id, range)`, `ax.showMenu(id)`, `ax.menu(path[])` | Text selection, context menus (AXShowMenu) and menu-bar paths. |
-| `input.click/drag/scroll/keys/type` | A private `CGEventSource` with a Tern `eventSourceUserData` tag, so Tern's own events are filtered out of user-activity detection. The cursor is saved and restored around clicks. Drags are stepped. Keys are mapped through `UCKeyTranslate` for the current layout. Text goes through clipboard paste (saved and restored) when an IME is active or the layout is non-US. Refused if the **target** process holds secure input (`kCGSSessionSecureInputPID`) or the focused element is secure. |
-| `screen.frame({region, maxImageTokens})` | ScreenCaptureKit stream at reduced resolution with a small queue, running only during tasks. Tern's own windows are excluded with `SCContentFilter`, because `setContentProtection` no longer hides windows from ScreenCaptureKit on macOS 15.4+. |
+| `input.click/drag/scroll/keys/type` | A private `CGEventSource` with a Kelpie `eventSourceUserData` tag, so Kelpie's own events are filtered out of user-activity detection. The cursor is saved and restored around clicks. Drags are stepped. Keys are mapped through `UCKeyTranslate` for the current layout. Text goes through clipboard paste (saved and restored) when an IME is active or the layout is non-US. Refused if the **target** process holds secure input (`kCGSSessionSecureInputPID`) or the focused element is secure. |
+| `screen.frame({region, maxImageTokens})` | ScreenCaptureKit stream at reduced resolution with a small queue, running only during tasks. Kelpie's own windows are excluded with `SCContentFilter`, because `setContentProtection` no longer hides windows from ScreenCaptureKit on macOS 15.4+. |
 | `screen.settle({timeoutMs})` | Quiet AX events plus a frame-change metric that masks known-animating regions (video, spinners), with a hard timeout. Spaces switches add an animation allowance. |
 | `events.subscribe` | AX notifications; *untagged* (real user) mouse and key activity; hotkeys; display, sleep, lock and fast-user-switch events. |
 | `script.run(libraryId, params)` | **No free-form AppleScript** (§5.5). Only vetted, parameterized scripts from the library. |
@@ -201,7 +201,7 @@ The plan needs a dedicated browser path, because web AX trees are huge and full 
   - Safari, Chrome and Arc via AX with **viewport pruning and `ax.find`**.
   - `AXEnhancedUserInterface` is set only for the task's duration and unset afterwards (it slows Chrome and confuses window managers).
   - It is never touched while VoiceOver is running; `AXManualAccessibility` is used for Electron apps.
-- **Phase 2:** an optional **Tern browser extension** (Chrome and Safari) over native messaging.
+- **Phase 2:** an optional **Kelpie browser extension** (Chrome and Safari) over native messaging.
   - It gives a compact, semantic DOM observation (forms, links, buttons, landmarks) and reliable actions on the *user's own* profile.
   - That profile can't be driven over CDP: Chrome 136+ blocks remote debugging on the default profile.
 - **URL safety:** see §5.5 (scheme allowlist, exfiltration check).
@@ -232,15 +232,15 @@ ask "Which Dana — Dana Ruiz or Dana Lee?"
 done "Sent the draft to Dana"
 ```
 
-The same actions are exposed as MCP tools with JSON arguments; the DSL is Tern's internal, token-cheap encoding. External MCP callers go through the same classifier and floor.
+The same actions are exposed as MCP tools with JSON arguments; the DSL is Kelpie's internal, token-cheap encoding. External MCP callers go through the same classifier and floor.
 
 ### 5.5 Safety (deterministic: identical on every tier)
 
-The classifier runs in tern-core **after the model and before the driver**. The floor is enforced again in the driver. Ported from Minnow's `src/lib/permissions.mjs` (`classifyToolCall`, `decidePermission`), with desktop branches.
+The classifier runs in kelpie-core **after the model and before the driver**. The floor is enforced again in the driver. Ported from Minnow's `src/lib/permissions.mjs` (`classifyToolCall`, `decidePermission`), with desktop branches.
 
 **Resolve what an action will actually do before classifying it:**
 - **Key actions:** Return, Enter, Space, ⌘Return and ⌘⌫ are resolved against the focused element and the window's `AXDefaultButton`/`AXCancelButton`. If Return would fire "Delete", "Replace", "Don't Save" or "Send", that is the action being classified.
-- **Coordinate clicks:** hit-tested to an AX element and classified by its label and role. With no element in a risk app, Tern confirms.
+- **Coordinate clicks:** hit-tested to an AX element and classified by its label and role. With no element in a risk app, Kelpie confirms.
 - **Per-app shortcut table:** for example ⌘Return sends in Mail, Return sends in Slack and Messages composers, ⌘⌫ moves to Trash in Finder, ⌘Q quits.
 - **Localized risk word lists** (send/senden/envoyer/送信 …), which ship with the STT locales.
 
@@ -257,7 +257,7 @@ The classifier runs in tern-core **after the model and before the driver**. The 
 - Typing into secure fields or targets holding secure input.
 - Acting in password managers or Keychain Access.
 - Clicking in **TCC, SecurityAgent, UserNotificationCenter, or the Privacy & Security / Login Items settings** (no self-granting).
-- Touching Tern's own config, logs or app bundle, through any app, including terminals and editors.
+- Touching Kelpie's own config, logs or app bundle, through any app, including terminals and editors.
 - `script` entries outside the vetted library.
 - URL schemes outside the allowlist (`http`, `https`, `mailto`, plus per-app schemes the user enabled).
 - Disabling the audit log.
@@ -324,7 +324,7 @@ The classifier runs in tern-core **after the model and before the driver**. The 
 - **Long-term memory:** local and opt-out. People, folders, app preferences and phrasing, stored with local embeddings (ported from Minnow). At most 300 tokens, inserted once per task.
 - **Routines (teach by demonstration):**
   - Record yourself once. Driver events, AX fingerprints and frames are captured (building on Minnow's Fluid capture).
-  - Tern turns the recording into a parameterized routine.
+  - Kelpie turns the recording into a parameterized routine.
   - Replays are deterministic, and the LLM only fills parameters and recovers from drift.
   - This is the biggest speed win on small tiers.
 
@@ -332,14 +332,14 @@ The classifier runs in tern-core **after the model and before the driver**. The 
 
 **"Rename the screenshots on my Desktop to trip-01, trip-02…"**
 
-1. **Hotkey down** (⌃⌥Space). The driver starts mic capture via Tern.app, ModelManager preloads the driver model if it was idle (SSD plus Metal init plus the restored prompt-cache slot), and the driver snapshots the frontmost app.
+1. **Hotkey down** (⌃⌥Space). The driver starts mic capture via Kelpie.app, ModelManager preloads the driver model if it was idle (SSD plus Metal init plus the restored prompt-cache slot), and the driver snapshots the frontmost app.
 2. **Speech streams in** (16 kHz PCM → sherpa-onnx child process on the CPU), producing partials. The `system` prefix is already in the cache.
 3. **Hotkey up.** The final transcript arrives about 150–300 ms later. The fast-path matcher finds no match.
 4. **Decide.** The prompt is `system` (cached) + request + memory snippet + observation (≤ 800 tokens). The driver emits `open_app "com.apple.finder"` / `key cmd+shift+d`.
 5. **Act and verify.** Each action goes through the classifier (allowed), then the driver, then settle, then an `ax.diff`. The diff (≈ 100 tokens) is appended to the cache.
 6. **Pick a tool.** The driver picks `script "finder.rename_sequence" folder="~/Desktop" filter="Screenshot*" pattern="trip-{nn}"`. This is a bulk rename, so it is *reversible, notable*:
    - The confirm card shows "Rename 14 files on Desktop → trip-01…trip-14" with a 3 s countdown that auto-proceeds unless the user cancels.
-   - The first time, macOS asks to let TernDriver control Finder (Automation).
+   - The first time, macOS asks to let KelpieDriver control Finder (Automation).
 7. **Done.** `done "Renamed 14 files"`. The audit log stores the actions and the original names (undo hint).
 8. **Idle.** After 10 minutes the driver unloads (the prompt-cache slot was saved); STT stays resident.
 
@@ -365,39 +365,39 @@ The classifier runs in tern-core **after the model and before the driver**. The 
 ### 5.11 Shipping essentials
 
 - **Signing:**
-  - Developer ID plus notarization for Tern.app and TernDriver.app (same Team ID), with a hardened runtime.
-  - TernDriver needs `com.apple.security.automation.apple-events` and `NSAppleEventsUsageDescription`. Without them, Apple Events fail with -1743 and no prompt ever appears.
-  - Tern.app needs `com.apple.security.device.audio-input`, `NSMicrophoneUsageDescription` and Electron's JIT entitlements.
+  - Developer ID plus notarization for Kelpie.app and KelpieDriver.app (same Team ID), with a hardened runtime.
+  - KelpieDriver needs `com.apple.security.automation.apple-events` and `NSAppleEventsUsageDescription`. Without them, Apple Events fail with -1743 and no prompt ever appears.
+  - Kelpie.app needs `com.apple.security.device.audio-input`, `NSMicrophoneUsageDescription` and Electron's JIT entitlements.
   - Apply early for `com.apple.developer.persistent-content-capture`, which avoids the periodic ScreenCaptureKit re-approval prompts.
   - Source builds are ad-hoc signed and need permissions granted again; document this.
 - **Install, update and uninstall:**
   - Homebrew cask plus a DMG; signed auto-update.
-  - `tern uninstall`:
+  - `kelpie uninstall`:
     - unregisters the SMAppService agent;
-    - runs `tccutil reset` for Tern's bundle ids;
+    - runs `tccutil reset` for Kelpie's bundle ids;
     - removes models (up to about 50 GB), memory and logs, after showing the sizes.
 - **Resilience:**
   - launchd `KeepAlive` for the driver.
   - Crash-restore of AX flags.
   - Structured local logs with rotation, plus a "copy diagnostics" button (redacted).
 - **Audit log:** encrypted at rest (key in the user's Keychain), with retention (30 days by default) and purge. It never contains secure-field content or screenshots unless the user turns them on.
-- **Multi-user:** per-user driver and settings. Models live in a shared `/Users/Shared/Tern/models` folder if an admin opts in, to avoid duplicate downloads.
-- **Tern's own accessibility:** HUD, cards and settings are fully usable with VoiceOver and the keyboard.
-- **Telemetry:** none. `tern bench` exports a reviewed, anonymous JSON that users can attach to GitHub issues to build the public per-tier results table.
+- **Multi-user:** per-user driver and settings. Models live in a shared `/Users/Shared/Kelpie/models` folder if an admin opts in, to avoid duplicate downloads.
+- **Kelpie's own accessibility:** HUD, cards and settings are fully usable with VoiceOver and the keyboard.
+- **Telemetry:** none. `kelpie bench` exports a reviewed, anonymous JSON that users can attach to GitHub issues to build the public per-tier results table.
 
 ### 5.12 Onboarding
 
 1. Welcome and the privacy promise.
 2. Detect the tier and calibrate; show what this Mac gets.
 3. Background model download (or import from LM Studio).
-4. Microphone (Tern.app).
-5. Accessibility, then Screen Recording (TernDriver), each with a deep link and live status.
-6. A practice task in a sandbox window Tern draws itself.
+4. Microphone (Kelpie.app).
+5. Accessibility, then Screen Recording (KelpieDriver), each with a deep link and live status.
+6. A practice task in a sandbox window Kelpie draws itself.
 7. Hotkey, autonomy level, per-app deny list.
 
 ## 6. Reuse from Minnow (port from `27dca8151`)
 
-| Minnow path | In Tern | Notes |
+| Minnow path | In Kelpie | Notes |
 |---|---|---|
 | `server/voice/*` (engine-host, engine/child, listen-session, hub, catalog, models) | `packages/voice` | STT and VAD as is; Kokoro and `phonemes.js` go into an optional add-on (GPL, §4). |
 | `src/voice/input.ts`, `output.ts` | `apps/desktop` | Mic worklet and playback. |
@@ -414,18 +414,18 @@ The classifier runs in tern-core **after the model and before the driver**. The 
 ## 7. Repo layout
 
 ```
-tern/
+kelpie/
   apps/desktop/            Electron main + HUD/onboarding renderer
   packages/core/           agent loop, action DSL + grammar, safety, ModelManager, profiles, memory, routines, MCP, CLI
   packages/voice/          ported Minnow voice engine
   packages/driver-client/  typed XPC bridge (Node addon) + mock driver for tests
-  native/driver-macos/     Swift package → TernDriver.app (+ vetted script library)
+  native/driver-macos/     Swift package → KelpieDriver.app (+ vetted script library)
   profiles/                compact / standard / pro / max (+ license allowlist check)
   eval/                    tasks, checkers, harness, VM images, results/<tier>/*.json
   docs/                    PLAN.md, research/, architecture/, contributing
 ```
 
-- **Bridging Node to XPC** needs a small native addon (or a Swift CLI shim that tern-core spawns, which then becomes the signed peer). Phase 0 picks one.
+- **Bridging Node to XPC** needs a small native addon (or a Swift CLI shim that kelpie-core spawns, which then becomes the signed peer). Phase 0 picks one.
 - **CI:** unit tests with the mock driver, recorded AX fixtures and a scripted fake model. GUI and model evals run on real Macs, in **resettable macOS VMs** (with models on the host via the LAN endpoint) and on the floor machine.
 
 ## 8. Phases
@@ -453,12 +453,12 @@ tern/
   - Pro and Max: Qwen3.6‑35B‑A3B and Qwen4‑35B‑A3B.
   - Max thinker: Qwen3.8‑27B.
   - Engines: llama.cpp vs MLX on Compact and Pro only.
-- **Memory tiers:** 64 and 32 GB budgets are emulated on the M5 Max (budget caps plus memory ballast), which is valid for memory but not for bandwidth. Real Pro and Standard numbers come from early `tern bench` users.
+- **Memory tiers:** 64 and 32 GB budgets are emulated on the M5 Max (budget caps plus memory ballast), which is valid for memory but not for bandwidth. Real Pro and Standard numbers come from early `kelpie bench` users.
 
 **Exit:** locked profiles per tier, with §3.3 targets met or revised with written reasons.
 
 **Phase 1: MVP voice loop.**
-- Tern.app and TernDriver over XPC, onboarding, push-to-talk and text, streaming STT, AX loop with the DSL and grammar.
+- Kelpie.app and KelpieDriver over XPC, onboarding, push-to-talk and text, streaming STT, AX loop with the DSL and grammar.
 - **Safety in full:**
   - resolve-before-classify;
   - floor in core and driver, including TCC-prompt denial;
@@ -478,7 +478,7 @@ tern/
 - Expanded injection and exfiltration suite, localized risk lists, red-team pass, crash and resilience work, encrypted audit log with replay.
 
 **Phase 4: make it yours.**
-- Memory, routines (teach by demo), vetted script library growth, per-app skills, MCP server, `tern` CLI, Minnow bridge, optional Kokoro add-on.
+- Memory, routines (teach by demo), vetted script library growth, per-app skills, MCP server, `kelpie` CLI, Minnow bridge, optional Kokoro add-on.
 
 **Phase 5: open-source launch.**
 - Notarized builds, persistent-content-capture entitlement, Homebrew, auto-update, uninstall, docs, contributing guide, public per-tier benchmarks.
@@ -500,7 +500,7 @@ tern/
 | GPL via the eSpeak phonemizer | System voice default; Kokoro as an optional add-on until the G2P step is replaced. |
 | Qwen4 immaturity or unverified license | Qwen3.6‑35B‑A3B stays the default until Qwen4 passes Phase 0. |
 | Self-reported benchmarks | Our own suite, with public results. |
-| Name collision ("Tern") | Trademark and GitHub search before going public. |
+| Name: "KELPIE" is a live US trademark (serial 79349714, Agent Oriented Software Pty Ltd, filed under Class 12 vehicles per aggregator sites) | Check the USPTO record (TSDR) for the goods it covers and get a clearance opinion before launch; GitHub org and domain checks too. Keep a fallback name ready (Pilotfish, Archerfish). |
 
 ## Appendix A: review findings folded into v3
 
@@ -521,7 +521,7 @@ From the independent review of v2:
 | Browser plan | §5.3 |
 | SCContentFilter instead of content protection; reduced-resolution capture; persistent-content-capture entitlement | §5.2, §5.11 |
 | Entitlements; signed bundled llama-server; no App Store | §0, §5.7, §5.11 |
-| Floor gaps: TCC/SecurityAgent prompts, Tern config, URL schemes, exfiltration | §5.5 |
+| Floor gaps: TCC/SecurityAgent prompts, Kelpie config, URL schemes, exfiltration | §5.5 |
 | Voice: STT by locale, hotwords, no open mic | §3.3, §5.5 |
 | Shipping pieces: dead-man switch, KeepAlive, encrypted audit log, uninstall, lock/sleep, multi-user, VoiceOver | §5.11 |
 | Phase 0 narrowed and reordered; safety and logging moved into Phase 1; VM-based evals | §8 |
