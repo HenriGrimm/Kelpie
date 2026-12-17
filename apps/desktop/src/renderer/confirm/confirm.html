@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+    <title>Kelpie needs your OK</title>
+    <link rel="stylesheet" href="confirm.css" />
+  </head>
+  <body>
+    <main id="card" class="card" role="alertdialog" aria-modal="false" aria-labelledby="title" aria-describedby="facts request">
+      <div class="bar" aria-hidden="true"></div>
+      <header>
+        <span class="chip" id="chip"></span>
+        <span class="app" id="app"></span>
+      </header>
+      <h1 id="title"></h1>
+      <dl class="facts" id="facts"></dl>
+      <figure class="request">
+        <figcaption>You asked</figcaption>
+        <blockquote id="request"></blockquote>
+      </figure>
+      <p class="note" id="note"></p>
+      <footer>
+        <button type="button" class="btn" id="cancel"></button>
+        <div class="spacer"></div>
+        <div class="countdown" id="countdown" aria-live="polite">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="9.5" /><circle class="prog" id="prog" cx="12" cy="12" r="9.5" /></svg>
+          <span id="countText"></span>
+        </div>
+        <button type="button" class="btn primary" id="approve"></button>
+      </footer>
+      <p class="voice" id="voice"></p>
+      <div class="stamp" id="stamp" aria-live="assertive"></div>
+    </main>
+    <script src="confirm.js"></script>
+  </body>
+</html>

@@ -1,0 +1,423 @@
+/**
+ * Kelpie's action language (PLAN §5.4): one action per line, token-cheap,
+ * grammar-constrained at decode time so the pilot can never emit a malformed
+ * action. A turn is an optional one-line intent note followed by 1–4 actions:
+ *
+ *   > Open Finder's Desktop
+ *   open_app "Finder"
+ *   key cmd+shift+d
+ */
+
+export type Action =
+  | { kind: 'press'; id: number }
+  | { kind: 'set'; id: number; text: string }
+  | { kind: 'type'; text: string }
+  | { kind: 'key'; combo: string; repeat: number }
+  | { kind: 'menu'; path: string[] }
+  | { kind: 'select'; id: number; start: number; end: number }
+  | { kind: 'context'; id: number }
+  | { kind: 'click_target'; description: string }
+  | { kind: 'click_point'; x: number; y: number; button: 'left' | 'right'; count: number }
+  | { kind: 'scroll'; id: number | null; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
+  | { kind: 'drag'; from: number; to: number }
+  | { kind: 'find'; query: string }
+  | { kind: 'open_app'; app: string }
+  | { kind: 'open_url'; url: string }
+  | { kind: 'script'; id: string; params: Record<string, string> }
+  | { kind: 'shortcut'; name: string }
+  | { kind: 'wait'; ms: number }
+  | { kind: 'look' }
+  | { kind: 'ask'; question: string }
+  | { kind: 'done'; summary: string }
+  | { kind: 'fail'; reason: string };
+
+export type ActionKind = Action['kind'];
+
+export const TERMINAL_KINDS: ReadonlySet<ActionKind> = new Set(['ask', 'done', 'fail']);
+/** Actions that only gather information; they never change the UI. */
+export const OBSERVING_KINDS: ReadonlySet<ActionKind> = new Set(['find', 'look', 'wait']);
+export const MAX_ACTIONS_PER_TURN = 4;
+
+export interface Turn {
+  note: string | null;
+  actions: Action[];
+}
+
+export class ParseError extends Error {
+  line: string;
+  constructor(message: string, line: string) {
+    super(message);
+    this.name = 'ParseError';
+    this.line = line;
+  }
+}
+
+// ── Strings ─────────────────────────────────────────────────────────────────
+
+export function quote(text: string): string {
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`;
+}
+
+/** Reads a double-quoted string starting at `src[i] === '"'`. Returns [value, nextIndex]. */
+function readString(src: string, i: number, line: string): [string, number] {
+  if (src[i] !== '"') throw new ParseError('expected a quoted string', line);
+  let out = '';
+  i += 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      const next = src[i + 1];
+      if (next === 'n') out += '\n';
+      else if (next === 't') out += '\t';
+      else if (next === undefined) throw new ParseError('dangling escape', line);
+      else out += next;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') return [out, i + 1];
+    out += ch;
+    i += 1;
+  }
+  throw new ParseError('unterminated string', line);
+}
+
+function skipSpaces(src: string, i: number): number {
+  while (src[i] === ' ' || src[i] === '\t') i += 1;
+  return i;
+}
+
+function readId(token: string | undefined, line: string): number {
+  const m = /^#(\d{1,7})$/.exec(token ?? '');
+  if (!m) throw new ParseError(`expected an element id like #12, got ${token ?? 'nothing'}`, line);
+  return Number(m[1]);
+}
+
+const KEY_NAMES = new Set([
+  'return', 'enter', 'tab', 'space', 'escape', 'esc', 'delete', 'backspace', 'forwarddelete',
+  'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown',
+  ...Array.from({ length: 20 }, (_, n) => `f${n + 1}`),
+]);
+const MODIFIERS = new Set(['cmd', 'shift', 'alt', 'option', 'ctrl', 'control', 'fn']);
+
+/** Normalizes "Cmd+Shift+4" → "cmd+shift+4"; throws on nonsense. */
+export function normalizeCombo(combo: string, line = combo): string {
+  const parts = combo.toLowerCase().split('+').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) throw new ParseError('empty key combo', line);
+  const key = parts[parts.length - 1];
+  const mods = parts.slice(0, -1).map((m) => (m === 'option' ? 'alt' : m === 'control' ? 'ctrl' : m));
+  for (const m of mods) if (!MODIFIERS.has(m)) throw new ParseError(`unknown modifier "${m}"`, line);
+  const normalizedKey = key === 'esc' ? 'escape' : key === 'backspace' ? 'delete' : key === 'enter' ? 'return' : key;
+  if (!KEY_NAMES.has(normalizedKey) && [...normalizedKey].length !== 1) throw new ParseError(`unknown key "${key}"`, line);
+  const order = ['cmd', 'ctrl', 'alt', 'shift', 'fn'];
+  const uniqueMods = [...new Set(mods)].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return [...uniqueMods, normalizedKey].join('+');
+}
+
+// ── Parse ───────────────────────────────────────────────────────────────────
+
+export function parseAction(raw: string): Action {
+  const line = raw.trim();
+  const m = /^([a-z_]+)\b/.exec(line);
+  if (!m) throw new ParseError('expected an action name', line);
+  const verb = m[1];
+  let i = skipSpaces(line, verb.length);
+  const rest = line.slice(i);
+  const tokens = rest.split(/\s+/).filter(Boolean);
+  const str = (): string => {
+    const [value, next] = readString(line, i, line);
+    i = skipSpaces(line, next);
+    return value;
+  };
+  const end = () => {
+    if (i < line.length && line.slice(i).trim()) throw new ParseError(`unexpected "${line.slice(i).trim()}"`, line);
+  };
+
+  switch (verb) {
+    case 'press':
+      if (tokens.length !== 1) throw new ParseError('press takes one id', line);
+      return { kind: 'press', id: readId(tokens[0], line) };
+    case 'context':
+      if (tokens.length !== 1) throw new ParseError('context takes one id', line);
+      return { kind: 'context', id: readId(tokens[0], line) };
+    case 'set': {
+      const id = readId(tokens[0], line);
+      i = skipSpaces(line, i + tokens[0].length);
+      const text = str();
+      end();
+      return { kind: 'set', id, text };
+    }
+    case 'type': {
+      const text = str();
+      end();
+      if (!text) throw new ParseError('type needs text', line);
+      return { kind: 'type', text };
+    }
+    case 'key': {
+      if (tokens.length < 1 || tokens.length > 2) throw new ParseError('key takes a combo and an optional xN', line);
+      let repeat = 1;
+      if (tokens[1]) {
+        const r = /^x(\d{1,2})$/.exec(tokens[1]);
+        if (!r) throw new ParseError('repeat is written x3', line);
+        repeat = Math.min(20, Math.max(1, Number(r[1])));
+      }
+      return { kind: 'key', combo: normalizeCombo(tokens[0], line), repeat };
+    }
+    case 'menu': {
+      const path = str()
+        .split('>')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      end();
+      if (path.length < 2) throw new ParseError('menu path needs at least "Menu > Item"', line);
+      return { kind: 'menu', path };
+    }
+    case 'select': {
+      const id = readId(tokens[0], line);
+      const r = /^(\d+)\.\.(\d+)$/.exec(tokens[1] ?? '');
+      if (!r || tokens.length !== 2) throw new ParseError('select is written select #id start..end', line);
+      const start = Number(r[1]);
+      const endIdx = Number(r[2]);
+      if (endIdx < start) throw new ParseError('select range is backwards', line);
+      return { kind: 'select', id, start, end: endIdx };
+    }
+    case 'click':
+    case 'rightclick':
+    case 'doubleclick': {
+      if (line[i] === '"') {
+        if (verb !== 'click') throw new ParseError(`${verb} needs coordinates`, line);
+        const description = str();
+        end();
+        return { kind: 'click_target', description };
+      }
+      const r = /^(-?\d{1,5}),\s*(-?\d{1,5})$/.exec(rest.trim());
+      if (!r) throw new ParseError('click takes "description" or x,y', line);
+      return {
+        kind: 'click_point',
+        x: Number(r[1]),
+        y: Number(r[2]),
+        button: verb === 'rightclick' ? 'right' : 'left',
+        count: verb === 'doubleclick' ? 2 : 1,
+      };
+    }
+    case 'scroll': {
+      let id: number | null = null;
+      let k = 0;
+      if (tokens[0]?.startsWith('#')) {
+        id = readId(tokens[0], line);
+        k = 1;
+      }
+      const direction = tokens[k];
+      if (direction !== 'up' && direction !== 'down' && direction !== 'left' && direction !== 'right') {
+        throw new ParseError('scroll direction is up, down, left or right', line);
+      }
+      const amount = tokens[k + 1] ? Number(tokens[k + 1]) : 3;
+      if (!Number.isInteger(amount) || amount < 1 || amount > 50 || tokens.length > k + 2) throw new ParseError('scroll amount is 1–50', line);
+      return { kind: 'scroll', id, direction, amount };
+    }
+    case 'drag': {
+      if (tokens.length !== 3 || tokens[1] !== '->') throw new ParseError('drag is written drag #a -> #b', line);
+      return { kind: 'drag', from: readId(tokens[0], line), to: readId(tokens[2], line) };
+    }
+    case 'find': {
+      const query = str();
+      end();
+      if (!query.trim()) throw new ParseError('find needs a query', line);
+      return { kind: 'find', query };
+    }
+    case 'open_app': {
+      const app = str();
+      end();
+      if (!app.trim()) throw new ParseError('open_app needs an app', line);
+      return { kind: 'open_app', app };
+    }
+    case 'open_url': {
+      const url = str();
+      end();
+      return { kind: 'open_url', url };
+    }
+    case 'script': {
+      const id = str();
+      if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)) throw new ParseError('script id looks like area.name', line);
+      const params: Record<string, string> = {};
+      while (i < line.length) {
+        const km = /^([a-z_][a-z0-9_]*)=/.exec(line.slice(i));
+        if (!km) throw new ParseError('script params are written name="value"', line);
+        i += km[0].length;
+        params[km[1]] = str();
+      }
+      return { kind: 'script', id, params };
+    }
+    case 'shortcut': {
+      const name = str();
+      end();
+      return { kind: 'shortcut', name };
+    }
+    case 'wait': {
+      const ms = Number(tokens[0]);
+      if (!Number.isInteger(ms) || ms < 0 || tokens.length !== 1) throw new ParseError('wait takes milliseconds', line);
+      return { kind: 'wait', ms: Math.min(ms, 10_000) };
+    }
+    case 'look':
+      if (tokens.length) throw new ParseError('look takes no arguments', line);
+      return { kind: 'look' };
+    case 'ask': {
+      const question = str();
+      end();
+      return { kind: 'ask', question };
+    }
+    case 'done': {
+      const summary = str();
+      end();
+      return { kind: 'done', summary };
+    }
+    case 'fail': {
+      const reason = str();
+      end();
+      return { kind: 'fail', reason };
+    }
+    default:
+      throw new ParseError(`unknown action "${verb}"`, line);
+  }
+}
+
+/**
+ * Parses a whole pilot turn. Lenient about blank lines, code fences and
+ * leading "- " bullets (thinking mode runs without the grammar); strict about
+ * each action. Stops after the first terminal action.
+ */
+export function parseTurn(text: string): Turn {
+  let note: string | null = null;
+  const actions: Action[] = [];
+  for (const rawLine of text.split('\n')) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('```')) continue;
+    if (line.startsWith('>')) {
+      if (note === null && actions.length === 0) note = line.slice(1).trim() || null;
+      continue;
+    }
+    if (line.startsWith('#') && !/^#\d/.test(line)) continue; // comment
+    line = line.replace(/^[-*]\s+/, '').replace(/^\d+[.)]\s+/, '');
+    actions.push(parseAction(line));
+    if (TERMINAL_KINDS.has(actions[actions.length - 1].kind)) break;
+    if (actions.length >= MAX_ACTIONS_PER_TURN) break;
+  }
+  // Small models sometimes write their first action as the note ("> press #50").
+  // It is what they meant to do first, so run it rather than drop it.
+  if (note !== null) {
+    let noteAction: Action | null = null;
+    try {
+      noteAction = parseAction(note);
+    } catch {
+      noteAction = null;
+    }
+    if (noteAction) {
+      note = null;
+      if (TERMINAL_KINDS.has(noteAction.kind)) return { note, actions: [noteAction] };
+      actions.unshift(noteAction);
+      if (actions.length > MAX_ACTIONS_PER_TURN) actions.length = MAX_ACTIONS_PER_TURN;
+    }
+  }
+  if (!actions.length) throw new ParseError('no actions in reply', text.slice(0, 200));
+  // done/ask/fail must come on their own turn, after the pilot has seen the result.
+  if (actions.length > 1 && TERMINAL_KINDS.has(actions[actions.length - 1].kind)) actions.pop();
+  return { note, actions };
+}
+
+// ── Format ──────────────────────────────────────────────────────────────────
+
+export function formatAction(a: Action): string {
+  switch (a.kind) {
+    case 'press':
+      return `press #${a.id}`;
+    case 'set':
+      return `set #${a.id} ${quote(a.text)}`;
+    case 'type':
+      return `type ${quote(a.text)}`;
+    case 'key':
+      return a.repeat > 1 ? `key ${a.combo} x${a.repeat}` : `key ${a.combo}`;
+    case 'menu':
+      return `menu ${quote(a.path.join(' > '))}`;
+    case 'select':
+      return `select #${a.id} ${a.start}..${a.end}`;
+    case 'context':
+      return `context #${a.id}`;
+    case 'click_target':
+      return `click ${quote(a.description)}`;
+    case 'click_point':
+      return `${a.count === 2 ? 'doubleclick' : a.button === 'right' ? 'rightclick' : 'click'} ${a.x},${a.y}`;
+    case 'scroll':
+      return `scroll ${a.id != null ? `#${a.id} ` : ''}${a.direction} ${a.amount}`;
+    case 'drag':
+      return `drag #${a.from} -> #${a.to}`;
+    case 'find':
+      return `find ${quote(a.query)}`;
+    case 'open_app':
+      return `open_app ${quote(a.app)}`;
+    case 'open_url':
+      return `open_url ${quote(a.url)}`;
+    case 'script':
+      return `script ${quote(a.id)}${Object.entries(a.params).map(([k, v]) => ` ${k}=${quote(v)}`).join('')}`;
+    case 'shortcut':
+      return `shortcut ${quote(a.name)}`;
+    case 'wait':
+      return `wait ${a.ms}`;
+    case 'look':
+      return 'look';
+    case 'ask':
+      return `ask ${quote(a.question)}`;
+    case 'done':
+      return `done ${quote(a.summary)}`;
+    case 'fail':
+      return `fail ${quote(a.reason)}`;
+  }
+}
+
+export function formatTurn(turn: Turn): string {
+  return [turn.note ? `> ${turn.note}` : null, ...turn.actions.map(formatAction)].filter(Boolean).join('\n');
+}
+
+// ── Grammar ─────────────────────────────────────────────────────────────────
+
+/**
+ * GBNF for llama.cpp. `vision` adds coordinate clicks and `look`, which only
+ * make sense when the pilot can see images.
+ */
+export function actionGrammar(opts: { vision: boolean; maxActions?: number }): string {
+  const max = opts.maxActions ?? MAX_ACTIONS_PER_TURN;
+  const visionActions = opts.vision ? ' | clickpt | look' : '';
+  return String.raw`root ::= note body
+note ::= "> " notechar{1,100} "\n"
+notechar ::= [^\n<>{}]
+body ::= terminal | step ("\n" step){0,${max - 1}}
+step ::= press | set | type | key | menu | select | context | clicktarget | scroll | drag | find | openapp | openurl | script | shortcut | wait${visionActions}
+terminal ::= ask | done | fail
+id ::= "#" [0-9]{1,6}
+num ::= [0-9]{1,5}
+str ::= "\"" strchar{0,400} "\""
+strchar ::= [^"\\\n] | "\\" ["\\nt]
+press ::= "press " id
+set ::= "set " id " " str
+type ::= "type " str
+key ::= "key " combo (" x" [1-9])?
+combo ::= (mod "+"){0,3} keyname
+mod ::= "cmd" | "shift" | "alt" | "ctrl" | "fn"
+keyname ::= "return" | "tab" | "space" | "escape" | "delete" | "forwarddelete" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "f" [1-9] | "f1" [0-9] | [a-z0-9] | [-=,./;'\[\]\\` + "`" + String.raw`]
+menu ::= "menu " str
+select ::= "select " id " " num ".." num
+context ::= "context " id
+clicktarget ::= "click " str
+clickpt ::= ("click " | "rightclick " | "doubleclick ") num "," num
+look ::= "look"
+scroll ::= "scroll " (id " ")? ("up" | "down" | "left" | "right") " " [1-9] [0-9]?
+drag ::= "drag " id " -> " id
+find ::= "find " str
+openapp ::= "open_app " str
+openurl ::= "open_url " str
+script ::= "script " str (" " [a-z_]{1,24} "=" str){0,6}
+shortcut ::= "shortcut " str
+wait ::= "wait " [0-9]{1,4}
+ask ::= "ask " str
+done ::= "done " str
+fail ::= "fail " str
+`;
+}

@@ -1,0 +1,170 @@
+/**
+ * Wake word matching on transcripts.
+ *
+ * Kelpie keeps the mic on and answers when an utterance starts with its name
+ * ("Kelpie, open Safari", "Hey Kelpie … what's on my calendar"). There is no
+ * separate keyword-spotting model: the dictation model already transcribes
+ * every utterance the VAD hears, and the name is a recognition hotword, so the
+ * transcript is the signal. Matching is fuzzy because a made-up name comes back
+ * in many spellings ("kelpy", "kelp e", "kelpi").
+ *
+ * The name must open the utterance (after at most a greeting and a filler), so
+ * a sentence that merely mentions Kelpie in the middle never wakes it.
+ */
+
+const GREETINGS = new Set(['hey', 'hi', 'hay', 'ok', 'okay', 'yo', 'hello', 'oi', 'a', 'eh']);
+const FILLERS = new Set(['um', 'uh', 'er', 'erm', 'so', 'oh', 'well', 'and']);
+
+export interface WakeMatch {
+  /** The words after the wake phrase, as transcribed ("open Safari"). */
+  rest: string;
+}
+
+interface Word {
+  raw: string;
+  norm: string;
+}
+
+function words(text: string): Word[] {
+  return text
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((raw) => ({ raw, norm: normalize(raw) }))
+    .filter((w) => w.norm);
+}
+
+export function normalize(word: string): string {
+  return word
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+export function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** How many edits a heard word may differ from a name word by. */
+function allowance(len: number): number {
+  if (len <= 3) return 0;
+  if (len <= 6) return 1;
+  return 2;
+}
+
+/** Rough sound-alike folding so "kelpy"/"kelpie"/"kelpi" and "c"/"k" meet. */
+function fold(s: string): string {
+  return s
+    .replace(/ph/g, 'f')
+    .replace(/c(?=[eiy])/g, 's')
+    .replace(/c|q/g, 'k')
+    .replace(/(ie|ee|ey|y|i|e)$/g, 'i')
+    .replace(/(.)\1+/g, '$1');
+}
+
+/** Edit distance after folding, or null when too far to count as the name. */
+function distance(heard: string, want: string): number | null {
+  if (heard === want) return 0;
+  const a = fold(heard);
+  const b = fold(want);
+  if (a === b) return 0;
+  const d = editDistance(a, b);
+  return d <= allowance(b.length) ? d : null;
+}
+
+/** The name's words, without a leading greeting the user typed ("Hey Jarvis" → ["jarvis"]). */
+export function wakeWords(wakeWord: string): string[] {
+  const ws = words(wakeWord).map((w) => w.norm);
+  while (ws.length > 1 && GREETINGS.has(ws[0])) ws.shift();
+  return ws;
+}
+
+/**
+ * Tries to match `name` (normalized words) at word index `i`, allowing one
+ * name word to arrive split in two ("kelp e"). Returns the index after it.
+ */
+function matchAt(ws: Word[], i: number, name: string[]): number | null {
+  let k = i;
+  for (const part of name) {
+    if (k >= ws.length) return null;
+    const one = distance(ws[k].norm, part);
+    const two = k + 1 < ws.length ? distance(ws[k].norm + ws[k + 1].norm, part) : null;
+    // "kelp e": the joined pair is closer than "kelp" alone.
+    const fragment = k + 1 < ws.length && ws[k + 1].norm.length <= 2;
+    if (two !== null && (one === null || two < one || (two === one && fragment))) k += 2;
+    else if (one !== null) k += 1;
+    else return null;
+  }
+  return k;
+}
+
+export function matchWake(text: string, wakeWord: string): WakeMatch | null {
+  const name = wakeWords(wakeWord);
+  if (!name.length) return null;
+  const ws = words(text);
+  // Skip at most one filler and one greeting before the name: "uh, hey Kelpie".
+  const starts = [0];
+  let i = 0;
+  if (i < ws.length && FILLERS.has(ws[i].norm)) starts.push(++i);
+  if (i < ws.length && GREETINGS.has(ws[i].norm)) starts.push(++i);
+  for (const start of starts) {
+    const end = matchAt(ws, start, name);
+    if (end === null) continue;
+    const rest = ws
+      .slice(end)
+      .map((w) => w.raw)
+      .join(' ')
+      .replace(/^[\s,.;:!?-]+/, '')
+      .trim();
+    return { rest: rest ? rest[0].toUpperCase() + rest.slice(1) : '' };
+  }
+  return null;
+}
+
+/**
+ * True once an utterance has clearly started with something other than the
+ * name, so later partials of it need not be checked.
+ */
+export function clearlyNotWake(text: string, wakeWord: string): boolean {
+  const name = wakeWords(wakeWord);
+  const ws = words(text);
+  return ws.length >= name.length + 3 && !matchWake(text, wakeWord);
+}
+
+const DANGLING = new Set([
+  'and', 'or', 'but', 'so', 'then', 'to', 'the', 'a', 'an', 'of', 'for', 'with', 'in', 'on', 'at', 'from', 'my', 'your',
+  'that', 'this', 'about', 'into', 'um', 'uh', 'er', 'like', 'is', 'are', 'please', 'also', 'if', 'because', 'by', 'as',
+]);
+
+/** The command so far ends mid-thought ("email Dana that"), so wait longer before sending. */
+export function soundsUnfinished(text: string): boolean {
+  const last = words(text).at(-1)?.norm ?? '';
+  return DANGLING.has(last) || /[,;:-]\s*$/.test(text.trim());
+}
+
+/** Spoken control words: acted on at once, and allowed while a task is running. */
+export function controlWord(text: string): 'stop' | 'pause' | 'resume' | 'sleep' | null {
+  const t = words(text).map((w) => w.norm).join(' ');
+  // End the conversation (not the task): back to answering only to the name.
+  if (/^(ok |okay |alright |thanks |thank you )?(stop listening|you can stop listening|thats all|that is all|thats it|that will be all|thatll be all|im done|we re done|were done|go to sleep|goodbye|good bye|bye|bye bye|see you|thanks|thank you|thank you very much|thanks a lot|cheers)( for now| thanks| thank you)?$/.test(t)) return 'sleep';
+  if (/^(stop|cancel|abort|halt|never ?mind|forget it|quit it)( it| that| now| please)*$/.test(t)) return 'stop';
+  if (/^(pause|hold on|wait|hang on)( a (sec|second|moment|minute))?( please)?$/.test(t)) return 'pause';
+  if (/^(resume|continue|go on|keep going|carry on|go ahead)( please)?$/.test(t)) return 'resume';
+  // A lone word one letter from "stop" ("Stock.", "Stopp", "Shop") is a
+  // misheard stop: no single word like that is a task. Erring toward stop is
+  // the safe side.
+  if (/^(stock|stomp|stops|stopped|stuck|top)$/.test(t)) return 'stop';
+  if (/^s\w{2,4}$/.test(t) && editDistance(t, 'stop') === 1 && !/^(stay|step|show|save|send|scan|sort|skip|stab)$/.test(t)) return 'stop';
+  return null;
+}

@@ -1,0 +1,281 @@
+/**
+ * Kelpie.app's own IPC between the main process and its renderers.
+ *
+ * Three channels, all set up by the single preload:
+ *   kelpie:push    main → renderer   Push
+ *   kelpie:send    renderer → main   UiCommand (fire and forget)
+ *   kelpie:invoke  renderer → main   UiRequest → response
+ *
+ * Main checks every UiCommand's shape and which window sent it.
+ */
+
+import type {
+  CalibrationResult,
+  ConfirmRequest,
+  CoreStatus,
+  Rect,
+  RiskClass,
+  Settings,
+  StepReport,
+  TierId,
+} from '@kelpie/protocol';
+
+export const CH_PUSH = 'kelpie:push';
+export const CH_SEND = 'kelpie:send';
+export const CH_INVOKE = 'kelpie:invoke';
+
+export type WindowRole = 'hud' | 'overlay' | 'confirm' | 'onboarding' | 'settings' | 'mic' | 'sandbox';
+
+// ── HUD ─────────────────────────────────────────────────────────────────────
+
+export type HudMode =
+  | 'hidden'
+  | 'entry'
+  | 'listening'
+  | 'transcribing'
+  | 'thinking'
+  | 'acting'
+  | 'confirming'
+  | 'paused'
+  | 'asking'
+  | 'done'
+  | 'error';
+
+export interface HudStep {
+  index: number;
+  text: string;
+  outcome: StepReport['outcome'];
+  risk: RiskClass;
+  ms: number;
+  detail?: string;
+}
+
+export interface HudHotkeys {
+  ptt: string;
+  /** The wake word while always-listening is on (spoken approval: "Kelpie, send it"). */
+  wake?: string;
+  stop: string;
+  approve: string;
+  entry: string;
+}
+
+export interface HudView {
+  mode: HudMode;
+  /** What the user asked: final transcript or typed text. */
+  request: string;
+  /** Live transcript while listening. */
+  partial: string;
+  /** Main line: the current action in plain words, the question, the summary. */
+  headline: string;
+  /** Secondary line. */
+  detail: string;
+  steps: HudStep[];
+  ok: boolean;
+  /** "7 steps · 4.2 s" */
+  meta: string;
+  /** Listening until the next press of the talk hotkey (always true: talk is a toggle). */
+  toggled: boolean;
+  /** The mic is always on and Kelpie answers to its wake word; a pause sends. */
+  ambient: boolean;
+  /** Listening between commands of a conversation: no name needed, "stop listening" ends it. */
+  conversation?: boolean;
+  /** The user is talking over the running task (to steer it): their words so far; null when not. */
+  steering?: string | null;
+  /** The name Kelpie answers to ("Kelpie"), for copy like "Say “Kelpie, …”". */
+  wakeWord: string;
+  hotkeys: HudHotkeys;
+  /** For 'error': an action button. */
+  action?: { id: 'restart-core' | 'open-settings' | 'open-mic-settings' | 'open-onboarding'; label: string };
+  /** Auto-hide deadline (epoch ms), for the done countdown hairline. */
+  hideAt?: number;
+  /** Bumps on every new task so the renderer can reset transitions. */
+  taskKey: string;
+}
+
+// ── Overlay ─────────────────────────────────────────────────────────────────
+
+export type OverlayMsg =
+  | { kind: 'origin'; x: number; y: number; width: number; height: number; reducedMotion: boolean }
+  | { kind: 'cursor'; x: number; y: number; label?: string; click?: boolean }
+  | { kind: 'highlight'; id: number; rect: Rect; label?: string; ttlMs: number }
+  | { kind: 'clear' }
+  | { kind: 'hide-cursor' };
+
+// ── App state shared with settings and onboarding ───────────────────────────
+
+export interface AppPrefs {
+  /** Text entry shortcut, handled by Electron globalShortcut. */
+  entryHotkey: string;
+}
+
+export type CoreLinkState = 'starting' | 'up' | 'restarting' | 'failed' | 'missing' | 'mock';
+
+export interface ModelProgress {
+  role: string;
+  phase: 'loading' | 'ready' | 'unloaded' | 'error';
+  detail?: string;
+  at: number;
+}
+
+export interface AppState {
+  version: string;
+  mock: boolean;
+  core: { state: CoreLinkState; detail?: string; attempt: number; nextRetryAt?: number };
+  status: CoreStatus | null;
+  settings: Settings;
+  prefs: AppPrefs;
+  microphone: 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown';
+  openAtLogin: boolean;
+  modelProgress: Record<string, ModelProgress>;
+  calibration: CalibrationResult | null;
+  /** Tier from RAM before core reports one. */
+  detectedTier: TierId;
+  memGB: number;
+  chip: string;
+  /** Hotkeys that Electron failed to register (conflicts). */
+  hotkeyErrors: string[];
+  logPath: string;
+}
+
+export interface RunningApp {
+  bundleId: string;
+  name: string;
+  icon?: string;
+}
+
+// ── Messages ────────────────────────────────────────────────────────────────
+
+export type Push =
+  | { kind: 'hud'; view: HudView }
+  | { kind: 'level'; level: number }
+  | { kind: 'overlay'; msg: OverlayMsg }
+  | { kind: 'confirm'; confirm: ConfirmRequest; hotkeys: HudHotkeys }
+  | { kind: 'confirm-closed'; confirmId: string; approved: boolean; reason: string }
+  | { kind: 'state'; state: AppState }
+  | { kind: 'mic'; command: 'start' | 'stop' | 'release' }
+  | { kind: 'sandbox-result'; ok: boolean }
+  | { kind: 'onboarding-step'; step: number }
+  | { kind: 'settings-section'; section: string }
+  | { kind: 'snapshot'; on: boolean };
+
+export type PrivacyPane = 'accessibility' | 'screenRecording' | 'microphone' | 'inputMonitoring' | 'automation';
+
+export type UiCommand =
+  | { type: 'hud.submit'; text: string }
+  | { type: 'hud.answer'; text: string }
+  | { type: 'hud.close' }
+  | { type: 'hud.resize'; height: number }
+  | { type: 'hud.action'; id: string }
+  /** Pointer over the HUD; `control` when it is over a button or field (the HUD then takes clicks). */
+  | { type: 'hud.hover'; on: boolean; control?: boolean }
+  | { type: 'hud.stop' }
+  | { type: 'confirm.reply'; confirmId: string; approve: boolean }
+  | { type: 'confirm.resize'; height: number }
+  | { type: 'settings.set'; patch: Partial<Settings> }
+  | { type: 'prefs.set'; patch: Partial<AppPrefs> }
+  | { type: 'login.set'; on: boolean }
+  | { type: 'models.prepare' }
+  | { type: 'permissions.request'; kind: 'accessibility' | 'screenRecording' | 'inputMonitoring' }
+  | { type: 'driver.install' }
+  | { type: 'calibrate' }
+  | { type: 'status.refresh' }
+  | { type: 'mic.request' }
+  | { type: 'open.privacy'; pane: PrivacyPane }
+  | { type: 'open.logs' }
+  | { type: 'diagnostics.copy' }
+  | { type: 'core.restart' }
+  | { type: 'sandbox.open' }
+  | { type: 'sandbox.result'; ok: boolean }
+  | { type: 'onboarding.finish' }
+  | { type: 'onboarding.open' }
+  | { type: 'settings.open' }
+  | { type: 'window.close' }
+  | { type: 'mic.frame'; pcm: Int16Array; level: number }
+  | { type: 'mic.state'; state: 'capturing' | 'stopped' | 'released' | 'error'; error?: string; errorName?: string };
+
+export type UiRequest = { type: 'state.get' } | { type: 'apps.running' } | { type: 'role.get' };
+
+export type UiResponse<R extends UiRequest> = R extends { type: 'state.get' }
+  ? AppState
+  : R extends { type: 'apps.running' }
+    ? RunningApp[]
+    : R extends { type: 'role.get' }
+      ? WindowRole
+      : never;
+
+/** What the preload exposes as `window.kelpie`. */
+export interface KelpieBridge {
+  send(cmd: UiCommand): void;
+  invoke<R extends UiRequest>(req: R): Promise<UiResponse<R>>;
+  on(listener: (push: Push) => void): () => void;
+  platform: string;
+}
+
+// ── Tier facts (PLAN §3) ────────────────────────────────────────────────────
+
+export interface TierFacts {
+  id: TierId;
+  name: string;
+  ram: string;
+  budget: string;
+  pilot: string;
+  grounder: string;
+  context: string;
+  download: string;
+  targets: string;
+}
+
+export const TIERS: Record<TierId, TierFacts> = {
+  compact: {
+    id: 'compact',
+    name: 'Compact',
+    ram: '24 GB',
+    budget: '≈ 10 GB',
+    pilot: 'One 8–9B vision model that plans, acts and grounds',
+    grounder: 'The pilot',
+    context: '16k',
+    download: '≈ 6.5 GB',
+    targets: 'about 2 s per step',
+  },
+  standard: {
+    id: 'standard',
+    name: 'Standard',
+    ram: '32–48 GB',
+    budget: '≈ 14 GB',
+    pilot: '8–9B vision model',
+    grounder: 'Dedicated 4B grounder, on demand',
+    context: '32k',
+    download: '≈ 10 GB',
+    targets: 'about 1.5 s per step',
+  },
+  pro: {
+    id: 'pro',
+    name: 'Pro',
+    ram: '64 GB',
+    budget: '≈ 30 GB',
+    pilot: 'Qwen 35B-A3B mixture-of-experts',
+    grounder: 'The pilot, or an 8B grounder',
+    context: '64k',
+    download: '≈ 22–28 GB',
+    targets: 'about 1 s per step',
+  },
+  max: {
+    id: 'max',
+    name: 'Max',
+    ram: '96 GB and up',
+    budget: '≈ 55 GB',
+    pilot: 'Qwen 35B-A3B at high precision, plus a warm 27B thinker',
+    grounder: '8–9B grounder at Q8',
+    context: '128k',
+    download: '≈ 50 GB',
+    targets: 'under 1 s per step',
+  },
+};
+
+export function tierFromMemory(memBytes: number): TierId {
+  const gb = memBytes / 1024 ** 3;
+  if (gb >= 90) return 'max';
+  if (gb >= 60) return 'pro';
+  if (gb >= 28) return 'standard';
+  return 'compact';
+}

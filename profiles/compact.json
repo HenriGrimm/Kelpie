@@ -1,0 +1,43 @@
+{
+  "id": "compact",
+  "label": "Compact",
+  "memGB": [
+    24,
+    31
+  ],
+  "budgetGB": 10,
+  "pilot": {
+    "candidates": [
+      {
+        "name": "Qwen3.5-9B",
+        "file": "Qwen3.5-9B-Q4_K_M.gguf",
+        "repo": "unsloth/Qwen3.5-9B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen3.5-9B-GGUF",
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "quant": "Q4_K_M",
+        "approxBytes": 5700000000,
+        "family": "qwen"
+      }
+    ],
+    "ctx": 16384,
+    "kvType": "q8_0",
+    "maxImageTokens": 768,
+    "residency": "warm",
+    "idleUnloadMin": 10
+  },
+  "grounder": "pilot",
+  "thinker": "pilot-thinking",
+  "observationTokens": 800,
+  "diffTokens": 300,
+  "speed": "balanced",
+  "targets": {
+    "axStepSec": 2,
+    "visionStepSec": 7,
+    "coldFirstActionSec": 8,
+    "evalPassRate": 0.4
+  }
+}

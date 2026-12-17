@@ -1,0 +1,780 @@
+/**
+ * kelpie-core's orchestrator: one instance per process. Owns the driver
+ * connection, models, voice, settings, confirmations and the current task.
+ * Kelpie.app talks to it through service.ts; the CLI and MCP server use it
+ * directly.
+ */
+
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type {
+  ConfirmRequest,
+  CoreCommand,
+  CoreEvent,
+  CoreStatus,
+  Permissions,
+  ScriptInfo,
+  Settings,
+  SystemInfo,
+  TierId,
+} from '@kelpie/protocol';
+import { ProcessDriver, type Driver } from '@kelpie/driver-client';
+import { warmAppIndex } from './agent/apps.ts';
+import { matchFastPath } from './agent/fastpath.ts';
+import { Speculator } from './agent/speculate.ts';
+import { systemPrompt } from './agent/prompt.ts';
+import { TaskSession, type SessionDeps, type TaskOutcome } from './agent/session.ts';
+import { ModelManager } from './models/manager.ts';
+import { adjustForMachine, detectTier, loadProfile, type Profile } from './models/profiles.ts';
+import { AuditLog, MemoryStore, SettingsStore } from './store.ts';
+import { VoiceListener, type CommandInfo, type ListenEventIn } from './voice/listener.ts';
+import { controlWord } from './voice/wake.ts';
+
+const run = promisify(execFile);
+
+type Level = 'debug' | 'info' | 'warn' | 'error';
+
+export interface KelpieOptions {
+  dataDir: string;
+  resourcesDir: string | null;
+  bridgePath: string | null;
+  appVersion: string;
+  emit: (event: CoreEvent) => void;
+  /** Tests inject a MockDriver. */
+  driver?: Driver;
+  /** Skip voice (CLI, tests). */
+  voice?: boolean;
+  /** Load the pilot at startup (desktop app) instead of on first use. */
+  prewarm?: boolean;
+  /** Register push-to-talk / stop hotkeys (only the desktop app should). */
+  hotkeys?: boolean;
+}
+
+interface PendingConfirm {
+  req: ConfirmRequest;
+  resolve: (approved: boolean) => void;
+  timer: NodeJS.Timeout | null;
+  /** performance.now() when the card went up: spoken approval must start listening after it. */
+  shownAt: number;
+}
+
+interface VoiceEngineLike {
+  warm(): Promise<void>;
+  listen(opts: { onEvent: (e: ListenEventIn) => void; hotwords?: string[] }): {
+    accept(pcm: Int16Array): void;
+    setPartials?(mode: 'all' | 'head'): void;
+    stop(): Promise<string>;
+    cancel(): void;
+  };
+  speak(text: string): Promise<void>;
+  stopSpeaking(): void;
+  dispose(): Promise<void>;
+}
+
+const FALLBACK_SCRIPTS: ScriptInfo[] = [];
+
+export class Kelpie {
+  readonly opts: KelpieOptions;
+  readonly settings: SettingsStore;
+  readonly audit: AuditLog;
+  readonly memory: MemoryStore;
+  driver: Driver | null = null;
+  models: ModelManager | null = null;
+  profile: Profile | null = null;
+  system: SystemInfo | null = null;
+  private driverState: CoreStatus['driver'] = 'connecting';
+  private driverDetail: string | undefined;
+  private permissions: Permissions | null = null;
+  private scripts: ScriptInfo[] = FALLBACK_SCRIPTS;
+  private task: TaskSession | null = null;
+  private taskPromise: Promise<TaskOutcome> | null = null;
+  private pending: PendingConfirm | null = null;
+  private voice: VoiceEngineLike | null = null;
+  private voiceState: CoreStatus['voice'] = 'absent';
+  private listener: VoiceListener | null = null;
+  /** Kelpie's own voice is playing (until this performance.now()): the mic would hear it. */
+  private speakingUntil = 0;
+  /** The time a spoken command's first turn is built with, fixed when Kelpie is addressed so speculation and the task agree. */
+  private commandNow: Date | null = null;
+  /** The last task, so a follow-up soon after can refer to it. */
+  private lastTask: { request: string; ok: boolean; summary: string; endedAt: number } | null = null;
+  /** Where the running task came from: spoken tasks get spoken prompts. */
+  private taskSource: 'voice' | 'text' | 'mcp' | 'cli' | null = null;
+  /** The follow-up context fixed when the current spoken command began. */
+  private commandPrev: string | null = null;
+  private readonly shutdownCtl = new AbortController();
+  private get shutdownSignal(): AbortSignal {
+    return this.shutdownCtl.signal;
+  }
+  private speculator = new Speculator((level, message) => this.log(level, message));
+  private specSeq = 0;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectDelay = 1000;
+  private logStream: fs.WriteStream | null = null;
+  private shuttingDown = false;
+  /** Biases recognition toward names on this Mac (sherpa-onnx hotwords, PLAN §5.5). */
+  private hotwords = new Set<string>(['Kelpie']);
+
+  constructor(opts: KelpieOptions) {
+    this.opts = opts;
+    fs.mkdirSync(opts.dataDir, { recursive: true });
+    this.settings = new SettingsStore(opts.dataDir);
+    this.audit = new AuditLog(opts.dataDir, () => this.settings.get().auditRetentionDays);
+    this.memory = new MemoryStore(opts.dataDir);
+    const logDir = path.join(os.homedir(), 'Library/Logs/Kelpie');
+    try {
+      fs.mkdirSync(logDir, { recursive: true });
+      const file = path.join(logDir, 'core.log');
+      if (fs.existsSync(file) && fs.statSync(file).size > 5 * 2 ** 20) fs.renameSync(file, `${file}.1`);
+      this.logStream = fs.createWriteStream(file, { flags: 'a' });
+    } catch {
+      this.logStream = null;
+    }
+  }
+
+  log = (level: Level, message: string): void => {
+    const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
+    this.logStream?.write(`${line}\n`);
+    if (level !== 'debug' || process.env.KELPIE_DEBUG) this.opts.emit({ type: 'log', level, message });
+  };
+
+  get protectedPaths(): string[] {
+    return [this.opts.dataDir, 'Application Support/Kelpie', 'Library/Logs/Kelpie', 'Kelpie.app/Contents', 'com.kelpie.'];
+  }
+
+  // ── Startup ───────────────────────────────────────────────────────────────
+
+  async init(): Promise<void> {
+    this.audit.purge();
+    void warmAppIndex().catch(() => undefined);
+    await this.connectDriver();
+    this.selectProfile();
+    if (this.opts.voice !== false) void this.initVoice();
+    this.opts.emit({ type: 'settings', settings: this.settings.get() });
+    this.opts.emit({ type: 'ready', status: this.status() });
+    this.settings.onChange((s) => {
+      this.opts.emit({ type: 'settings', settings: s });
+      this.selectProfile();
+      void this.registerHotkeys();
+    });
+    if (this.opts.prewarm && this.models?.model) void this.prewarm();
+  }
+
+  private selectProfile(): void {
+    const memBytes = this.system?.memBytes ?? os.totalmem();
+    const chip = this.system?.chip ?? os.cpus()[0]?.model ?? 'unknown';
+    const override = this.settings.get().tierOverride;
+    const detected = detectTier({ memBytes, chip });
+    const tier: TierId = override ?? detected.tier ?? 'compact';
+    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes });
+    if (this.profile?.id === profile.id && this.models) return;
+    this.profile = profile;
+    if (this.models) this.models.setProfile(profile);
+    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, settings: () => this.settings.get(), emit: this.opts.emit, log: this.log });
+    this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
+    this.emitStatus();
+  }
+
+  private profilesDir(): string | undefined {
+    if (process.env.KELPIE_PROFILES_DIR) return process.env.KELPIE_PROFILES_DIR;
+    if (this.opts.resourcesDir && fs.existsSync(path.join(this.opts.resourcesDir, 'profiles'))) return path.join(this.opts.resourcesDir, 'profiles');
+    return undefined;
+  }
+
+  async prewarm(): Promise<void> {
+    if (!this.models) return;
+    try {
+      await this.models.prewarm(systemPrompt({ vision: this.models.vision, scripts: this.scripts }));
+    } catch (error) {
+      this.log('warn', `prewarm failed: ${(error as Error).message}`);
+    }
+    this.emitStatus();
+  }
+
+  // ── Driver ────────────────────────────────────────────────────────────────
+
+  private async bridgeStatus(): Promise<string> {
+    if (!this.opts.bridgePath) return 'missing';
+    try {
+      const { stdout } = await run(this.opts.bridgePath, ['status'], { timeout: 5000 });
+      const parsed = JSON.parse(stdout.trim().split('\n').pop() ?? '{}');
+      return String(parsed.status ?? parsed.state ?? 'unknown');
+    } catch (error) {
+      const out = (error as { stdout?: string }).stdout ?? '';
+      try {
+        return String(JSON.parse(out.trim().split('\n').pop() ?? '{}').status ?? 'error');
+      } catch {
+        return 'error';
+      }
+    }
+  }
+
+  async connectDriver(): Promise<void> {
+    if (this.opts.driver) {
+      this.attachDriver(this.opts.driver);
+      const hello = await this.opts.driver.call('hello', { client: 'kelpie-core', protocol: 1 });
+      this.onHello(hello);
+      return;
+    }
+    const stdioDriver = process.env.KELPIE_DRIVER_STDIO;
+    let driver: ProcessDriver;
+    if (stdioDriver) {
+      driver = new ProcessDriver({ command: stdioDriver, args: ['--stdio'], log: this.log });
+    } else {
+      if (!this.opts.bridgePath || !fs.existsSync(this.opts.bridgePath)) {
+        this.setDriverState('missing', 'kelpie-bridge not found');
+        return;
+      }
+      const status = await this.bridgeStatus();
+      if (status === 'notRegistered' || status === 'notFound') {
+        this.setDriverState('not_registered', 'KelpieDriver is not installed yet');
+        return;
+      }
+      if (status === 'requiresApproval') {
+        this.setDriverState('not_registered', 'Allow KelpieDriver in System Settings › General › Login Items & Extensions');
+        return;
+      }
+      driver = new ProcessDriver({ command: this.opts.bridgePath, log: this.log });
+    }
+    this.setDriverState('connecting');
+    try {
+      const hello = await driver.connect();
+      this.attachDriver(driver);
+      this.onHello(hello);
+      this.reconnectDelay = 1000;
+    } catch (error) {
+      this.setDriverState('error', (error as Error).message);
+      this.scheduleReconnect();
+    }
+  }
+
+  private onHello(hello: { version: string; permissions: Permissions; system: SystemInfo }): void {
+    this.permissions = hello.permissions;
+    this.system = hello.system;
+    this.setDriverState('connected', `KelpieDriver ${hello.version}`);
+    void this.refreshHotwords();
+    void this.driver!.call('script.list', {}).then((s) => {
+      this.scripts = s;
+    }).catch(() => undefined);
+    void this.registerHotkeys();
+  }
+
+  private attachDriver(driver: Driver): void {
+    this.driver = driver;
+    driver.on('hotkey', (e) => this.onHotkey(e.id, e.phase));
+    driver.on('appActivated', (app) => {
+      if (app.name.length >= 3 && this.hotwords.size < 80) this.hotwords.add(app.name);
+    });
+    driver.on('permissions', (p) => {
+      this.permissions = p;
+      this.emitStatus();
+    });
+    driver.on('memoryPressure', (e) => {
+      this.log('info', `memory pressure: ${e.level}`);
+      this.models?.onMemoryPressure(e.level, !!this.task);
+    });
+    driver.on('session', (e) => {
+      if (['locked', 'sleep', 'switchedOut'].includes(e.state) && this.task) {
+        this.log('info', `session ${e.state}: cancelling the task`);
+        this.task.stop();
+      }
+    });
+    driver.onDisconnect((reason) => {
+      if (this.driver !== driver) return;
+      this.driver = null;
+      this.task?.stop();
+      if (this.shuttingDown) return;
+      this.setDriverState('error', `disconnected: ${reason}`);
+      this.scheduleReconnect();
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.shuttingDown || this.opts.driver) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectDriver();
+    }, this.reconnectDelay);
+    this.reconnectDelay = Math.min(30_000, this.reconnectDelay * 2);
+  }
+
+  private async registerHotkeys(): Promise<void> {
+    if (!this.driver || this.opts.hotkeys === false) return;
+    const s = this.settings.get();
+    try {
+      await this.driver.call('hotkeys.unregister', { id: 'ptt' }).catch(() => undefined);
+      await this.driver.call('hotkeys.register', { id: 'ptt', combo: s.pushToTalk });
+    } catch (error) {
+      this.log('warn', `push-to-talk hotkey ${s.pushToTalk}: ${(error as Error).message}`);
+    }
+  }
+
+  private async setStopHotkey(on: boolean): Promise<void> {
+    if (!this.driver || this.opts.hotkeys === false) return;
+    try {
+      if (on) await this.driver.call('hotkeys.register', { id: 'stop', combo: this.settings.get().stopHotkey });
+      else await this.driver.call('hotkeys.unregister', { id: 'stop' });
+    } catch (error) {
+      this.log('debug', `stop hotkey: ${(error as Error).message}`);
+    }
+  }
+
+  private setDriverState(state: CoreStatus['driver'], detail?: string): void {
+    this.driverState = state;
+    this.driverDetail = detail;
+    this.log(state === 'error' ? 'warn' : 'info', `driver ${state}${detail ? `: ${detail}` : ''}`);
+    this.emitStatus();
+  }
+
+  async installDriver(): Promise<void> {
+    if (!this.opts.bridgePath) throw new Error('kelpie-bridge not found');
+    try {
+      const { stdout } = await run(this.opts.bridgePath, ['register'], { timeout: 15_000 });
+      this.log('info', `driver register: ${stdout.trim()}`);
+    } catch (error) {
+      this.log('warn', `driver register: ${(error as { stdout?: string }).stdout ?? (error as Error).message}`);
+    }
+    await this.connectDriver();
+  }
+
+  // ── Voice ─────────────────────────────────────────────────────────────────
+
+  private async initVoice(): Promise<void> {
+    try {
+      const mod: any = await import('@kelpie/voice');
+      const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
+      const models = resolved?.models ?? (resolved?.dictationDir ? resolved : null);
+      if (resolved?.upgrade || (resolved?.status === 'missing' && resolved.missing?.includes('dictation'))) void this.installSpeechModel(mod);
+      if (!models) {
+        this.voiceState = 'absent';
+        this.log('warn', 'dictation model not found; voice is off until the download finishes');
+        this.emitStatus();
+        return;
+      }
+      this.voice = mod.createVoiceEngine({ models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log }) as VoiceEngineLike;
+      await this.voice.warm();
+      this.voiceState = 'ready';
+    } catch (error) {
+      this.voiceState = 'error';
+      this.log('error', `voice: ${(error as Error).message}`);
+    }
+    this.emitStatus();
+  }
+
+  private speechInstall: Promise<void> | null = null;
+
+  /**
+   * Download the preferred dictation model (a model download, the one network
+   * use besides configured endpoints). Resumes across restarts. Once it is in,
+   * a fresh engine replaces the fallback the next time Kelpie is idle.
+   */
+  private installSpeechModel(mod: any): Promise<void> {
+    this.speechInstall ??= (async () => {
+      try {
+        this.log('info', 'voice: downloading the better dictation model in the background');
+        await mod.installDictationModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal });
+        const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
+        if (resolved?.status !== 'ready' || resolved.upgrade) return;
+        const next = mod.createVoiceEngine({ models: resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log }) as VoiceEngineLike;
+        await next.warm();
+        while (this.task || this.listener?.state === 'addressed') {
+          if (this.shuttingDown) return void next.dispose();
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+        const old = this.voice;
+        const wasAmbient = this.listener?.ambient ?? false;
+        this.listener?.dispose();
+        this.listener = null;
+        this.voice = next;
+        if (wasAmbient) this.ensureListener()?.startAmbient();
+        this.voiceState = 'ready';
+        this.emitStatus();
+        this.log('info', 'voice: switched to the better dictation model');
+        await old?.dispose();
+      } catch (error) {
+        this.log('warn', `voice: dictation model download: ${(error as Error).message}`);
+      } finally {
+        this.speechInstall = null;
+      }
+    })();
+    return this.speechInstall;
+  }
+
+  private async refreshHotwords(): Promise<void> {
+    try {
+      const apps = await this.driver!.call('apps.list', {});
+      for (const a of apps) if (a.name.length >= 3 && !/helper|agent|service/i.test(a.name)) this.hotwords.add(a.name);
+    } catch {
+      // driver not ready
+    }
+  }
+
+  private onHotkey(id: string, phase: 'down' | 'up'): void {
+    this.opts.emit({ type: 'hotkey', id, phase });
+    if (id === 'stop' && phase === 'down') {
+      this.stopTask();
+      return;
+    }
+    if (id === 'ptt' && phase === 'down') {
+      // A press while paused resumes the task; Kelpie.app sends task.resume for that.
+      this.task?.suppressActivity(1500);
+    }
+  }
+
+  private ensureListener(): VoiceListener | null {
+    if (this.listener) return this.listener;
+    if (!this.voice) {
+      this.opts.emit({ type: 'log', level: 'warn', message: 'Voice is not ready' });
+      return null;
+    }
+    const voice = this.voice;
+    this.listener = new VoiceListener({
+      open: (onEvent) => {
+        this.hotwords.add(this.settings.get().wakeWord);
+        return voice.listen({ hotwords: [this.settings.get().wakeWord, ...[...this.hotwords].slice(0, 80)], onEvent });
+      },
+      wakeWord: () => this.settings.get().wakeWord,
+      selfSpeaking: () => performance.now() < this.speakingUntil,
+      // A question or a confirm card is up: the reply needs no name (only speech that starts after it counts).
+      expectingAnswer: () => !!this.task?.awaitingAnswer || !!this.pending,
+      busy: () => !!this.task || !!this.pending || performance.now() < this.speakingUntil,
+      onState: (state, via) => {
+        this.opts.emit({ type: 'voice.state', state, via });
+        if (state === 'addressed') {
+          voice.stopSpeaking();
+          this.task?.suppressActivity(60_000);
+          if (!this.task) this.opts.emit({ type: 'task.phase', taskId: '', phase: 'listening' });
+        } else if (!this.task) {
+          this.speculator.abort();
+          this.opts.emit({ type: 'task.phase', taskId: '', phase: 'idle' });
+        }
+      },
+      onPartial: (text) => this.opts.emit({ type: 'voice.partial', text }),
+      onLevel: (rms) => this.opts.emit({ type: 'voice.level', rms }),
+      onWarm: () => this.warmForCommand(),
+      onPause: (text) => void this.speculate(text),
+      onResume: () => this.speculator.abort(),
+      onCommand: (text, info) => this.onSpokenCommand(text, info),
+      log: (level, message) => this.log(level, message),
+    });
+    return this.listener;
+  }
+
+  private voiceBegin(ambient: boolean): void {
+    const listener = this.ensureListener();
+    if (!listener) return;
+    if (ambient) listener.startAmbient();
+    else listener.startSession();
+  }
+
+  private onSpokenCommand(text: string, info: CommandInfo): void {
+    this.task?.suppressActivity(1500);
+    this.log('info', `heard (${info.via}): ${process.env.KELPIE_DEBUG ? text : `${text.split(/\s+/).length} words`}`);
+    this.opts.emit({ type: 'voice.final', text });
+    this.routeUtterance(text, info.addressedAt);
+  }
+
+  // ── Getting ahead while the user talks ───────────────────────────────────
+
+  /** One line about the task just before, if it ended in the last few minutes. */
+  private followUp(): string | null {
+    const t = this.lastTask;
+    if (!t || Date.now() - t.endedAt > 3 * 60_000) return null;
+    const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+    return `"${clip(t.request, 160)}" (${t.ok ? 'done' : 'failed'}: ${clip(t.summary, 200)})`;
+  }
+
+  /** Addressed: fix the command's clock and evaluate the prompt up to the request. */
+  private warmForCommand(): void {
+    this.commandNow = new Date();
+    this.commandPrev = this.followUp();
+    if (this.task || !this.driver || !this.models || !this.profile) return;
+    const seq = ++this.specSeq;
+    const pilot = this.models.pilot();
+    void new TaskSession(this.sessionDeps(''), '', { now: this.commandNow, previous: this.commandPrev })
+      .firstTurn(pilot)
+      .then(({ messages }) => {
+        if (seq === this.specSeq && !this.task) this.speculator.warm(pilot, messages);
+      })
+      .catch((error) => this.log('debug', `warm: ${(error as Error).message}`));
+  }
+
+  /** A pause: build the first turn this command would make and start it. Nothing acts on it until the command is sent. */
+  private async speculate(text: string): Promise<void> {
+    if (this.task || this.pending || !this.driver || !this.models || !this.profile) return;
+    if (matchFastPath(text) || controlWord(text)) return;
+    const seq = ++this.specSeq;
+    const pilot = this.models.pilot();
+    try {
+      const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev }).firstTurn(pilot);
+      if (seq !== this.specSeq || this.task) return;
+      this.speculator.start(pilot, { messages: first.messages, grammar: first.grammar, thinking: false, maxTokens: 220 });
+    } catch (error) {
+      this.log('debug', `speculate: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * What a spoken utterance means depends on what is waiting for one.
+   * Listening can outlive the moment a confirm card appears, so speech only
+   * approves if Kelpie was addressed after the card did.
+   */
+  routeUtterance(text: string, listenStartedAt = Infinity): void {
+    if (this.pending) {
+      const verdict = spokenAnswer(text, this.pending.req, listenStartedAt, this.pending.shownAt);
+      if (listenStartedAt < this.pending.shownAt) this.log('info', 'speech began before the confirm card: not counted as an answer');
+      if (verdict !== null) this.replyConfirm(this.pending.req.confirmId, verdict);
+      return;
+    }
+    if (this.task) {
+      const control = controlWord(text);
+      if (control === 'stop') return this.stopTask();
+      if (control === 'pause') return void this.task.pause('Paused: say “resume” or press the hotkey');
+      if (control === 'resume') return void this.task.resume();
+      if (control === 'sleep') return;
+      if (!this.task.answer(text)) this.task.steer(text);
+      return;
+    }
+    if (controlWord(text) === 'stop') {
+      this.voice?.stopSpeaking();
+      this.speakingUntil = 0;
+      return;
+    }
+    if (controlWord(text)) return;
+    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev }).catch((error) => this.log('warn', (error as Error).message));
+  }
+
+  // ── Tasks ─────────────────────────────────────────────────────────────────
+
+  /** Session dependencies; speculation uses the same ones so its first call matches the task's. */
+  private sessionDeps(text: string): SessionDeps {
+    return {
+      driver: this.driver!,
+      pilot: this.models ? this.speculator.wrap(this.models.pilot()) : null,
+      profile: this.profile!,
+      settings: () => this.settings.get(),
+      scripts: this.scripts,
+      emit: (e) => {
+        // Hands-free: a spoken task reads its question aloud; the reply needs no name.
+        if (e.type === 'task.ask' && this.taskSource === 'voice') this.say(e.question);
+        this.opts.emit(e);
+      },
+      confirm: (req, signal) => this.askConfirm(req, signal),
+      audit: (e) => this.audit.append(e),
+      memory: () => (this.settings.get().memoryEnabled ? this.memory.snippet(text) : null),
+      protectedPaths: this.protectedPaths,
+      log: this.log,
+    };
+  }
+
+  async runTask(text: string, source: 'voice' | 'text' | 'mcp' | 'cli', opts: { now?: Date; previous?: string | null } = {}): Promise<TaskOutcome> {
+    if (this.task) {
+      if (this.task.answer(text)) return this.taskPromise!;
+      throw new Error('a task is already running');
+    }
+    if (!this.driver) throw new Error(this.driverDetail ?? 'KelpieDriver is not connected');
+    if (!this.models || !this.profile) throw new Error('models are not configured');
+    if (source !== 'voice') this.speculator.abort();
+    this.taskSource = source;
+    const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp() });
+    this.task = session;
+    this.log('info', `task (${source}): ${text}`);
+    await this.setStopHotkey(true);
+    this.emitStatus();
+    this.taskPromise = session.run();
+    try {
+      const outcome = await this.taskPromise;
+      this.lastTask = { request: text, ok: outcome.ok, summary: outcome.summary, endedAt: Date.now() };
+      this.log('info', `task ${outcome.ok ? 'done' : 'failed'} in ${outcome.elapsedMs} ms, ${outcome.turns} turns, ${outcome.steps} steps, prompt ${outcome.promptTokens} (evaluated ${outcome.evaluatedTokens}): ${outcome.summary}`);
+      if (this.settings.get().speakResults && outcome.summary) this.say(outcome.summary);
+      return outcome;
+    } finally {
+      this.task = null;
+      this.taskPromise = null;
+      this.taskSource = null;
+      this.listener?.keepConversation();
+      await this.setStopHotkey(false);
+      this.emitStatus();
+    }
+  }
+
+  stopTask(): void {
+    if (this.pending) this.replyConfirm(this.pending.req.confirmId, false, 'stopped');
+    this.task?.stop();
+  }
+
+  private askConfirm(req: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timeoutMs = req.countdownSec != null ? req.countdownSec * 1000 + 250 : 120_000;
+      const timer = setTimeout(() => {
+        if (this.pending?.req.confirmId !== req.confirmId) return;
+        this.replyConfirm(req.confirmId, req.countdownSec != null, req.countdownSec != null ? 'countdown' : 'timeout');
+      }, timeoutMs);
+      this.pending = { req, resolve, timer, shownAt: performance.now() };
+      if (this.taskSource === 'voice') this.say(req.verb ? `${req.title}. Say “${req.verb} it”, or “cancel”.` : `${req.title}. Approve it on screen, or say “cancel”.`);
+      signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
+      this.opts.emit({ type: 'confirm.request', confirm: req });
+    });
+  }
+
+  /** Speak; speech that starts while Kelpie talks is not heard as the user. */
+  private say(text: string): void {
+    if (!this.voice || !text) return;
+    this.voice.stopSpeaking();
+    this.opts.emit({ type: 'speak', text });
+    this.speakingUntil = performance.now() + 60_000;
+    const seq = ++this.saySeq;
+    void this.voice
+      .speak(text)
+      .catch(() => undefined)
+      .finally(() => {
+        if (seq !== this.saySeq) return; // interrupted by a newer prompt
+        this.speakingUntil = performance.now() + 400;
+        this.listener?.keepConversation();
+      });
+  }
+  private saySeq = 0;
+
+  replyConfirm(confirmId: string, approve: boolean, reason: 'user' | 'countdown' | 'stopped' | 'timeout' = 'user'): void {
+    const p = this.pending;
+    if (!p || p.req.confirmId !== confirmId) return;
+    this.pending = null;
+    if (p.timer) clearTimeout(p.timer);
+    this.audit.append({ taskId: p.req.taskId, at: new Date().toISOString(), kind: 'action', action: `confirm ${p.req.title}`, risk: p.req.risk, verdict: approve ? 'approved' : 'declined', outcome: reason });
+    this.opts.emit({ type: 'confirm.closed', confirmId, approved: approve, reason });
+    p.resolve(approve);
+  }
+
+  get pendingConfirm(): ConfirmRequest | null {
+    return this.pending?.req ?? null;
+  }
+
+  // ── Status + commands ─────────────────────────────────────────────────────
+
+  status(): CoreStatus {
+    return {
+      driver: this.driverState,
+      driverDetail: this.driverDetail,
+      permissions: this.permissions,
+      tier: this.profile?.id ?? null,
+      profile: this.profile?.label ?? null,
+      models: this.models?.status() ?? [],
+      voice: this.voiceState,
+      task: this.task ? { taskId: this.task.taskId, phase: this.task.currentPhase, request: this.task.request } : null,
+    };
+  }
+
+  private emitStatus(): void {
+    this.opts.emit({ type: 'status', status: this.status() });
+  }
+
+  async handle(cmd: CoreCommand): Promise<void> {
+    try {
+      switch (cmd.type) {
+        case 'init':
+          return;
+        case 'task.start':
+          void this.runTask(cmd.text, cmd.source).catch((error) => this.log('warn', (error as Error).message));
+          return;
+        case 'task.stop':
+          this.stopTask();
+          return;
+        case 'task.pause':
+          this.task?.pause('Paused: press the hotkey to resume');
+          return;
+        case 'task.resume':
+          this.task?.resume();
+          return;
+        case 'task.answer':
+          this.task?.answer(cmd.text);
+          return;
+        case 'confirm.reply':
+          this.replyConfirm(cmd.confirmId, cmd.approve);
+          return;
+        case 'voice.begin':
+          this.voiceBegin(!!cmd.ambient);
+          return;
+        case 'voice.audio':
+          this.listener?.accept(cmd.pcm);
+          return;
+        case 'voice.press':
+          this.task?.suppressActivity(1500);
+          this.ensureListener()?.press();
+          return;
+        case 'voice.end':
+          this.listener?.stop();
+          return;
+        case 'voice.cancel':
+          this.listener?.cancel();
+          return;
+        case 'settings.get':
+          this.opts.emit({ type: 'settings', settings: this.settings.get() });
+          return;
+        case 'settings.set':
+          this.settings.set(cmd.patch);
+          return;
+        case 'status.get':
+          this.emitStatus();
+          return;
+        case 'models.prepare':
+          await this.models?.prepare();
+          await this.prewarm();
+          return;
+        case 'permissions.request':
+          if (cmd.kind === 'microphone') return; // Kelpie.app asks for its own microphone access
+          await this.driver?.call('permissions.request', { kind: cmd.kind });
+          return;
+        case 'driver.install':
+          await this.installDriver();
+          return;
+        case 'calibrate': {
+          const r = await this.models!.calibrate();
+          this.opts.emit({ type: 'calibration', result: { tier: this.profile!.id, prefillTokPerSec: r.prefillTokPerSec, decodeTokPerSec: r.decodeTokPerSec, chip: this.system?.chip ?? 'unknown', memBytes: this.system?.memBytes ?? os.totalmem() } });
+          return;
+        }
+        case 'shutdown':
+          await this.shutdown();
+          return;
+      }
+    } catch (error) {
+      this.log('error', `${cmd.type}: ${(error as Error).message}`);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    this.shutdownCtl.abort();
+    this.stopTask();
+    if (this.taskPromise) await Promise.race([this.taskPromise, new Promise((r) => setTimeout(r, 3000))]);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.models?.shutdown();
+    this.listener?.dispose();
+    await this.voice?.dispose().catch(() => undefined);
+    this.driver?.close();
+    this.logStream?.end();
+  }
+}
+
+/**
+ * Voice approval while a card is up (PLAN §5.5): irreversible actions need the
+ * verb repeated ("send it"); notable ones accept a plain yes. Returns null when
+ * the utterance is neither approval nor refusal.
+ */
+/** voiceApproval, counted only when listening started after the card appeared. */
+export function spokenAnswer(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>, listenStartedAt: number, shownAt: number): boolean | null {
+  if (listenStartedAt < shownAt) return null;
+  return voiceApproval(text, req);
+}
+
+export function voiceApproval(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>): boolean | null {
+  const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  if (/ (no|nope|cancel|stop|don't|do not|abort|wait|never ?mind|nicht|non|nein) /.test(t)) return false;
+  const verbWords = req.verb.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
+  const saysVerb = verbWords.length > 0 && verbWords.every((w) => t.includes(` ${w} `) || t.includes(` ${w}s `) || t.includes(` ${w}d `) || t.includes(` ${w}ed `));
+  if (saysVerb) return true;
+  if (req.risk === 'notable' && / (yes|yeah|yep|ok|okay|sure|go ahead|do it|approve|confirm|ja|oui|sí|si) /.test(t)) return true;
+  return null;
+}

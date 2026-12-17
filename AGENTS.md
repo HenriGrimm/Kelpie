@@ -14,6 +14,17 @@ A local, open-source, voice-driven desktop agent for Apple Silicon Macs. It is a
 - **The driver stays small.** KelpieDriver (Swift) holds Accessibility and Screen Recording grants. Keep it free of network code and third-party dependencies where possible.
 - **Licenses:** the project license is not chosen yet (Apache-2.0 is proposed). Models shipped in profiles must be Apache-2.0, MIT or CC-BY-4.0. No non-commercial weights in defaults.
 
-## Planned layout
+## Layout
 
-See [docs/PLAN.md § 7](docs/PLAN.md). Nothing is scaffolded yet. Phase 0 (driver spike + per-tier eval) comes first.
+See [docs/PLAN.md § 7](docs/PLAN.md) and its implementation-status section.
+
+- `packages/protocol`: the driver wire protocol and core⇄app messages (source of truth for both sides)
+- `packages/driver-client`: the Node client for KelpieDriver, plus `MockDriver` for tests
+- `packages/core`: agent loop, action language, observations, safety classifier, models, CLI, MCP
+- `packages/voice`: speech recognition, VAD, hotwords, TTS
+- `apps/desktop`: Electron menu-bar app
+- `native/driver-macos`: KelpieDriver (Swift) and kelpie-bridge
+- `profiles/`: per-tier model profiles and the license allowlist
+- `eval/`: simulated scenes and results
+
+TypeScript runs directly on Node 24 (type stripping): erasable syntax only, `.ts` import specifiers. Check with `npm run typecheck` and `npm test`; Swift with `swift test` in `native/driver-macos`. In this repo the model that acts is the **pilot**; "driver" means KelpieDriver.

@@ -1,0 +1,175 @@
+/**
+ * Kelpie.app main process.
+ *
+ *   electron apps/desktop/dist/main.js [--mock-core]
+ *
+ * Env:
+ *   KELPIE_MOCK_CORE=1         use the scripted core (also --mock-core)
+ *   KELPIE_MOCK_ONBOARDED=1    mock starts as already onboarded
+ *   KELPIE_SNAPSHOT_DIR=<dir>  render every window state to PNGs there and quit
+ */
+
+import os from 'node:os';
+import path from 'node:path';
+
+import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+
+import type { CoreCommand } from '@kelpie/protocol';
+
+import type { UiCommand, UiRequest } from '../shared/ipc.ts';
+import { CH_INVOKE, CH_SEND } from '../shared/ipc.ts';
+import { runningApps } from './apps.ts';
+import { Controller } from './controller.ts';
+import { CoreHost } from './core-host.ts';
+import type { CoreLink } from './core-link.ts';
+import { scoped, setLogEcho } from './log.ts';
+import { Mic } from './mic.ts';
+import { MockCore } from './mock-core.ts';
+import { bridgePath, CORE_ENTRY, resourcesDir, VOICE_CHILD } from './paths.ts';
+import { PrefsStore } from './prefs.ts';
+import { roleOf } from './windows.ts';
+
+const log = scoped('main');
+
+app.setName('Kelpie');
+app.setPath('userData', path.join(app.getPath('appData'), 'Kelpie'));
+setLogEcho(!app.isPackaged || !!process.env.KELPIE_LOG_STDERR);
+
+const snapshotDir = process.env.KELPIE_SNAPSHOT_DIR || null;
+const mock = !!snapshotDir || process.argv.includes('--mock-core') || process.env.KELPIE_MOCK_CORE === '1';
+
+if (!snapshotDir && !app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+process.on('uncaughtException', (error) => log.error('uncaught exception', error));
+process.on('unhandledRejection', (reason) => log.error('unhandled rejection', reason));
+
+let controller: Controller | null = null;
+let quitting = false;
+
+function buildLink(): CoreLink {
+  if (mock) {
+    log.info('using the mock core');
+    return new MockCore(
+      () => screen.getPrimaryDisplay().workArea,
+      { onboarded: process.env.KELPIE_MOCK_ONBOARDED === '1' },
+    );
+  }
+  return new CoreHost({
+    entry: CORE_ENTRY,
+    env: { KELPIE_VOICE_CHILD: VOICE_CHILD, KELPIE_APP_VERSION: app.getVersion() },
+    init: (): Extract<CoreCommand, { type: 'init' }> => ({
+      type: 'init',
+      dataDir: app.getPath('userData'),
+      resourcesDir: resourcesDir(),
+      bridgePath: bridgePath(),
+      appVersion: app.getVersion(),
+    }),
+  });
+}
+
+function installAppMenu(): void {
+  // Hidden (menu-bar app), but its key equivalents make ⌘C/⌘V/⌘A/⌘W work in text fields.
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { role: 'windowMenu' },
+    ]),
+  );
+}
+
+function validCommand(raw: unknown): raw is UiCommand {
+  if (!raw || typeof raw !== 'object') return false;
+  const cmd = raw as Record<string, unknown>;
+  if (typeof cmd.type !== 'string') return false;
+  for (const key of ['text', 'confirmId', 'id', 'kind', 'pane', 'error', 'errorName', 'state']) {
+    if (key in cmd && typeof cmd[key] !== 'string') return false;
+  }
+  if (typeof cmd.text === 'string' && cmd.text.length > 4000) return false;
+  if ('height' in cmd && typeof cmd.height !== 'number') return false;
+  if ('approve' in cmd && typeof cmd.approve !== 'boolean') return false;
+  if (cmd.type === 'mic.frame' && !(cmd.pcm instanceof Int16Array && typeof cmd.level === 'number')) return false;
+  return true;
+}
+
+function installIpc(c: Controller): void {
+  ipcMain.on(CH_SEND, (event, raw: unknown) => {
+    if (!validCommand(raw)) {
+      log.warn('dropped malformed UI command');
+      return;
+    }
+    const role = roleOf(event.sender.id);
+    c.handleUi(role, raw, () => BrowserWindow.fromWebContents(event.sender)?.close());
+  });
+  ipcMain.handle(CH_INVOKE, async (event, raw: UiRequest) => {
+    const role = roleOf(event.sender.id);
+    if (!role) throw new Error('unknown window');
+    switch (raw?.type) {
+      case 'state.get':
+        return c.appState;
+      case 'role.get':
+        return role;
+      case 'apps.running':
+        if (role !== 'settings' && role !== 'onboarding') throw new Error('not allowed');
+        return runningApps();
+      default:
+        throw new Error('unknown request');
+    }
+  });
+}
+
+async function main(): Promise<void> {
+  await app.whenReady();
+  log.info(`Kelpie ${app.getVersion()} starting (electron ${process.versions.electron}, ${os.release()}, ${mock ? 'mock core' : 'real core'}${app.isPackaged ? ', packaged' : ''})`);
+  if (process.platform === 'darwin') app.dock?.hide();
+  installAppMenu();
+  Mic.installPermissionHandlers();
+
+  const prefs = new PrefsStore(app.getPath('userData'));
+  const c = new Controller({ link: buildLink(), prefs, snapshot: !!snapshotDir });
+  controller = c;
+  installIpc(c);
+  c.start();
+
+  app.on('second-instance', () => c.openEntry());
+  app.on('activate', () => c.panels.openSettings());
+  app.on('window-all-closed', () => {
+    /* menu-bar app: keep running */
+  });
+
+  if (snapshotDir) {
+    const { runSnapshotTour } = await import('./snapshot.ts');
+    try {
+      await runSnapshotTour(c, snapshotDir);
+    } catch (error) {
+      log.error('snapshot tour failed', error);
+    }
+    app.exit(0);
+  }
+}
+
+app.on('before-quit', (event) => {
+  if (quitting || !controller) return;
+  event.preventDefault();
+  quitting = true;
+  const c = controller;
+  void c
+    .shutdown()
+    .catch((error: unknown) => log.error('shutdown failed', error))
+    .finally(() => {
+      c.hud.destroy();
+      c.card.destroy();
+      c.overlay.destroy();
+      c.mic.destroy();
+      c.panels.closeAll();
+      app.exit(0);
+    });
+});
+
+void main().catch((error: unknown) => {
+  log.error('startup failed', error);
+  app.exit(1);
+});

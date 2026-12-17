@@ -1,0 +1,906 @@
+/**
+ * One task, end to end (PLAN §5.9): fast path or pilot loop, every action
+ * through the deterministic classifier, confirmation when needed, driver
+ * execution, settle, diff, repeat.
+ */
+
+import crypto from 'node:crypto';
+import type {
+  AppInfo,
+  AXNode,
+  ConfirmRequest,
+  CoreEvent,
+  RiskClass,
+  ScriptInfo,
+  Settings,
+  Snapshot,
+  StepReport,
+  TaskPhase,
+} from '@kelpie/protocol';
+import { DriverError, type Driver } from '@kelpie/driver-client';
+import { actionGrammar, formatAction, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
+import type { ChatMessage, ChatResponse } from '../models/chat.ts';
+import type { Profile } from '../models/profiles.ts';
+import { compactObservation, diffObservation, formatFindResults, type DiffResult } from '../observe/observe.ts';
+import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
+import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
+import { resolveApp } from './apps.ts';
+import { matchFastPath } from './fastpath.ts';
+import { firstUserMessage, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
+
+export interface PilotCall {
+  messages: ChatMessage[];
+  grammar?: string;
+  thinking?: boolean;
+  maxTokens: number;
+  signal: AbortSignal;
+  onText?: (delta: string, soFar: string) => void;
+}
+
+export interface Pilot {
+  readonly vision: boolean;
+  complete(call: PilotCall): Promise<ChatResponse>;
+}
+
+export interface AuditEntry {
+  taskId: string;
+  at: string;
+  kind: 'request' | 'action' | 'outcome';
+  request?: string;
+  action?: string;
+  app?: string;
+  risk?: RiskClass;
+  verdict?: string;
+  outcome?: string;
+  detail?: string;
+}
+
+export interface SessionDeps {
+  driver: Driver;
+  pilot: Pilot | null;
+  profile: Profile;
+  settings: () => Settings;
+  scripts: ScriptInfo[];
+  emit: (event: CoreEvent) => void;
+  confirm: (req: ConfirmRequest, signal: AbortSignal) => Promise<boolean>;
+  audit: (entry: AuditEntry) => void;
+  memory: () => string | null;
+  protectedPaths: string[];
+  log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
+}
+
+export interface TaskOutcome {
+  taskId: string;
+  ok: boolean;
+  summary: string;
+  steps: number;
+  elapsedMs: number;
+  turns: number;
+  promptTokens: number;
+  evaluatedTokens: number;
+  fastPath: string | null;
+}
+
+const SETTLE = {
+  deliberate: { quietMs: 400, timeoutMs: 4000 },
+  balanced: { quietMs: 250, timeoutMs: 3000 },
+  fast: { quietMs: 150, timeoutMs: 2500 },
+} as const;
+
+const MAX_TURNS = 40;
+/** Roles that never take typed text: `set` on them is a pilot mistake. */
+const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStaticText', 'AXImage', 'AXMenuItem', 'AXMenuBarItem', 'AXRadioButton', 'AXCheckBox', 'AXTab', 'AXOutline', 'AXTable', 'AXList', 'AXToolbar', 'AXWindow']);
+/** How long a question to the user stays open before the task ends. */
+const ASK_TIMEOUT_MS = 5 * 60_000;
+const MAX_TASK_MS = 15 * 60_000;
+
+class StopSignal extends Error {
+  constructor() {
+    super('stopped');
+  }
+}
+
+export class TaskSession {
+  readonly taskId = crypto.randomUUID();
+  readonly request: string;
+  private deps: SessionDeps;
+  private abort = new AbortController();
+  private paused = false;
+  private resumeWaiters: (() => void)[] = [];
+  private answerWaiter: ((text: string) => void) | null = null;
+  private known = new Map<number, AXNode>();
+  private snapshot: Snapshot | null = null;
+  private shown: Set<number> | undefined;
+  private sensitive = new Set<string>();
+  private lastLook: { region: [number, number, number, number]; width: number; height: number } | null = null;
+  private pendingImage: string | null = null;
+  private confirming = false;
+  private ignoreActivityUntil = 0;
+  private steps = 0;
+  private floorHits = 0;
+  private phase: TaskPhase = 'idle';
+  private started = performance.now();
+  private now: Date | undefined;
+  private previous: string | null;
+
+  /** `previous`: the task just before, for follow-ups ("now reply to her"). */
+  constructor(deps: SessionDeps, request: string, opts: { now?: Date; previous?: string | null } = {}) {
+    this.deps = deps;
+    this.request = request.trim();
+    this.now = opts.now;
+    this.previous = opts.previous ?? null;
+  }
+
+  /**
+   * The first pilot call: system prompt, context, a fresh observation, then
+   * the request. Shared by run() and by speculation, which must build the
+   * identical call for its reply to be reused.
+   */
+  async firstTurn(pilot: Pilot): Promise<{ messages: ChatMessage[]; grammar: string; snapshot: Snapshot }> {
+    const snap = await this.observe();
+    const running = await this.deps.driver.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    const messages: ChatMessage[] = [
+      { role: 'system', content: systemPrompt({ vision: pilot.vision, scripts: this.deps.scripts }) },
+      {
+        role: 'user',
+        content: firstUserMessage({
+          request: this.request,
+          now: this.now ?? new Date(),
+          runningApps: running.filter((a) => !a.hidden).slice(0, 12).map((a) => (a.active ? `${a.name} (front)` : a.name)),
+          memory: this.deps.memory(),
+          observation: this.observationText(snap),
+          previous: this.previous,
+        }),
+      },
+    ];
+    return { messages, grammar: actionGrammar({ vision: pilot.vision }), snapshot: snap };
+  }
+
+  get currentPhase(): TaskPhase {
+    return this.phase;
+  }
+
+  get signal(): AbortSignal {
+    return this.abort.signal;
+  }
+
+  stop(): void {
+    this.abort.abort();
+    for (const w of this.resumeWaiters.splice(0)) w();
+  }
+
+  pause(reason = 'You took over'): void {
+    if (this.paused || this.abort.signal.aborted) return;
+    this.paused = true;
+    this.setPhase('paused', reason);
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.ignoreActivityUntil = Date.now() + 800;
+    this.setPhase('acting', 'Resuming');
+    for (const w of this.resumeWaiters.splice(0)) w();
+  }
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** The task asked the user something and is waiting for the answer. */
+  get awaitingAnswer(): boolean {
+    return this.answerWaiter !== null;
+  }
+
+  /**
+   * The user spoke while the task runs: steer it. A model call in flight is
+   * dropped so the next one sees the words; actions planned before them are
+   * skipped. The words reach the model as the user's; the safety classifier
+   * judges every action the same as ever.
+   */
+  steer(text: string): void {
+    const t = text.trim();
+    if (!t || this.abort.signal.aborted) return;
+    this.steers.push(t);
+    this.deps.log('info', 'task: steered by the user');
+    this.setPhase('thinking', `Got it: ${t.length > 60 ? `${t.slice(0, 59)}…` : t}`);
+    this.turnAbort?.abort();
+  }
+
+  private steers: string[] = [];
+  private turnAbort: AbortController | null = null;
+
+  /** Queued steering as one line for the model, or null. */
+  private takeSteers(): string | null {
+    if (!this.steers.length) return null;
+    const said = this.steers.map((s) => `"${s}"`).join(' then ');
+    this.steers = [];
+    return `The user just said: ${said}. If it is about this task, follow it; it overrides your plan. If it is not meant for you, ignore it.`;
+  }
+
+  answer(text: string): boolean {
+    if (!this.answerWaiter) return false;
+    this.answerWaiter(text);
+    this.answerWaiter = null;
+    return true;
+  }
+
+  /** Ignore real-user activity briefly (hotkeys, approvals). */
+  suppressActivity(ms: number): void {
+    this.ignoreActivityUntil = Math.max(this.ignoreActivityUntil, Date.now() + ms);
+  }
+
+  private setPhase(phase: TaskPhase, detail?: string): void {
+    this.phase = phase;
+    this.deps.emit({ type: 'task.phase', taskId: this.taskId, phase, detail });
+  }
+
+  private checkStop(): void {
+    if (this.abort.signal.aborted) throw new StopSignal();
+    if (performance.now() - this.started > MAX_TASK_MS) throw new Error('the task took longer than 15 minutes');
+  }
+
+  private async waitIfPaused(): Promise<void> {
+    while (this.paused && !this.abort.signal.aborted) {
+      await new Promise<void>((r) => this.resumeWaiters.push(r));
+    }
+    this.checkStop();
+  }
+
+  // ── Observation ───────────────────────────────────────────────────────────
+
+  private async observe(): Promise<Snapshot> {
+    const front = await this.deps.driver.call('apps.frontmost', {});
+    if (front && (FLOOR_APPS.has(front.bundleId) || this.deps.settings().denyApps.includes(front.bundleId))) {
+      const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
+      this.snapshot = snap;
+      return snap;
+    }
+    const snap = await this.deps.driver.call('ax.snapshot', { scope: 'window', maxNodes: this.deps.profile.observationTokens > 1500 ? 700 : 400, viewportOnly: true });
+    for (const n of snap.nodes) this.known.set(n.id, n);
+    if (SENSITIVE_APPS.has(snap.app.bundleId) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
+    this.snapshot = snap;
+    return snap;
+  }
+
+  private observationText(snap: Snapshot): string {
+    if (snap.snapshotId === -1) return `App: ${snap.app.name} (${snap.app.bundleId}) · Kelpie does not read or act in this app.`;
+    const obs = compactObservation(snap, { maxTokens: this.deps.profile.observationTokens });
+    this.shown = obs.shown;
+    return obs.text;
+  }
+
+  private diffText(prev: Snapshot | null, next: Snapshot): DiffResult {
+    if (next.snapshotId === -1) return { text: `Now: ${this.observationText(next)}`, tokens: 20, full: true, changed: 0, shown: new Set() };
+    const d = diffObservation(prev, next, { maxTokens: this.deps.profile.observationTokens, prevShown: this.shown });
+    this.shown = d.shown;
+    return d;
+  }
+
+  private async settle(): Promise<void> {
+    const s = SETTLE[this.deps.settings().speed];
+    try {
+      await this.deps.driver.call('screen.settle', { quietMs: s.quietMs, timeoutMs: s.timeoutMs });
+    } catch (error) {
+      this.deps.log('debug', `settle: ${(error as Error).message}`);
+      await sleep(s.quietMs);
+    }
+  }
+
+  // ── Safety + execution ────────────────────────────────────────────────────
+
+  private safetyContext(extra: Partial<SafetyContext> = {}): SafetyContext {
+    const settings = this.deps.settings();
+    return {
+      request: this.request,
+      snapshot: this.snapshot,
+      frontmost: this.snapshot?.app ?? null,
+      lookup: (id) => this.known.get(id),
+      autonomy: settings.autonomy,
+      denyApps: settings.denyApps,
+      allowedUrlSchemes: settings.allowedUrlSchemes,
+      scripts: this.deps.scripts,
+      sensitiveSources: this.sensitive,
+      protectedPaths: this.deps.protectedPaths,
+      ...extra,
+    };
+  }
+
+  private center(frame: [number, number, number, number]): { x: number; y: number } {
+    return { x: Math.round(frame[0] + frame[2] / 2), y: Math.round(frame[1] + frame[3] / 2) };
+  }
+
+  private showTarget(node: AXNode | undefined, label: string, click: boolean): void {
+    if (!node || !this.deps.settings().showAgentCursor) return;
+    const [x, y, w, h] = node.frame;
+    if (w <= 0 || h <= 0) return;
+    const c = this.center(node.frame);
+    this.deps.emit({ type: 'overlay.cursor', x: c.x, y: c.y, label, click });
+    this.deps.emit({ type: 'overlay.highlight', rect: [x, y, w, h], label: node.label ?? undefined, ttlMs: 900 });
+  }
+
+  /** Resolution that must happen before classification: hit-testing and app lookup. */
+  private async preResolve(action: Action): Promise<{ extra: Partial<SafetyContext>; point?: { x: number; y: number }; bundleId?: string; error?: string }> {
+    const d = this.deps.driver;
+    if (action.kind === 'click_point') {
+      if (!this.lastLook) return { extra: {}, error: 'coordinates need a screenshot first: use look' };
+      const { region, width, height } = this.lastLook;
+      const point = { x: Math.round(region[0] + (action.x * region[2]) / width), y: Math.round(region[1] + (action.y * region[3]) / height) };
+      const hit = await d.call('ax.elementAt', point);
+      return { extra: { hit }, point };
+    }
+    if (action.kind === 'click_target') {
+      const grounded = await this.ground(action.description);
+      if (!grounded) return { extra: {}, error: `could not find "${action.description}" on screen` };
+      const hit = await d.call('ax.elementAt', grounded);
+      return { extra: { hit }, point: grounded };
+    }
+    if (action.kind === 'open_app') {
+      const running = await d.call('apps.list', {}).catch(() => [] as AppInfo[]);
+      const resolved = await resolveApp(action.app, running);
+      if (!resolved) return { extra: {}, error: `no app called "${action.app}" is installed` };
+      return { extra: { resolvedBundleId: resolved.bundleId }, bundleId: resolved.bundleId };
+    }
+    return { extra: {} };
+  }
+
+  /** Locates a described target: AX search first, then vision grounding. */
+  private async ground(description: string): Promise<{ x: number; y: number } | null> {
+    try {
+      const found = await this.deps.driver.call('ax.find', { query: description, maxResults: 3 });
+      const top = found.nodes[0];
+      if (top && top.frame[2] > 0) {
+        for (const n of found.nodes) this.known.set(n.id, n);
+        return this.center(top.frame);
+      }
+    } catch (error) {
+      this.deps.log('debug', `ground find: ${(error as Error).message}`);
+    }
+    const pilot = this.deps.pilot;
+    if (!pilot?.vision) return null;
+    const shot = await this.capture();
+    if (!shot) return null;
+    const reply = await pilot.complete({
+      messages: [
+        { role: 'system', content: 'You locate UI elements in screenshots. Reply with "x,y" in image pixel coordinates of the center of the element, or "none".' },
+        { role: 'user', content: withImage(`Element: ${description}`, shot.jpegBase64) },
+      ],
+      grammar: 'root ::= ([0-9]{1,5} "," [0-9]{1,5}) | "none"',
+      maxTokens: 16,
+      signal: this.abort.signal,
+    });
+    const m = /^(\d+),(\d+)$/.exec(reply.text.trim());
+    if (!m) return null;
+    const [rx, ry, rw, rh] = shot.region;
+    return { x: Math.round(rx + (Number(m[1]) * rw) / shot.width), y: Math.round(ry + (Number(m[2]) * rh) / shot.height) };
+  }
+
+  private async capture(): Promise<{ jpegBase64: string; width: number; height: number; region: [number, number, number, number] } | null> {
+    try {
+      const maxDimension = Math.round(Math.sqrt(this.deps.profile.pilot.maxImageTokens) * 28);
+      const shot = await this.deps.driver.call('screen.capture', { window: 'frontmost', maxDimension, quality: 0.7 });
+      this.lastLook = { region: shot.region, width: shot.width, height: shot.height };
+      return shot;
+    } catch (error) {
+      this.deps.log('warn', `capture: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  private async confirm(decision: Decision, action: Action): Promise<boolean> {
+    const req: ConfirmRequest = {
+      confirmId: crypto.randomUUID(),
+      taskId: this.taskId,
+      risk: decision.risk,
+      title: decision.effect.length > 2 ? capitalize(decision.effect) : formatAction(action),
+      facts: decision.facts,
+      request: this.request,
+      verb: decision.verb ?? 'yes',
+      countdownSec: decision.countdownSec,
+      app: this.snapshot?.app,
+    };
+    this.confirming = true;
+    this.setPhase('confirming', req.title);
+    try {
+      return await this.deps.confirm(req, this.abort.signal);
+    } finally {
+      this.confirming = false;
+      this.ignoreActivityUntil = Date.now() + 1200;
+    }
+  }
+
+  private async execute(action: Action, pre: { point?: { x: number; y: number }; bundleId?: string }): Promise<{ ok: boolean; detail?: string; extra?: string }> {
+    const d = this.deps.driver;
+    const node = 'id' in action && typeof action.id === 'number' ? this.known.get(action.id) : undefined;
+    const needNode = (id: number) => {
+      if (!this.known.has(id)) throw new DriverError('stale', `there is no element #${id}; use an id from the latest observation`, 'core');
+    };
+    switch (action.kind) {
+      case 'press': {
+        needNode(action.id);
+        this.showTarget(node, 'press', true);
+        const r = await d.call('ax.perform', { id: action.id, fp: node?.fp });
+        return { ok: true, detail: r.method === 'click' ? 'pressed by clicking' : undefined };
+      }
+      case 'set': {
+        needNode(action.id);
+        this.showTarget(node, 'type', false);
+        const r = await d.call('ax.setValue', { id: action.id, fp: node?.fp, value: action.text });
+        return { ok: true, detail: r.method === 'paste' ? 'set by pasting' : undefined };
+      }
+      case 'type':
+        await d.call('input.type', { text: action.text, method: 'auto' });
+        return { ok: true };
+      case 'key':
+        await d.call('input.keys', { combo: action.combo, repeat: action.repeat });
+        return { ok: true };
+      case 'menu':
+        await d.call('ax.menu', { path: action.path });
+        return { ok: true };
+      case 'select':
+        needNode(action.id);
+        this.showTarget(node, 'select', false);
+        await d.call('ax.select', { id: action.id, fp: node?.fp, start: action.start, length: action.end - action.start });
+        return { ok: true };
+      case 'context':
+        needNode(action.id);
+        this.showTarget(node, 'menu', true);
+        await d.call('ax.showMenu', { id: action.id, fp: node?.fp });
+        return { ok: true };
+      case 'click_point':
+      case 'click_target': {
+        const p = pre.point!;
+        if (this.deps.settings().showAgentCursor) this.deps.emit({ type: 'overlay.cursor', x: p.x, y: p.y, label: 'click', click: true });
+        const button = action.kind === 'click_point' ? action.button : 'left';
+        const count = action.kind === 'click_point' ? action.count : 1;
+        await d.call('input.click', { ...p, button, count });
+        return { ok: true };
+      }
+      case 'scroll': {
+        if (action.id != null) {
+          needNode(action.id);
+          await d.call('ax.scroll', { id: action.id, direction: action.direction, amount: action.amount });
+        } else {
+          const frame = this.snapshot?.window?.frame ?? [0, 0, 800, 600];
+          const c = this.center(frame);
+          // Driver convention: lines; positive dy scrolls down, positive dx scrolls right.
+          const dy = action.direction === 'down' ? action.amount : action.direction === 'up' ? -action.amount : 0;
+          const dx = action.direction === 'right' ? action.amount : action.direction === 'left' ? -action.amount : 0;
+          await d.call('input.scroll', { ...c, dx, dy });
+        }
+        return { ok: true };
+      }
+      case 'drag': {
+        needNode(action.from);
+        needNode(action.to);
+        const from = this.center(this.known.get(action.from)!.frame);
+        const to = this.center(this.known.get(action.to)!.frame);
+        if (this.deps.settings().showAgentCursor) this.deps.emit({ type: 'overlay.cursor', x: to.x, y: to.y, label: 'drag' });
+        await d.call('input.drag', { from, to, steps: 24 });
+        return { ok: true };
+      }
+      case 'find': {
+        const r = await d.call('ax.find', { query: action.query, maxResults: 8 });
+        for (const n of r.nodes) this.known.set(n.id, n);
+        return { ok: true, detail: `${r.nodes.length} match${r.nodes.length === 1 ? '' : 'es'}`, extra: formatFindResults(action.query, r.nodes) };
+      }
+      case 'open_app': {
+        const info = await d.call('apps.open', { bundleId: pre.bundleId!, timeoutMs: 12_000 });
+        return { ok: true, detail: `${info.name} is frontmost` };
+      }
+      case 'open_url':
+        await d.call('apps.openURL', { url: action.url, allowedSchemes: this.deps.settings().allowedUrlSchemes });
+        return { ok: true };
+      case 'script': {
+        const r = await d.call('script.run', { id: action.id, params: action.params });
+        return { ok: true, detail: r.output ? clipDetail(r.output) : undefined };
+      }
+      case 'shortcut': {
+        const r = await d.call('script.run', { id: 'shortcuts.run', params: { name: action.name } });
+        return { ok: true, detail: r.output ? clipDetail(r.output) : undefined };
+      }
+      case 'wait':
+        await sleep(action.ms, this.abort.signal);
+        return { ok: true };
+      case 'look': {
+        const shot = await this.capture();
+        if (!shot) return { ok: false, detail: 'screen capture failed (Screen Recording permission?)' };
+        this.pendingImage = shot.jpegBase64;
+        return { ok: true, detail: `screenshot ${shot.width}×${shot.height} attached` };
+      }
+      case 'ask':
+      case 'done':
+      case 'fail':
+        return { ok: true };
+    }
+  }
+
+  /** Classify → (confirm) → execute one action. */
+  private async step(action: Action, index: number): Promise<StepResult & { stopTask?: string; changesUi: boolean }> {
+    const line = formatAction(action);
+    const t0 = performance.now();
+    const report = (risk: RiskClass, outcome: StepReport['outcome'], detail?: string) => {
+      this.steps += 1;
+      const id = 'id' in action && typeof action.id === 'number' ? action.id : null;
+      const node = id != null ? this.known.get(id) : undefined;
+      const target = node ? (node.label || node.placeholder || node.value || undefined)?.slice(0, 60) : undefined;
+      this.deps.emit({ type: 'task.step', taskId: this.taskId, step: { index, action: line, risk, outcome, detail, target, ms: Math.round(performance.now() - t0) } });
+      this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'action', action: line, app: this.snapshot?.app.bundleId, risk, outcome, detail });
+    };
+    let pre: Awaited<ReturnType<TaskSession['preResolve']>>;
+    try {
+      pre = await this.preResolve(action);
+    } catch (error) {
+      const msg = describeError(error);
+      report('local', 'failed', msg);
+      return { line, ok: false, detail: msg, changesUi: false };
+    }
+    if (pre.error) {
+      report('local', 'failed', pre.error);
+      return { line, ok: false, detail: pre.error, changesUi: false };
+    }
+    if (action.kind === 'set') {
+      const role = this.known.get(action.id)?.role;
+      if (role && NOT_EDITABLE.has(role)) {
+        const msg = `#${action.id} is a ${role.replace(/^AX/, '').toLowerCase()}, not a text field; press it, or set the field that holds the text`;
+        report('local', 'failed', msg);
+        return { line, ok: false, detail: msg, changesUi: false };
+      }
+    }
+    let decision = decide(classify(action, this.safetyContext(pre.extra)), this.deps.settings().autonomy);
+    // An irreversible action after other actions in the same turn: let the UI
+    // settle and re-read the window first, so the classifier and the confirm
+    // card judge the state the earlier steps produced, not the one before them.
+    if (index > 0 && decision.risk === 'irreversible' && decision.verdict !== 'deny') {
+      await this.settle();
+      await this.observe();
+      try {
+        pre = await this.preResolve(action);
+      } catch (error) {
+        const msg = describeError(error);
+        report('local', 'failed', msg);
+        return { line, ok: false, detail: msg, changesUi: false };
+      }
+      if (pre.error) {
+        report('local', 'failed', pre.error);
+        return { line, ok: false, detail: pre.error, changesUi: false };
+      }
+      decision = decide(classify(action, this.safetyContext(pre.extra)), this.deps.settings().autonomy);
+    }
+    if (decision.verdict === 'deny') {
+      this.floorHits += 1;
+      report('floor', 'denied', decision.reason);
+      return { line, ok: false, detail: `refused by Kelpie's safety floor: ${decision.reason}`, changesUi: false, stopTask: this.floorHits >= 2 ? decision.reason : undefined };
+    }
+    if (decision.verdict === 'confirm') {
+      const approved = await this.confirm(decision, action);
+      this.checkStop();
+      if (!approved) {
+        report(decision.risk, 'denied', 'you declined');
+        return { line, ok: false, detail: 'the user declined', changesUi: false, stopTask: `You declined: ${decision.effect}` };
+      }
+    }
+    this.setPhase('acting', describeAction(action, this.known));
+    try {
+      const r = await this.execute(action, pre);
+      report(decision.risk, r.ok ? 'ok' : 'failed', r.detail);
+      return { line, ok: r.ok, detail: [r.detail, r.extra].filter(Boolean).join('\n') || undefined, changesUi: !OBSERVING_KINDS.has(action.kind) };
+    } catch (error) {
+      if (error instanceof StopSignal) throw error;
+      const msg = describeError(error);
+      report(decision.risk, 'failed', msg);
+      if (error instanceof DriverError && error.code === 'not_permitted') {
+        return { line, ok: false, detail: msg, changesUi: false, stopTask: 'Kelpie needs Accessibility and Screen Recording permission for KelpieDriver' };
+      }
+      return { line, ok: false, detail: msg, changesUi: true };
+    }
+  }
+
+  // ── Main loop ─────────────────────────────────────────────────────────────
+
+  async run(): Promise<TaskOutcome> {
+    const { driver, emit } = this.deps;
+    this.started = performance.now();
+    let turns = 0;
+    let promptTokens = 0;
+    let evaluatedTokens = 0;
+    let fastPath: string | null = null;
+    emit({ type: 'task.request', taskId: this.taskId, text: this.request });
+    this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'request', request: this.request });
+    const offActivity = driver.on('userActivity', () => {
+      if (this.confirming || this.phase === 'thinking' || Date.now() < this.ignoreActivityUntil) return;
+      if (this.phase === 'acting') this.pause('You took over: press the hotkey to resume');
+    });
+    const finish = (ok: boolean, summary: string): TaskOutcome => {
+      const outcome: TaskOutcome = { taskId: this.taskId, ok, summary, steps: this.steps, elapsedMs: Math.round(performance.now() - this.started), turns, promptTokens, evaluatedTokens, fastPath };
+      this.setPhase(ok ? 'done' : this.abort.signal.aborted ? 'stopped' : 'failed', summary);
+      emit({ type: 'task.done', taskId: this.taskId, summary, ok, steps: this.steps, elapsedMs: outcome.elapsedMs });
+      this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'outcome', outcome: ok ? 'done' : 'failed', detail: summary });
+      return outcome;
+    };
+
+    try {
+      await driver.call('task.begin', { taskId: this.taskId });
+    } catch (error) {
+      offActivity();
+      return finish(false, `KelpieDriver is not available: ${describeError(error)}`);
+    }
+    try {
+      // 1. Fast path: no LLM.
+      const fast = matchFastPath(this.request);
+      if (fast) {
+        this.setPhase('acting', fast.summary);
+        const results = [];
+        for (const [i, action] of fast.actions.entries()) {
+          const r = await this.step(action, i);
+          results.push(r);
+          if (r.stopTask) return finish(false, r.stopTask);
+          if (!r.ok) break;
+        }
+        if (results.every((r) => r.ok)) {
+          fastPath = fast.name;
+          return finish(true, fast.summary);
+        }
+        this.deps.log('info', `fast path ${fast.name} failed; handing to the pilot`);
+      }
+
+      // 2. Pilot loop.
+      const pilot = this.deps.pilot;
+      if (!pilot) return finish(false, 'No model is ready yet. Open Kelpie settings to prepare the models.');
+      this.setPhase('thinking', 'Looking at the screen');
+      const first = await this.firstTurn(pilot);
+      let snap = first.snapshot;
+      const { messages, grammar } = first;
+      let failures = 0;
+      let formatErrors = 0;
+      let noChange = 0;
+      let stuckTurns = 0;
+      let escalated = false;
+      const seen = new Map<string, number>();
+
+      while (turns < MAX_TURNS) {
+        await this.waitIfPaused();
+        turns += 1;
+        // Think harder once per stuck episode, not on every turn after it.
+        const escalate = !escalated && (failures >= 2 || noChange >= 2);
+        if (escalate) escalated = true;
+        this.setPhase('thinking', escalate ? 'Thinking harder' : undefined);
+        let noteSent = false;
+        // Steering arrived since the last message: add it before asking the model.
+        const pending = this.takeSteers();
+        if (pending) appendToLast(messages, pending);
+        const turnAbort = new AbortController();
+        this.turnAbort = turnAbort;
+        const onTaskAbort = () => turnAbort.abort();
+        this.abort.signal.addEventListener('abort', onTaskAbort, { once: true });
+        let reply: Awaited<ReturnType<typeof pilot.complete>>;
+        try {
+          reply = await pilot.complete({
+          messages,
+          grammar: escalate ? undefined : grammar,
+          thinking: escalate,
+          maxTokens: escalate ? 3000 : 220,
+          signal: turnAbort.signal,
+          onText: (_d, soFar) => {
+            if (noteSent) return;
+            const m = /^>\s*(.+)\n/.exec(soFar);
+            if (m) {
+              noteSent = true;
+              this.setPhase('thinking', m[1].trim());
+            }
+          },
+        });
+        } catch (error) {
+          // Dropped for steering: ask again with the user's words added.
+          if (!this.abort.signal.aborted && this.steers.length) {
+            turns -= 1;
+            continue;
+          }
+          throw error;
+        } finally {
+          this.turnAbort = null;
+          this.abort.signal.removeEventListener('abort', onTaskAbort);
+        }
+        promptTokens += reply.timings.promptTokens;
+        evaluatedTokens += reply.timings.promptEvaluated;
+        // Replies can hold typed text (email bodies): only logged when debugging.
+        if (process.env.KELPIE_DEBUG) this.deps.log('debug', `turn ${turns} reply: ${JSON.stringify(reply.text)}`);
+        this.deps.log('debug', `turn ${turns}: prompt ${reply.timings.promptTokens} (eval ${reply.timings.promptEvaluated}) in ${Math.round(reply.timings.promptMs)} ms, gen ${reply.timings.predictedTokens} in ${Math.round(reply.timings.predictedMs)} ms`);
+        this.checkStop();
+
+        let turn: Turn;
+        try {
+          turn = parseTurn(reply.text);
+        } catch (error) {
+          formatErrors += 1;
+          messages.push({ role: 'assistant', content: reply.text.trim() || '(empty)' });
+          messages.push({ role: 'user', content: `Format error: ${(error as Error).message}. Reply with "> note" and then valid actions.` });
+          if (formatErrors >= 3) return finish(false, 'The model kept producing invalid actions.');
+          continue;
+        }
+        messages.push({ role: 'assistant', content: reply.text.trim() });
+
+        const first = turn.actions[0];
+        if (first.kind === 'done') return finish(true, first.summary);
+        if (first.kind === 'fail') return finish(false, first.reason);
+        if (first.kind === 'ask') {
+          this.setPhase('paused', first.question);
+          emit({ type: 'task.ask', taskId: this.taskId, question: first.question });
+          const answer = await new Promise<string | null>((resolve) => {
+            const timer = setTimeout(() => resolve(null), ASK_TIMEOUT_MS);
+            this.answerWaiter = (text) => {
+              clearTimeout(timer);
+              resolve(text);
+            };
+            this.abort.signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              resolve('');
+            }, { once: true });
+          });
+          this.answerWaiter = null;
+          this.checkStop();
+          if (answer === null) return finish(false, `No answer to "${first.question}", so Kelpie stopped.`);
+          snap = await this.observe();
+          messages.push({ role: 'user', content: `The user answered: ${answer}\n${this.diffText(null, snap).text}` });
+          continue;
+        }
+
+        if (turn.note) this.setPhase('acting', turn.note);
+        const results: StepResult[] = [];
+        const extras: string[] = [];
+        let uiChanged = false;
+        for (const [i, action] of turn.actions.entries()) {
+          await this.waitIfPaused();
+          const r = await this.step(action, i);
+          results.push({ line: r.line, ok: r.ok, detail: r.detail });
+          uiChanged ||= r.changesUi;
+          if (r.stopTask) return finish(false, r.stopTask);
+          if (!r.ok) break;
+          if (this.steers.length && i < turn.actions.length - 1) {
+            results.push({ line: '(the rest of this turn)', ok: false, detail: 'skipped: the user spoke' });
+            break;
+          }
+          // Let the UI catch up between dependent actions that change it.
+          if (r.changesUi && i < turn.actions.length - 1) await this.settle();
+        }
+        if (uiChanged) await this.settle();
+        const prev = snap;
+        snap = await this.observe();
+        const diff = this.diffText(prev, snap);
+        const anyFailed = results.some((r) => !r.ok);
+        failures = anyFailed ? failures + 1 : 0;
+        noChange = uiChanged && diff.changed === 0 && !diff.full ? noChange + 1 : 0;
+        const progressed = !anyFailed && (diff.changed > 0 || diff.full);
+        stuckTurns = progressed ? 0 : stuckTurns + 1;
+        if (progressed) escalated = false;
+        let repeated = 0;
+        for (const r of results) {
+          const n = (seen.get(r.line) ?? 0) + 1;
+          seen.set(r.line, n);
+          if (n >= 3 && !/^(find|wait|look|key (tab|down|up|return))/.test(r.line)) repeated = Math.max(repeated, n);
+        }
+        // Say where typed text landed: typing goes to the keyboard focus, which small
+        // models lose track of (e.g. an email body typed into the To field).
+        for (const a of turn.actions) {
+          if (a.kind !== 'type' || a.text.trim().length < 3) continue;
+          const needle = a.text.replace(/\n/g, ' ').trim().slice(0, 40);
+          const hit = snap.nodes.find((n) => typeof n.value === 'string' && n.value.replace(/\n/g, ' ').includes(needle));
+          if (hit) extras.push(`Your typed text is now in #${hit.id} ${hit.role.replace(/^AX/, '').toLowerCase()} "${hit.label ?? ''}"${hit.value === a.text ? '' : ` (it now reads ${JSON.stringify(String(hit.value).slice(0, 80))})`}.`);
+        }
+        const steer = this.takeSteers();
+        if (steer) extras.unshift(steer);
+        if (noChange >= 2) extras.push('Your last actions changed nothing visible. Try a different approach.');
+        if (repeated) extras.push(`You have now run the same action ${repeated} times. It is not working; do something different, or ask or fail.`);
+        if (stuckTurns >= 6) extras.push('Six turns without progress. Reply with ask or fail now.');
+        if (stuckTurns >= 9) return finish(false, 'Kelpie got stuck and stopped instead of guessing.');
+        const text = resultsMessage(results, diff.text, extras);
+        messages.push({ role: 'user', content: withImage(text, this.pendingImage) });
+        this.pendingImage = null;
+      }
+      return finish(false, `Stopped after ${MAX_TURNS} turns without finishing.`);
+    } catch (error) {
+      if (error instanceof StopSignal || this.abort.signal.aborted) return finish(false, 'Stopped.');
+      this.deps.log('error', `task failed: ${(error as Error).stack ?? error}`);
+      return finish(false, describeError(error));
+    } finally {
+      offActivity();
+      this.deps.emit({ type: 'overlay.clear' });
+      await driver.call('task.end', { taskId: this.taskId }).catch(() => undefined);
+    }
+  }
+}
+
+/** Add a line to the last (user) message, which may carry an image. */
+function appendToLast(messages: ChatMessage[], line: string): void {
+  const last = messages[messages.length - 1];
+  if (!last) return;
+  if (typeof last.content === 'string') last.content = `${last.content}\n${line}`;
+  else last.content = [...last.content, { type: 'text', text: line }];
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t);
+      resolve();
+    }, { once: true });
+  });
+}
+
+function clipDetail(text: string): string {
+  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+export function describeError(error: unknown): string {
+  if (error instanceof DriverError) {
+    switch (error.code) {
+      case 'stale':
+        return `${error.message} (the element changed; use the latest ids)`;
+      case 'not_permitted':
+        return `macOS permission missing: ${error.message}`;
+      case 'secure_input':
+        return 'a password field or secure input is active; Kelpie will not type there';
+      case 'floor':
+        return `refused by KelpieDriver: ${error.message}`;
+      default:
+        return error.message;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Plain-words description for the HUD. */
+export function describeAction(action: Action, known: Map<number, AXNode>): string {
+  const label = (id: number) => {
+    const n = known.get(id);
+    return n?.label ? `"${n.label}"` : `#${id}`;
+  };
+  switch (action.kind) {
+    case 'press':
+      return `Pressing ${label(action.id)}`;
+    case 'set':
+      return `Filling ${label(action.id)}`;
+    case 'type':
+      return 'Typing';
+    case 'key':
+      return `Pressing ${action.combo}`;
+    case 'menu':
+      return `Choosing ${action.path.join(' › ')}`;
+    case 'select':
+      return 'Selecting text';
+    case 'context':
+      return `Opening the menu for ${label(action.id)}`;
+    case 'click_point':
+    case 'click_target':
+      return action.kind === 'click_target' ? `Clicking ${action.description}` : 'Clicking';
+    case 'scroll':
+      return `Scrolling ${action.direction}`;
+    case 'drag':
+      return `Dragging ${label(action.from)}`;
+    case 'find':
+      return `Looking for "${action.query}"`;
+    case 'open_app':
+      return `Opening ${action.app}`;
+    case 'open_url':
+      return `Opening ${action.url.replace(/^https?:\/\//, '').slice(0, 40)}`;
+    case 'script':
+      return `Running ${action.id}`;
+    case 'shortcut':
+      return `Running Shortcut "${action.name}"`;
+    case 'wait':
+      return 'Waiting';
+    case 'look':
+      return 'Looking at the screen';
+    case 'ask':
+      return action.question;
+    case 'done':
+      return action.summary;
+    case 'fail':
+      return action.reason;
+  }
+}

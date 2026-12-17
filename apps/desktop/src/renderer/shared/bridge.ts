@@ -1,0 +1,64 @@
+/** Typed access to the preload's `window.kelpie`, plus small DOM helpers. */
+
+import type { KelpieBridge } from '../../shared/ipc.ts';
+
+declare global {
+  interface Window {
+    kelpie: KelpieBridge;
+  }
+}
+
+export const kelpie: KelpieBridge = window.kelpie;
+
+export function $(selector: string, root: ParentNode = document): HTMLElement {
+  const el = root.querySelector<HTMLElement>(selector);
+  if (!el) throw new Error(`missing ${selector}`);
+  return el;
+}
+
+type Attrs = Record<string, string | number | boolean | null | undefined | ((e: Event) => void)>;
+type Child = Node | string | null | undefined | false;
+
+/** Tiny element builder: h('div.row', { onclick }, 'text', child). */
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K | `${K}.${string}` | `${K}#${string}`, attrs?: Attrs | null, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const [base, ...rest] = tag.split(/(?=[.#])/);
+  const el = document.createElement(base as K);
+  for (const part of rest) {
+    if (part.startsWith('.')) el.classList.add(part.slice(1));
+    else if (part.startsWith('#')) el.id = part.slice(1);
+  }
+  if (attrs) {
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value === undefined || value === null || value === false) continue;
+      if (typeof value === 'function') {
+        el.addEventListener(key.replace(/^on/, ''), value as EventListener);
+      } else if (key === 'class') {
+        el.className = `${el.className} ${String(value)}`.trim();
+      } else if (key === 'html') {
+        el.innerHTML = String(value);
+      } else if (value === true) {
+        el.setAttribute(key, '');
+      } else {
+        el.setAttribute(key, String(value));
+      }
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+  return el;
+}
+
+export function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** Announce to VoiceOver through a live region. */
+export function announce(region: HTMLElement, text: string): void {
+  // Clearing first makes repeated identical messages announce again.
+  region.textContent = '';
+  window.setTimeout(() => {
+    region.textContent = text;
+  }, 30);
+}

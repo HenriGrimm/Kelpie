@@ -1,0 +1,308 @@
+/**
+ * One dictation session inside the voice engine child.
+ *
+ * Ported from Minnow `server/voice/engine/listen-session.js` (27dca8151).
+ *
+ * Audio (16 kHz mono) goes through Silero VAD in 32 ms windows. While an
+ * utterance is open, the audio heard so far is re-decoded about every 400 ms
+ * of audio and sent as a partial. When the VAD closes the utterance, that
+ * segment is decoded once more and sent as final, with word times when asked.
+ * Parakeet is an offline model: decoding whole utterances keeps its accuracy,
+ * where fixed-size chunks would roughly double the error rate.
+ *
+ * With no decoder, each closed utterance is sent as a `segment` with its
+ * samples instead (kept from Minnow for provider dictation; Kelpie does not
+ * use it today).
+ *
+ * Pure apart from the VAD and decoder it is given, so tests drive it with fakes.
+ */
+
+export const SAMPLE_RATE = 16_000;
+export const VAD_WINDOW = 512;
+/** Audio kept before the VAD fires, so a partial starts at the first word. */
+const LOOKBACK_SAMPLES = Math.round(0.5 * SAMPLE_RATE);
+export const DEFAULT_PARTIAL_EVERY_MS = 400;
+/** A partial needs at least this much audio to be worth decoding. */
+const MIN_PARTIAL_SAMPLES = SAMPLE_RATE * 0.25;
+
+export interface SpeechSegment {
+  start: number;
+  samples: Float32Array;
+}
+
+export interface VadLike {
+  acceptWaveform(samples: Float32Array): void;
+  isDetected(): boolean;
+  isEmpty(): boolean;
+  front(enableExternalBuffer?: boolean): SpeechSegment;
+  pop(): void;
+  flush(): void;
+}
+
+export interface DecodeResult {
+  text?: string;
+  tokens?: string[];
+  timestamps?: number[];
+  durations?: number[];
+}
+
+export interface WordTime {
+  t: number;
+  w: string;
+}
+
+export type SessionEvent =
+  /** The VAD opened an utterance (speech started). `t0` in ms of session audio. */
+  | { type: 'speech'; utterance: number; t0: number }
+  | { type: 'partial'; utterance: number; text: string }
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; words?: WordTime[] }
+  | { type: 'segment'; utterance: number; t0: number; t1: number; samples: Float32Array }
+  | { type: 'done' }
+  | { type: 'error'; message: string };
+
+export type Decoder = (samples: Float32Array) => Promise<DecodeResult>;
+
+export interface ListenSessionOptions {
+  vad: VadLike;
+  decode?: Decoder | null;
+  emit: (event: SessionEvent) => void;
+  words?: boolean;
+  partialEveryMs?: number;
+}
+
+/** Partials for whole utterances, or only their first moments (enough to hear a wake word). */
+export type PartialMode = 'all' | 'head';
+/** In 'head' mode, partials stop this far into an utterance. */
+export const HEAD_PARTIAL_SAMPLES = Math.round(1.6 * SAMPLE_RATE);
+
+const toMs = (samples: number): number => Math.round((samples / SAMPLE_RATE) * 1000);
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Words with their start times from a transducer result. A token that starts
+ * with a space starts a word; others (subwords, punctuation, apostrophes) join
+ * the word before them.
+ */
+export function wordsFromResult(result: DecodeResult, offsetMs: number): WordTime[] {
+  const tokens = Array.isArray(result.tokens) ? result.tokens : [];
+  const times = Array.isArray(result.timestamps) ? result.timestamps : [];
+  const words: WordTime[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] ?? '';
+    const t = offsetMs + Math.round((Number(times[i]) || 0) * 1000);
+    const startsWord = /^\s/.test(token) || words.length === 0;
+    const text = token.replace(/^\s+/, '');
+    if (!text) continue;
+    if (startsWord) words.push({ t, w: text });
+    else words[words.length - 1].w += text;
+  }
+  return words.filter((word) => /[\p{L}\p{N}]/u.test(word.w));
+}
+
+/** Int16 PCM to float samples in [-1, 1]. */
+export function int16ToFloat32(pcm: Int16Array): Float32Array {
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i += 1) out[i] = pcm[i] / 32768;
+  return out;
+}
+
+export class ListenSession {
+  readonly vad: VadLike;
+  readonly decode: Decoder | null;
+  readonly emit: (event: SessionEvent) => void;
+  readonly words: boolean;
+  readonly partialEverySamples: number;
+  /** Samples not yet handed to the VAD (fewer than one window). */
+  pending = new Float32Array(0);
+  /** Samples handed to the VAD since the session began. */
+  fed = 0;
+  /** Recent audio, from `bufferStart` (absolute sample index) to `fed`. */
+  buffer = new Float32Array(SAMPLE_RATE * 4);
+  bufferLength = 0;
+  bufferStart = 0;
+  open = false;
+  openStart = 0;
+  lastFinalEnd = 0;
+  utterance = 0;
+  sinceLastPartial = 0;
+  partialBusy = false;
+  lastPartialText = '';
+  partialMode: PartialMode = 'all';
+  /** True once the VAD has detected speech at least once. */
+  heardSpeech = false;
+  /** Finals emitted with non-empty text. */
+  finals = 0;
+  /** Decodes run one at a time, so finals arrive in order and after their partials. */
+  chain: Promise<void> = Promise.resolve();
+  cancelled = false;
+  stopped = false;
+
+  constructor(options: ListenSessionOptions) {
+    this.vad = options.vad;
+    this.decode = options.decode ?? null;
+    this.emit = options.emit;
+    this.words = options.words ?? false;
+    const every = options.partialEveryMs ?? DEFAULT_PARTIAL_EVERY_MS;
+    this.partialEverySamples = Math.round((every / 1000) * SAMPLE_RATE);
+  }
+
+  accept(samples: Float32Array): void {
+    if (this.stopped || this.cancelled || !samples.length) return;
+    let input = samples;
+    if (this.pending.length) {
+      input = new Float32Array(this.pending.length + samples.length);
+      input.set(this.pending);
+      input.set(samples, this.pending.length);
+    }
+    let offset = 0;
+    while (input.length - offset >= VAD_WINDOW) {
+      this.feedWindow(input.subarray(offset, offset + VAD_WINDOW));
+      offset += VAD_WINDOW;
+    }
+    this.pending = input.slice(offset);
+  }
+
+  /** Finish: flush the VAD, decode what is left, then emit `done`. */
+  async stop(): Promise<void> {
+    if (this.stopped || this.cancelled) return;
+    if (this.pending.length) {
+      const last = new Float32Array(VAD_WINDOW);
+      last.set(this.pending);
+      this.pending = new Float32Array(0);
+      this.feedWindow(last);
+    }
+    this.stopped = true;
+    try {
+      this.vad.flush();
+      this.drainSegments();
+    } catch (error) {
+      this.emit({ type: 'error', message: messageOf(error) });
+    }
+    await this.chain;
+    if (!this.cancelled) this.emit({ type: 'done' });
+  }
+
+  /** Drop everything; nothing more is emitted. */
+  cancel(): void {
+    this.cancelled = true;
+  }
+
+  feedWindow(window: Float32Array): void {
+    this.vad.acceptWaveform(window);
+    this.append(window);
+    this.fed += window.length;
+    if (this.vad.isDetected() && !this.open) this.openUtterance();
+    this.drainSegments();
+    if (this.open) {
+      this.sinceLastPartial += window.length;
+      if (this.sinceLastPartial >= this.partialEverySamples) this.schedulePartial();
+    } else {
+      this.trimBuffer(this.fed - LOOKBACK_SAMPLES);
+    }
+  }
+
+  openUtterance(): void {
+    this.open = true;
+    this.heardSpeech = true;
+    this.openStart = Math.max(this.lastFinalEnd, this.fed - LOOKBACK_SAMPLES, this.bufferStart);
+    this.sinceLastPartial = 0;
+    this.lastPartialText = '';
+    this.emit({ type: 'speech', utterance: this.utterance, t0: toMs(this.openStart) });
+  }
+
+  setPartialMode(mode: PartialMode): void {
+    this.partialMode = mode;
+    // Catch up at once when switching to full partials mid-utterance.
+    if (mode === 'all' && this.open) this.schedulePartial();
+  }
+
+  drainSegments(): void {
+    while (!this.vad.isEmpty()) {
+      const segment = this.vad.front(false);
+      this.vad.pop();
+      this.heardSpeech = true;
+      this.finalize({ start: segment.start, samples: Float32Array.from(segment.samples) });
+    }
+  }
+
+  finalize(segment: SpeechSegment): void {
+    const utterance = this.utterance;
+    this.utterance += 1;
+    const end = segment.start + segment.samples.length;
+    this.lastFinalEnd = Math.max(this.lastFinalEnd, end);
+    this.open = false;
+    this.lastPartialText = '';
+    if (this.vad.isDetected() && !this.stopped) this.openUtterance();
+    this.trimBuffer(this.open ? this.openStart : this.fed - LOOKBACK_SAMPLES);
+    const t0 = toMs(segment.start);
+    const t1 = toMs(end);
+    this.enqueue(async () => {
+      if (!this.decode) {
+        this.emit({ type: 'segment', utterance, t0, t1, samples: segment.samples });
+        return;
+      }
+      const result = await this.decode(segment.samples);
+      const text = String(result?.text ?? '').trim();
+      // An empty final still tells listeners the utterance closed (a cough, noise).
+      const event: SessionEvent = { type: 'final', utterance, text, t0, t1 };
+      if (this.words && text) event.words = wordsFromResult(result, t0);
+      if (text) this.finals += 1;
+      this.emit(event);
+    });
+  }
+
+  schedulePartial(): void {
+    if (!this.decode || this.partialBusy || this.stopped) return;
+    if (this.partialMode === 'head' && this.fed - this.openStart > HEAD_PARTIAL_SAMPLES) return;
+    this.sinceLastPartial = 0;
+    const utterance = this.utterance;
+    const from = Math.max(this.openStart, this.bufferStart) - this.bufferStart;
+    const samples = this.buffer.slice(from, this.bufferLength);
+    if (samples.length < MIN_PARTIAL_SAMPLES) return;
+    this.partialBusy = true;
+    const decode = this.decode;
+    this.enqueue(async () => {
+      try {
+        if (utterance !== this.utterance || !this.open) return;
+        const result = await decode(samples);
+        const text = String(result?.text ?? '').trim();
+        if (utterance !== this.utterance || !text || text === this.lastPartialText) return;
+        this.lastPartialText = text;
+        this.emit({ type: 'partial', utterance, text });
+      } finally {
+        this.partialBusy = false;
+      }
+    });
+  }
+
+  enqueue(task: () => Promise<void>): void {
+    this.chain = this.chain.then(async () => {
+      if (this.cancelled) return;
+      try {
+        await task();
+      } catch (error) {
+        if (!this.cancelled) this.emit({ type: 'error', message: messageOf(error) });
+      }
+    });
+  }
+
+  append(window: Float32Array): void {
+    if (this.bufferLength + window.length > this.buffer.length) {
+      const grown = new Float32Array(Math.max(this.buffer.length * 2, this.bufferLength + window.length));
+      grown.set(this.buffer.subarray(0, this.bufferLength));
+      this.buffer = grown;
+    }
+    this.buffer.set(window, this.bufferLength);
+    this.bufferLength += window.length;
+  }
+
+  /** Forget audio before absolute sample `keepFrom`. */
+  trimBuffer(keepFrom: number): void {
+    const drop = Math.min(this.bufferLength, Math.max(0, keepFrom - this.bufferStart));
+    if (drop <= 0) return;
+    this.buffer.copyWithin(0, drop, this.bufferLength);
+    this.bufferLength -= drop;
+    this.bufferStart += drop;
+  }
+}

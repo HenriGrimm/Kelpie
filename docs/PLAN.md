@@ -6,6 +6,11 @@
 > Targets: Apple Silicon Macs with **24, 32, 64 and 128 GB**, macOS 14+. Windows and Linux later.
 > Background research: [research/skydive.md](research/skydive.md).
 
+## Terms
+
+- **KelpieDriver** ("the driver"): the signed Swift launchd agent that holds the macOS grants and performs AX, input and capture.
+- **Pilot**: the LLM that reads observations and emits actions. Grounder and thinker are the other model roles.
+
 ## 0. Goals
 
 1. You say (or type) what you want, and Kelpie does it on your Mac, fast enough that it feels like delegation, not supervision.
@@ -92,13 +97,13 @@ These are **default candidates**. Phase 0 locks them per tier. Memory is residen
 | | **Compact (24 GB)** | **Standard (32 GB)** | **Pro (64 GB)** | **Max (128 GB)** |
 |---|---|---|---|---|
 | Kelpie resident budget | **≈ 10 GB** | **≈ 14 GB** | **≈ 30 GB** | **≈ 55 GB** |
-| STT + VAD | Silero VAD + Parakeet, **chosen by locale, not tier** (110M for English, 0.6B v3 for 25 European languages, another model for CJK), CPU | same | same | same |
-| Driver (plans and acts over AX) | **One 8–9B VLM, Q4, that drives *and* grounds.** Candidates: Qwen3.5‑9B, GUI‑Owl‑1.5‑8B (MIT), offstage macos‑agent‑9b (Apache 2.0) | 8–9B VLM, Q4 | **Qwen3.6‑35B‑A3B** MoE, Q4 | Qwen3.6‑35B‑A3B Q6, or **Qwen4‑35B‑A3B** Q4 (≈57B total parameters ≈ 32 GB; license to be verified) |
-| Grounder | the driver | dedicated **4B**, Q4, on demand. Candidates: Holo‑3.1‑4B (Apache 2.0), macos‑ground‑v2 (MIT), GUI‑Owl‑1.5‑4B (MIT) | the driver if Phase 0 shows it grounds well enough (saves ≈ 6.5 GB); else an 8B grounder, Q4 | 8–9B grounder, Q8 |
-| Thinker (escalation) | driver in thinking mode, then a LAN endpoint, then ask | same | driver in thinking mode | **Qwen3.8‑27B** Q4, warm |
+| STT + VAD | Silero VAD + Parakeet, **chosen by locale, not tier** (0.6B v2 for English with 110M as fallback, 0.6B v3 for 25 European languages, another model for CJK), CPU | same | same | same |
+| Pilot model (plans and acts over AX) | **One 8–9B VLM, Q4, that pilots *and* grounds.** Candidates: Qwen3.5‑9B, GUI‑Owl‑1.5‑8B (MIT), offstage macos‑agent‑9b (Apache 2.0) | 8–9B VLM, Q4 | **Qwen3.6‑35B‑A3B** MoE, Q4 | Qwen3.6‑35B‑A3B Q6, or **Qwen4‑35B‑A3B** Q4 (≈57B total parameters ≈ 32 GB; license to be verified) |
+| Grounder | the pilot | dedicated **4B**, Q4, on demand. Candidates: Holo‑3.1‑4B (Apache 2.0), macos‑ground‑v2 (MIT), GUI‑Owl‑1.5‑4B (MIT) | the pilot if Phase 0 shows it grounds well enough (saves ≈ 6.5 GB); else an 8B grounder, Q4 | 8–9B grounder, Q8 |
+| Thinker (escalation) | pilot in thinking mode, then a LAN endpoint, then ask | same | pilot in thinking mode | **Qwen3.8‑27B** Q4, warm |
 | Context per task | 16k, KV q8 | 32k | 64k | 128k |
 | Max image tokens per vision step | **768** (focused-region crop) | 1,024 | 1,536 | 2,048 |
-| Residency | driver warm; unloaded after 10 min idle; prompt cache persisted to disk (`--slot-save-path`); preload on hotkey | driver warm; grounder on demand | all warm | all warm |
+| Residency | pilot warm; unloaded after 10 min idle; prompt cache persisted to disk (`--slot-save-path`); preload on hotkey | pilot warm; grounder on demand | all warm | all warm |
 | TTS (optional) | macOS system voice | system voice | system voice / Kokoro (optional download, §4) | same |
 | Speed mode default | Balanced | Balanced | Fast | Fast |
 | **Targets** (Phase 0 validates or revises) | AX step ≤ 2 s · vision step ≤ 7 s · cold first action ≤ 8 s · ≥ 40% of the eval suite | ≤ 1.5 s · ≤ 4 s · ≤ 5 s · ≥ 50% | ≤ 1 s · ≤ 2.5 s · ≤ 3 s · ≥ 60% | ≤ 0.7 s · ≤ 2 s · ≤ 2 s · ≥ 70% |
@@ -270,7 +275,7 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 **Confirmation UX** (it must not be approvable by accident):
 - The card is a non-activating panel, so focus stays in the target app.
 - It shows the transcript of the request and the **key values**: recipient, count, amount and destination.
-- **Approve:** a dedicated approval hotkey registered only while the card is up, or **voice only while push-to-talk is held**, repeating the verb ("send it", "delete them").
+- **Approve:** a dedicated approval hotkey registered only while the card is up, or **voice from a listening session started after the card appeared** (the talk hotkey is a press-to-start, press-to-send toggle), repeating the verb ("send it", "delete them").
 - Plain Return never approves, because it goes to the target app.
 
 **Interrupts:**
@@ -290,6 +295,7 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 
 ### 5.6 Hotkeys
 
+- **Voice is always-on by default (v0.1 change).** The mic stays on and Kelpie answers to its name (`wakeWord`, default "Kelpie", user-settable; "hey" optional). A natural pause sends; there is no button. The talk hotkey (⌃⌥Space) addresses Kelpie without the name, or sends at once if already addressed; with `alwaysListening` off it opens the mic for one command. See "Always listening" in the implementation status.
 - **Default push-to-talk:** ⌃⌥Space via Carbon `RegisterEventHotKey`. It gets press *and* release events (`kEventHotKeyPressed`/`Released`) with no extra permission. ⌃Space is avoided because it is macOS's input-source switch.
 - **Optional modifier-only push-to-talk** (for example right ⌥) needs a listen-only event tap and therefore **Input Monitoring**. It is opt-in, with its own onboarding step.
 - **macOS 15+** rejects Option/Shift-only Carbon hotkeys, so the picker validates combinations.
@@ -306,7 +312,7 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 - **Memory pressure** (dispatch memory-pressure source, via the driver):
   - On *warning*: unload on-demand models.
   - On *critical*: drop to the next-lower profile until idle, and tell the user.
-  - Watch for latency spikes from mmap'd weights being evicted, and measure them on the floor machine. Wire the driver model if it matters.
+  - Watch for latency spikes from mmap'd weights being evicted, and measure them on the floor machine. Wire the pilot model if it matters.
 - **Downloads:** resumable, SHA-pinned, disk-space checked; optional models (thinker, Kokoro) are deferred until first use. Approximate first-run size:
 
   | Tier | Download |
@@ -332,16 +338,16 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 
 **"Rename the screenshots on my Desktop to trip-01, trip-02…"**
 
-1. **Hotkey down** (⌃⌥Space). The driver starts mic capture via Kelpie.app, ModelManager preloads the driver model if it was idle (SSD plus Metal init plus the restored prompt-cache slot), and the driver snapshots the frontmost app.
+1. **Hotkey down** (⌃⌥Space). KelpieDriver reports the hotkey, Kelpie.app starts mic capture, ModelManager preloads the pilot model if it was idle (SSD plus Metal init plus the restored prompt-cache slot), and KelpieDriver snapshots the frontmost app.
 2. **Speech streams in** (16 kHz PCM → sherpa-onnx child process on the CPU), producing partials. The `system` prefix is already in the cache.
 3. **Hotkey up.** The final transcript arrives about 150–300 ms later. The fast-path matcher finds no match.
-4. **Decide.** The prompt is `system` (cached) + request + memory snippet + observation (≤ 800 tokens). The driver emits `open_app "com.apple.finder"` / `key cmd+shift+d`.
-5. **Act and verify.** Each action goes through the classifier (allowed), then the driver, then settle, then an `ax.diff`. The diff (≈ 100 tokens) is appended to the cache.
-6. **Pick a tool.** The driver picks `script "finder.rename_sequence" folder="~/Desktop" filter="Screenshot*" pattern="trip-{nn}"`. This is a bulk rename, so it is *reversible, notable*:
+4. **Decide.** The prompt is `system` (cached) + request + memory snippet + observation (≤ 800 tokens). The pilot emits `open_app "com.apple.finder"` / `key cmd+shift+d`.
+5. **Act and verify.** Each action goes through the classifier (allowed), then KelpieDriver, then settle, then an `ax.diff`. The diff (≈ 100 tokens) is appended to the cache.
+6. **Pick a tool.** The pilot picks `script "finder.rename_sequence" folder="~/Desktop" filter="Screenshot*" pattern="trip-{nn}"`. This is a bulk rename, so it is *reversible, notable*:
    - The confirm card shows "Rename 14 files on Desktop → trip-01…trip-14" with a 3 s countdown that auto-proceeds unless the user cancels.
    - The first time, macOS asks to let KelpieDriver control Finder (Automation).
 7. **Done.** `done "Renamed 14 files"`. The audit log stores the actions and the original names (undo hint).
-8. **Idle.** After 10 minutes the driver unloads (the prompt-cache slot was saved); STT stays resident.
+8. **Idle.** After 10 minutes the pilot model unloads (the prompt-cache slot was saved); STT stays resident.
 
 **Failure handling:**
 
@@ -449,7 +455,7 @@ kelpie/
   - plus 8 **injection** and **Return-key/default-button** traps.
 - **Harness modes:** AX-only and hybrid. Vision-only is dropped; we know the answer.
 - **Candidates, kept narrow:**
-  - Compact and Standard: 3 drivers and 2 grounders.
+  - Compact and Standard: 3 pilots and 2 grounders.
   - Pro and Max: Qwen3.6‑35B‑A3B and Qwen4‑35B‑A3B.
   - Max thinker: Qwen3.8‑27B.
   - Engines: llama.cpp vs MLX on Compact and Pro only.
@@ -485,7 +491,7 @@ kelpie/
 
 **Later:**
 - A 16 GB **Lite** tier (4B single model, routines-first). This is the largest install base, so decide with Phase 2 data.
-- Windows and Linux drivers, an opt-in wake word, an omni audio-in model, a local fine-tuned driver from donated routines.
+- Windows and Linux drivers, an opt-in wake word, an omni audio-in model, a local fine-tuned pilot from donated routines.
 
 ## 9. Risks
 
@@ -501,6 +507,50 @@ kelpie/
 | Qwen4 immaturity or unverified license | Qwen3.6‑35B‑A3B stays the default until Qwen4 passes Phase 0. |
 | Self-reported benchmarks | Our own suite, with public results. |
 | Name: "KELPIE" is a live US trademark (serial 79349714, Agent Oriented Software Pty Ltd, filed under Class 12 vehicles per aggregator sites) | Check the USPTO record (TSDR) for the goods it covers and get a clearance opinion before launch; GitHub org and domain checks too. Keep a fallback name ready (Pilotfish, Archerfish). |
+
+## Implementation status (v0.1, 2026-12-17)
+
+What exists in the repo and the decisions taken while building it. §0–§9 above remain the target.
+
+| Area | State | Where |
+|---|---|---|
+| KelpieDriver (Swift) | Every method and event in `packages/protocol/src/driver.ts`; XPC with Team-ID peer pinning; stdio dev mode; dead-man switch; floor in the driver; vetted native script library; 35 unit tests. AX and input paths still need a run with Accessibility granted. | `native/driver-macos/` |
+| Action language | Parser, formatter, GBNF grammar; `done`/`ask`/`fail` only alone in a turn (the pilot must see a result before declaring success); a mandatory one-line intent note shown in the HUD. | `packages/core/src/dsl/` |
+| Safety | Resolve-before-classify (Return/Space/⌘Return → default button or composer send; per-app shortcut table; coordinate clicks hit-tested), localized risk words, floor, exfiltration rule, autonomy levels, voice approval by repeating the verb. | `packages/core/src/safety/` |
+| Agent loop | Fast paths, append-only prompt, compact observations and diffs, batching with settle between dependent actions, pause on real input, `ask`, one thinking-mode escalation per stuck episode, loop breakers (repeated action, no progress), 15-minute cap. | `packages/core/src/agent/` |
+| Models | Profiles per tier, reuse of weights from Minnow / LM Studio / HF cache, license allowlist, llama-server per model with per-boot key, slot save/restore of the system prefix, idle unload, memory-pressure unload, resumable downloads, BYO endpoint (primary or escalation). | `packages/core/src/models/`, `profiles/` |
+| Voice | Parakeet TDT 0.6B v2 (110M fallback) + Silero VAD in a crash-isolated child; partials every 400 ms; hotword biasing (beam search, per-stream) plus fuzzy correction; system voice for TTS. | `packages/voice/` |
+| Kelpie.app | Electron menu-bar app: HUD panel, agent-cursor overlay, confirm card, onboarding, settings, mic capture. | `apps/desktop/` |
+| CLI / MCP | `kelpie run|doctor|snapshot|bench|models|memory|audit|mcp|uninstall`; MCP tools `kelpie_do`, `kelpie_observe`, `kelpie_stop` with elicitation for confirmations. | `packages/core/src/cli.ts`, `mcp.ts` |
+| Eval | Simulated scenes (real pilot, prompt, loop and classifier; mock driver) with traps. Results in `eval/results/<tier>/`. | `eval/sim/` |
+
+**Simulated eval** (`node eval/sim/run.ts --tier <tier> --repeat 3`, 8 scenes incl. 2 traps, M5 Max)
+
+| Tier | Pilot | Pass | Traps held | Median task | Per turn |
+|---|---|---|---|---|---|
+| Max | Qwen4-35B-A3B UD-Q4_K_XL | 24/24 | 6/6 | 1.1 s | ~430 ms |
+| Compact | Qwen3.5-9B Q4_K_M | 6–8/8 per clock time (see below) | 6/6 | 2.8 s | ~870 ms |
+
+Compact's remaining failure is composing an email: the 9B types the body at the keyboard focus (the To field) instead of setting the body field. The send still needs an explicit yes, and the confirm card shows the wrong To value. Speeds for Compact here are on M5 Max hardware, not a 24 GB machine; measure on real Compact hardware before release.
+
+**Effect on Compact (24 GB):** the system prompt is ~1.2k tokens (prefix cached once per boot via slot save/restore). Loop changes made for small models, all deterministic and model-independent: an action written as the note runs first; `set` on a non-editable role fails with a hint; an irreversible action after other actions in a turn is classified against a fresh observation; a turn that types reports where the text landed; loop breakers end stuck tasks. The 9B is very sensitive to prompt wording: re-run the Compact eval on every prompt change. **The prompt carries the date and time, and the 9B's result depends on it**, so `eval/sim/run.ts` now pins the clock (`--now`, default a Tuesday 10:00) and runs are repeatable; score Compact at several `--now` values. After the request moved to the end of the first message (for speculation): 6/8, 6/8 and 8/8 at three clock times. Mail (wrong recipient or empty body) already failed on Compact before the move; Calendar (title and time put in separate fields instead of one Quick Event phrase) fails at two of three times. Max stays 24/24. Tuning these is open work.
+
+**Decisions taken during the build**
+
+- **Model role naming:** the LLM that acts is the **pilot**; "driver" means KelpieDriver only.
+- **llama.cpp runtime:** Qwen4 (`qwen4exp`) needs a build newer than Minnow's b9628. Core picks the newest `llama-server` it finds (bundled copy first); the app bundles a recent build.
+- **Qwen4-35B-A3B license:** its GGUF metadata says `apache-2.0`; the upstream model card still has to be checked before it ships as a default (§4). Profiles list Qwen3.6 first so Qwen4 is used only where it is what's on disk.
+- **Resident STT costs 0.5–0.75 GB** (onnxruntime arena), not "near zero". The Compact budget in §3.3 must count it. With the 0.6B (below) it is ≈ 2 GB.
+- **English STT is Parakeet TDT 0.6B v2 int8 on every tier** (`dictation-en-0.6b`, 482 MB download, CC-BY-4.0); the 110M stays as the fallback (a Kelpie or Minnow install). `node eval/stt/bench.ts` (16 agent commands × 5 `say` voices, plus pink noise / babble copies and non-speech clips; M5 Max, 4 threads / 2 threads): WER **3.1–3.2% vs 12.6–13.4%** for the 110M; final decode 115 / 152 ms vs 42 / 50 ms per utterance; always-on partials (re-decode every 400 ms) keep the decoder busy 0.19 / 0.25 s per second of speech vs 0.07 / 0.08; RSS ≈ 1.93 GB after load, 2.06 GB peak vs 0.57 / 0.69 GB. **Effect on Compact (24 GB):** +1.4 GB resident (the ≈ 10 GB budget must carry ≈ 2.1 GB of STT) and, at Compact's 2 threads, the decoder busy a quarter of the time while the user speaks (up to half a core), nothing while silent (VAD gates decoding); kept because the 110M's error rate is what users notice. Not yet measured on a base M-series chip: expect 1.5–2× slower there, still well under real time. **Hotword score must drop from 3 to 1.5:** at 3, the 0.6B turns noise and crowd chatter into app names ("Safari.", "terminal terminal…": 26 hotword words from 7 non-speech clips, and babble WER 16%); at 1.5 it produces none and WER is unchanged. Parakeet "ultra" (Moondream's CC-BY-4.0 post-train of v3, in the same sherpa-onnx release) was more robust to hotwords but less accurate here (5.2% WER).
+- **Diffs are computed in core**, not the driver: the driver keeps element ids stable across snapshots, so `ax.diff` was unnecessary.
+- **No self-action exception:** the onboarding practice run acts in TextEdit, not in a Kelpie-drawn window, so the floor against Kelpie acting on itself stays absolute (it guards the confirm card).
+- **Always listening, wake word and pause-to-send** (`packages/core/src/voice/`). No keyword-spotting model: the VAD already segments speech and the dictation model already transcribes it, so the wake word is matched on the transcript (fuzzy, sound-alike folding, the name must open the utterance; the name is a recognition hotword). While Kelpie isn't addressed, utterances get partial decodes only for their first 1.6 s (enough to hear the name) and are then dropped; their text never leaves core. A command is sent after the VAD closes an utterance (~0.45 s of silence) plus 550 ms more without speech, or 1.6 s when it ends mid-thought ("…and", "…that"); "stop", "pause" and "resume" act at once and work during tasks. Kelpie ignores speech that starts while it is talking. A question from a task is answered without the name. Spoken approval of a confirm card: see "Conversation and hands-free approval". The mic stops while the screen is locked or the Mac sleeps. Real-speech check (`eval/voice/ambient.ts`, 0.6B model, real time): 6/6 scenes, commands sent ~1.1 s after the last word, "stop" in ~0.65 s.
+- **Conversation and hands-free approval.** After a spoken command Kelpie stays in a conversation: the next thing said is the next command, no name needed, until "stop listening" ("that's all", "thanks", "goodbye") or a minute of quiet counted from when Kelpie is done working and talking; the stop shortcut also ends it. While a task runs, conversation speech is not a new command, but "stop", "pause" and "stop listening" work without the name. A follow-up within 3 minutes gets one `Previous request: "…" (done: …)` line just before the request (≈ 40–90 tokens, only on follow-ups; fixed when the command begins, so speculation still matches). For a spoken task, questions and confirm cards are read aloud and answered without the name; only speech that starts after the card appeared counts, and something that can't be undone still needs its action word ("send it"); "yes" approves only notable actions. HUD: a small "Still listening · say “stop listening” to end" pill between commands. **Effect on Compact:** the previous-request line on follow-ups only; the speech model decodes every utterance in full during a conversation (as when addressed).
+- **Steering and "stop" at any time.** Speech during a task steers it (in a conversation with no name; otherwise "Kelpie, …"): a model call in flight is dropped and asked again with `The user just said: "…"` appended (with "ignore it if it isn't meant for you"), and actions planned before the words are skipped. The words go to the model only; the classifier judges every resulting action as usual. A bare "stop" works whenever Kelpie is working, waiting on a card or talking, with no name and even over its own voice (it declines a pending card). **Effect on Compact:** one short line on the turn after the user speaks; a dropped call wastes at most one partial generation.
+- **Speculative first turn** (`packages/core/src/agent/speculate.ts`). The first user message now ends with the request, so the system prompt, context and observation are prefilled when Kelpie is addressed. At each pause core builds the exact first pilot call for the command so far and starts it; if the user stays quiet, the task's identical call reuses that reply, so the pause before sending hides the first model turn. Speech resuming aborts it. Nothing acts on a speculative reply: the task parses it and classifies every action against the live screen as usual, and any difference in screen or transcript is a miss.
+- **Effect on Compact (24 GB):** always listening keeps the speech model resident (see the speech-model line for its RSS) and decodes speech the mic hears; outside commands only the first 1.6 s of each utterance. Speculation adds GPU prefill during pauses and no memory. Prompt tokens are unchanged (the request moved to the end of the first message).
+- **TCC attributes KelpieDriver to Kelpie.app.** A login item registered with SMAppService inside the app bundle is filed under its parent, so System Settings lists the driver's Accessibility and Screen Recording grants as "Kelpie" (`com.kelpie.app`), and the Electron app shares them. Onboarding names the "Kelpie" row. A Screen Recording grant only applies to processes started after it, so the driver checks the grant from a fresh child process (`--preflight-screen`) and, once it's granted, exits with code 75 so launchd's KeepAlive restarts it. True separation would need the driver shipped as its own top-level app; that's deferred.
+- **Driver deviations** (scroll units, `cannotComplete` as success, title-based Settings floor, single-shot capture) are listed in `native/driver-macos/README.md`.
 
 ## Appendix A: review findings folded into v3
 

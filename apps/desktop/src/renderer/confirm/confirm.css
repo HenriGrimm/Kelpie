@@ -1,0 +1,262 @@
+@import '../shared/base.css';
+
+html,
+body {
+  overflow: hidden;
+}
+
+.card {
+  --risk: var(--warn);
+  --risk-soft: var(--warn-soft);
+  position: relative;
+  padding: 18px 18px 14px;
+  background: var(--surface-tint);
+  animation: in 260ms var(--spring);
+}
+
+.card.irreversible,
+.card.floor {
+  --risk: var(--bad);
+  --risk-soft: var(--bad-soft);
+}
+
+body.snapshot .card {
+  background: #f4f0ea;
+}
+
+@media (prefers-color-scheme: dark) {
+  body.snapshot .card {
+    background: #2a2624;
+  }
+}
+
+@keyframes in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--risk);
+  opacity: 0.9;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  background: var(--risk-soft);
+  color: var(--risk);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.chip svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.app {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+h1 {
+  margin: 12px 0 12px;
+  font: 600 19px/1.25 var(--font-display);
+  letter-spacing: -0.016em;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--hairline) inset;
+  overflow: hidden;
+}
+
+.facts:empty {
+  display: none;
+}
+
+.facts dt,
+.facts dd {
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12.5px;
+}
+
+.facts dt:first-of-type,
+.facts dt:first-of-type + dd {
+  border-top: 0;
+}
+
+.facts dt {
+  color: var(--text-2);
+  padding-right: 6px;
+}
+
+.facts dd {
+  color: var(--text);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.request {
+  margin: 12px 0 0;
+}
+
+.request figcaption {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  margin-bottom: 3px;
+}
+
+.request blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--hairline-strong);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--risk);
+  font-weight: 550;
+}
+
+.note:empty {
+  display: none;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+footer .btn {
+  height: 32px;
+}
+
+footer .btn kbd {
+  min-height: 18px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+#cancel kbd {
+  background: var(--fill-2);
+}
+
+.countdown {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  font-size: 12px;
+  margin-right: 4px;
+}
+
+.card.counting .countdown {
+  display: inline-flex;
+}
+
+.countdown svg {
+  width: 20px;
+  height: 20px;
+  transform: rotate(-90deg);
+}
+
+.countdown circle {
+  fill: none;
+  stroke-width: 2.6;
+}
+
+.countdown .track {
+  stroke: var(--fill-3);
+}
+
+.countdown .prog {
+  stroke: var(--warn);
+  stroke-linecap: round;
+  stroke-dasharray: 59.7;
+  stroke-dashoffset: 0;
+}
+
+.voice {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.voice:empty {
+  display: none;
+}
+
+.stamp {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 600 15px/1 var(--font-display);
+  background: var(--surface-tint);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.stamp.on {
+  opacity: 1;
+}
+
+.stamp.ok {
+  color: var(--ok);
+}
+
+.stamp.no {
+  color: var(--text-2);
+}

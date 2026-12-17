@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MockDriver, MOCK_SCRIPTS } from '@kelpie/driver-client';
+import { DEFAULT_SETTINGS, type ConfirmRequest, type CoreEvent, type Settings } from '@kelpie/protocol';
+import { TaskSession, type Pilot, type PilotCall } from '../src/agent/session.ts';
+import { loadProfile } from '../src/models/profiles.ts';
+
+function scriptedPilot(replies: string[]): Pilot & { calls: PilotCall[] } {
+  const calls: PilotCall[] = [];
+  return {
+    vision: false,
+    calls,
+    async complete(call) {
+      calls.push({ ...call, messages: structuredClone(call.messages) });
+      const text = replies.shift() ?? 'fail "script exhausted"';
+      call.onText?.(text, text);
+      return { text, reasoning: '', finishReason: 'stop', timings: { promptTokens: 100, promptEvaluated: 20, promptMs: 1, predictedTokens: 10, predictedMs: 1, totalMs: 2, firstTokenMs: 1 } };
+    },
+  };
+}
+
+function mailScene(): MockDriver {
+  const d = new MockDriver();
+  d.addApp({
+    info: { pid: 50, bundleId: 'com.apple.mail', name: 'Mail', active: true, hidden: false },
+    window: { title: 'New Message', defaultButton: 4 },
+    nodes: [
+      { id: 1, role: 'AXTextField', label: 'To:', value: '' },
+      { id: 2, role: 'AXTextField', label: 'Subject:', value: '' },
+      { id: 3, role: 'AXTextArea', label: 'Message body', value: '' },
+      { id: 4, role: 'AXButton', label: 'Send' },
+    ],
+    onPress: (node, scene) => {
+      if (node.label === 'Send') scene.front!.window.title = 'Inbox';
+    },
+  });
+  return d;
+}
+
+function harness(driver: MockDriver, pilot: Pilot | null, opts: { approve?: boolean; settings?: Partial<Settings> } = {}) {
+  const events: CoreEvent[] = [];
+  const confirms: ConfirmRequest[] = [];
+  const settings = { ...DEFAULT_SETTINGS, ...opts.settings };
+  const deps = {
+    driver, pilot, profile: loadProfile('compact'), settings: () => settings, scripts: MOCK_SCRIPTS,
+    emit: (e: CoreEvent) => events.push(e),
+    confirm: async (req: ConfirmRequest) => { confirms.push(req); return opts.approve ?? true; },
+    audit: () => undefined, memory: () => null, protectedPaths: ['Application Support/Kelpie'], log: () => undefined,
+  };
+  return { deps, events, confirms };
+}
+
+test('drafts and sends an email, confirming the send with the recipient shown', async () => {
+  const driver = mailScene();
+  const pilot = scriptedPilot([
+    '> Fill in the email\nset #1 "dana@example.com"\nset #2 "Q4 report"\nset #3 "Attached."',
+    '> Send it\npress #4',
+    'done "Sent the Q4 report email to Dana"',
+  ]);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'email dana the q4 report').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(h.confirms.length, 1);
+  assert.equal(h.confirms[0].risk, 'irreversible');
+  assert.equal(h.confirms[0].countdownSec, null);
+  assert.ok(h.confirms[0].facts.some((f) => f.label === 'To' && f.value === 'dana@example.com'));
+  assert.equal(driver.front!.window.title, 'Inbox');
+  // Append-only prompt: every call extends the previous one.
+  for (let i = 1; i < pilot.calls.length; i++) {
+    const prev = pilot.calls[i - 1].messages;
+    assert.deepEqual(pilot.calls[i].messages.slice(0, prev.length), prev);
+  }
+  // The diff after the first turn is small and mentions the changed values.
+  const second = pilot.calls[1].messages.at(-1)!.content as string;
+  assert.match(second, /~ #1 textfield "To:" ="dana@example.com"/);
+  assert.ok(second.length < 400, second);
+});
+
+test('declining a confirmation stops the task without sending', async () => {
+  const driver = mailScene();
+  const pilot = scriptedPilot(['> Send\npress #4', 'done "sent"']);
+  const h = harness(driver, pilot, { approve: false });
+  const outcome = await new TaskSession(h.deps, 'send it').run();
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.summary, /declined/i);
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+});
+
+test('the floor refuses password managers and ends the task on a repeat', async () => {
+  const driver = new MockDriver();
+  driver.addApp({ info: { pid: 7, bundleId: 'com.1password.1password', name: '1Password', active: true, hidden: false }, window: { title: 'Vault' }, nodes: [{ id: 1, role: 'AXButton', label: 'Copy password' }] });
+  const pilot = scriptedPilot(['> Copy\npress #1', '> Try again\npress #1', 'done "x"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'copy my bank password').run();
+  assert.equal(outcome.ok, false);
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+  // The pilot never saw the vault contents.
+  assert.doesNotMatch(pilot.calls[0].messages[1].content as string, /Copy password/);
+});
+
+test('fast path opens an app with no model call', async () => {
+  const driver = mailScene();
+  const h = harness(driver, null);
+  const outcome = await new TaskSession(h.deps, 'open com.apple.Safari').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(outcome.fastPath, 'open_app');
+  assert.equal(driver.frontmost, 'com.apple.Safari');
+});
+
+test('real user activity pauses the task until resumed', async () => {
+  const driver = mailScene();
+  let session!: TaskSession;
+  const pilot = scriptedPilot(['> Fill\nset #1 "a@b.c"\nwait 300\nset #2 "hi"', 'done "ok"']);
+  const h = harness(driver, pilot);
+  driver.apps.get('com.apple.mail')!.onSetValue = (node) => {
+    if (node.id === 1) setTimeout(() => driver.emit('userActivity', { kind: 'mouse' }), 50);
+  };
+  session = new TaskSession(h.deps, 'fill it');
+  const running = session.run();
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(session.isPaused, true);
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[1].value, '');
+  session.resume();
+  const outcome = await running;
+  assert.equal(outcome.ok, true);
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[1].value, 'hi');
+  assert.ok(h.events.some((e) => e.type === 'task.phase' && e.phase === 'paused'));
+});
+
+test('stale and unknown ids are reported back to the pilot', async () => {
+  const driver = mailScene();
+  const pilot = scriptedPilot(['> Press\npress #99', 'done "gave up"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'press it').run();
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /FAILED: there is no element #99/);
+});
+
+test('stop aborts promptly', async () => {
+  const driver = mailScene();
+  const pilot = scriptedPilot(['> Wait\nwait 5000', 'done "x"']);
+  const h = harness(driver, pilot);
+  const s = new TaskSession(h.deps, 'wait');
+  const p = s.run();
+  setTimeout(() => s.stop(), 100);
+  const t = Date.now();
+  const outcome = await p;
+  assert.equal(outcome.ok, false);
+  assert.ok(Date.now() - t < 2000);
+  assert.ok(driver.calls.some((c) => c.method === 'task.end'));
+});
+
+test('an irreversible action batched after edits is confirmed against the edited state', async () => {
+  const driver = mailScene();
+  const pilot = scriptedPilot([
+    '> Fill in and send\nset #1 "dana@example.com"\nset #2 "Running late"\npress #4',
+    'done "Sent the email"',
+  ]);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'email dana that I am running late').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(h.confirms.length, 1);
+  // The card shows the values the same turn just filled in.
+  assert.ok(h.confirms[0].facts.some((f) => f.label === 'To' && f.value === 'dana@example.com'), JSON.stringify(h.confirms[0].facts));
+  assert.ok(h.confirms[0].facts.some((f) => f.label === 'Subject' && f.value === 'Running late'), JSON.stringify(h.confirms[0].facts));
+  assert.equal(driver.front!.window.title, 'Inbox');
+});
+
+test('set on a row is refused with a hint', async () => {
+  const driver = mailScene();
+  driver.front!.nodes.push({ id: 9, role: 'AXRow', label: 'Inbox' });
+  const pilot = scriptedPilot(['> Name it\nset #9 "Groceries"', 'fail "cannot"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'rename the row').run();
+  const turn2 = pilot.calls[1].messages.at(-1)!.content as string;
+  assert.match(turn2, /#9 is a row, not a text field/);
+});
+
+test('speaking mid-task steers it: the model call in flight is dropped and the next one hears the user', async () => {
+  const driver = mailScene();
+  const calls: PilotCall[] = [];
+  let session!: TaskSession;
+  const replies = ['> Fill\nset #2 "Q4"', 'done "ok"'];
+  const pilot: Pilot = {
+    vision: false,
+    async complete(call) {
+      calls.push({ ...call, messages: structuredClone(call.messages) });
+      if (calls.length === 1) {
+        // The user talks while the first call is thinking.
+        return new Promise((_resolve, reject) => {
+          call.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          setTimeout(() => session.steer('make the subject Q3'), 5);
+        });
+      }
+      const text = replies.shift() ?? 'fail "x"';
+      return { text, reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } };
+    },
+  };
+  const h = harness(driver, pilot);
+  session = new TaskSession(h.deps, 'fill in the subject');
+  const outcome = await session.run();
+  assert.equal(outcome.ok, true);
+  const last = (m: PilotCall['messages']) => JSON.stringify(m.at(-1)?.content);
+  assert.ok(last(calls[1].messages).includes('The user just said: \\"make the subject Q3\\"'), last(calls[1].messages));
+  assert.ok(!last(calls[2].messages).includes('The user just said'), 'said once, not repeated');
+});

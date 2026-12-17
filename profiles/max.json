@@ -1,0 +1,89 @@
+{
+  "id": "max",
+  "label": "Max",
+  "memGB": [
+    96,
+    100000
+  ],
+  "budgetGB": 55,
+  "pilot": {
+    "candidates": [
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "file": "Qwen3.6-35B-A3B-Q6_K.gguf",
+        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "quant": "Q6_K",
+        "approxBytes": 29000000000,
+        "family": "qwen"
+      },
+      {
+        "name": "Qwen4-35B-A3B",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+          "alternates": [
+            "mmproj-Qwen4-35B-A3B-BF16.gguf"
+          ],
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "licenseNote": "apache-2.0 per GGUF general.license; verify upstream before shipping as a default (PLAN \u00a74)",
+        "quant": "UD-Q4_K_XL",
+        "approxBytes": 34500000000,
+        "family": "qwen"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "quant": "Q4_K_M",
+        "approxBytes": 21000000000,
+        "family": "qwen"
+      },
+      {
+        "name": "Qwen3.5-9B",
+        "file": "Qwen3.5-9B-Q4_K_M.gguf",
+        "repo": "unsloth/Qwen3.5-9B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen3.5-9B-GGUF",
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "quant": "Q4_K_M",
+        "approxBytes": 5700000000,
+        "family": "qwen"
+      }
+    ],
+    "ctx": 131072,
+    "kvType": "q8_0",
+    "maxImageTokens": 2048,
+    "residency": "warm",
+    "idleUnloadMin": null
+  },
+  "grounder": "pilot",
+  "thinker": "pilot-thinking",
+  "observationTokens": 2400,
+  "diffTokens": 600,
+  "speed": "fast",
+  "targets": {
+    "axStepSec": 0.7,
+    "visionStepSec": 2,
+    "coldFirstActionSec": 2,
+    "evalPassRate": 0.7
+  }
+}

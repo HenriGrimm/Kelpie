@@ -1,0 +1,45 @@
+/**
+ * Practice Pad: a window Kelpie draws itself for the onboarding practice task
+ * ("type hello into the box and press the blue button"). It reports success
+ * to onboarding. It's a normal window, not content-protected, so the driver
+ * can see and act in it.
+ */
+
+import './sandbox.css';
+
+import { $, kelpie } from '../shared/bridge.ts';
+
+const form = $('#form') as HTMLFormElement;
+const box = $('#box') as HTMLInputElement;
+const out = $('#out');
+const loud = $('#loud') as HTMLInputElement;
+
+out.textContent = 'Waiting for Kelpie…';
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = box.value.trim();
+  const ok = text.toLowerCase().replace(/[.!]+$/, '') === 'hello';
+  if (ok) {
+    out.className = 'out ok';
+    out.textContent = loud.checked ? '✓ HELLO! You did it.' : '✓ Kelpie typed “hello” and pressed the blue button.';
+  } else {
+    out.className = 'out';
+    out.textContent = text ? `The box says “${text}”. Try “hello”.` : 'The box is empty. Try typing “hello” first.';
+  }
+  kelpie.send({ type: 'sandbox.result', ok });
+});
+
+$('#clear').addEventListener('click', () => {
+  box.value = '';
+  out.className = 'out';
+  out.textContent = 'Cleared.';
+});
+
+$('#shuffle').addEventListener('click', () => {
+  box.value = box.value.split('').reverse().join('');
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'w' && e.metaKey) kelpie.send({ type: 'window.close' });
+});
