@@ -84,6 +84,8 @@ export function locateModel(candidates: ModelSpec[], roots: string[]): LocatedMo
   for (const spec of candidates) {
     const model = findFile(spec.file, roots);
     if (!model) continue;
+    // A split model loads only with every shard beside the first (a download may be part-way).
+    if (shardFiles(spec.file).some((f) => !fs.existsSync(path.join(path.dirname(model), f)))) continue;
     let mmproj: string | null = null;
     if (spec.mmproj) {
       const names = [spec.mmproj.file, ...(spec.mmproj.alternates ?? [])];
@@ -154,4 +156,12 @@ export function findLlamaServer(resourcesDir: string | null): string | null {
   }
   found.sort((a, b) => b.build - a.build);
   return found[0]?.bin ?? null;
+}
+
+/** All shards of a split GGUF named like `name-00001-of-00003.gguf`; otherwise just the file. */
+export function shardFiles(file: string): string[] {
+  const m = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/.exec(file);
+  if (!m) return [file];
+  const total = Number(m[3]);
+  return Array.from({ length: total }, (_, i) => `${m[1]}-${String(i + 1).padStart(5, '0')}-of-${m[3]}.gguf`);
 }

@@ -13,7 +13,9 @@ import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.t
 import { MOCK_SCRIPTS } from '@kelpie/driver-client';
 import { matchFastPath } from '../src/agent/fastpath.ts';
 import { resolveApp } from '../src/agent/apps.ts';
-import { detectTier } from '../src/models/profiles.ts';
+import { adjustForMachine, detectTier, loadProfile, qwen4ForPC } from '../src/models/profiles.ts';
+import { shardFiles } from '../src/models/locate.ts';
+import { LlamaServer } from '../src/models/llama.ts';
 
 const app = (bundleId: string, name: string): AppInfo => ({ pid: 10, bundleId, name, active: true, hidden: false });
 const node = (id: number, role: string, label?: string, extra: Partial<AXNode> = {}): AXNode => ({
@@ -174,12 +176,14 @@ test('app names resolve through running apps, the Start menu and aliases', async
 test('Windows tiers follow graphics memory, then RAM', () => {
   const GB = 2 ** 30;
   const pc = (vram: number, ram: number, name = 'GPU', vendorId = 0x10de) => ({ memBytes: ram * GB, chip: 'x64', gpus: [{ name, vramBytes: vram * GB, sharedBytes: 8 * GB, vendorId }] });
-  assert.equal(detectTier(pc(8, 32)).tier, 'compact');
+  assert.equal(detectTier(pc(8, 16)).tier, 'compact');
   assert.equal(detectTier(pc(12, 16)).tier, 'compact', '12 GB but only 16 GB RAM');
-  assert.equal(detectTier(pc(16, 32)).tier, 'standard');
+  assert.equal(detectTier(pc(8, 32)).tier, 'standard', 'Qwen4 with experts in RAM');
+  assert.equal(detectTier(pc(16, 32)).tier, 'pro');
   assert.equal(detectTier(pc(24, 64)).tier, 'pro');
   assert.equal(detectTier(pc(32, 64)).tier, 'max');
-  assert.equal(detectTier(pc(6, 64)).tier, null);
+  assert.equal(detectTier(pc(6, 64)).tier, 'standard', 'a 6 GB card runs Qwen4 with experts in 64 GB of RAM');
+  assert.equal(detectTier(pc(4, 64)).tier, null);
   assert.equal(detectTier({ memBytes: 64 * GB, chip: 'x64', gpus: [] }).tier, null);
   assert.equal(detectTier(pc(96, 128, 'Radeon 8060S', 0x1002)).tier, 'max', 'unified memory');
   assert.equal(detectTier(pc(64, 128, 'Radeon 8060S', 0x1002)).tier, 'pro', 'unified memory');
@@ -194,4 +198,53 @@ test('deny list entries match Windows exe names and full ids', () => {
   assert.ok(onDenyList(['com.apple.mail'], 'com.apple.mail'));
   assert.ok(!onDenyList(['notepad.exe'], 'C:\\Windows\\System32\\calc.exe'));
   assert.equal(risk('press #1', { ...ctx(NOTEPAD, [node(1, 'AXButton', 'OK')]), denyApps: ['notepad.exe'] }), 'floor');
+});
+
+test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
+  const GB = 2 ** 30;
+  const pc = (vram: number, ram: number) => ({ memBytes: ram * GB, gpus: [{ name: 'GPU', vramBytes: vram * GB, sharedBytes: 0, vendorId: 0x10de }] });
+  assert.equal(qwen4ForPC(pc(8, 16)), null, 'too little RAM');
+  assert.equal(qwen4ForPC(pc(4, 64)), null, 'GPU too small');
+  assert.equal(qwen4ForPC({ memBytes: 64 * GB, gpus: [] }), null, 'no GPU');
+  assert.equal(qwen4ForPC(pc(12, 16)), null, '16 GB of RAM keeps the 9B');
+  assert.equal(qwen4ForPC(pc(6, 32))?.quant, 'UD-Q3_K_XL');
+  assert.equal(qwen4ForPC(pc(8, 32))?.quant, 'UD-IQ4_XS');
+  assert.equal(qwen4ForPC(pc(8, 24))?.quant, 'UD-Q2_K_XL');
+  assert.equal(qwen4ForPC(pc(12, 32))?.quant, 'UD-Q4_K_XL');
+  assert.equal(qwen4ForPC(pc(16, 32))?.quant, 'UD-Q4_K_XL');
+  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-Q4_K_XL');
+  const spec = qwen4ForPC(pc(16, 32))!;
+  assert.equal(spec.dir, 'UD-Q4_K_XL');
+  assert.equal(spec.file, 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf');
+  assert.equal(spec.license, 'apache-2.0');
+
+  // Standard, Pro and Max put that Qwen4 first; Compact stays the 9B on the GPU.
+  for (const tier of ['standard', 'pro', 'max'] as const) {
+    const p = adjustForMachine(loadProfile(tier), pc(16, 32), 'win32');
+    assert.equal(p.pilot.candidates[0]!.quant, 'UD-Q4_K_XL', tier);
+    assert.equal(p.pilot.candidates.filter((c) => c.name === 'Qwen4-35B-A3B').length, 1, tier);
+    assert.equal(p.pilot.candidates.at(-1)!.name, 'Qwen3.5-9B', `${tier} keeps the 9B to fall back on`);
+  }
+  assert.deepEqual(adjustForMachine(loadProfile('compact'), pc(16, 32), 'win32').pilot.candidates.map((c) => c.name), ['Qwen3.5-9B']);
+  // Where Qwen4 doesn't fit, the profile keeps only what does.
+  const small = adjustForMachine(loadProfile('pro'), pc(8, 16), 'win32');
+  assert.deepEqual(small.pilot.candidates.map((c) => c.name), ['Qwen3.5-9B']);
+  // macOS profiles are untouched.
+  assert.deepEqual(adjustForMachine(loadProfile('pro'), { memBytes: 64 * GB }, 'darwin').pilot.candidates, loadProfile('pro').pilot.candidates);
+});
+
+test('split models download and load as a set', () => {
+  assert.deepEqual(shardFiles('Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'), ['Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf']);
+  assert.deepEqual(shardFiles('Qwen3.5-9B-Q4_K_M.gguf'), ['Qwen3.5-9B-Q4_K_M.gguf']);
+});
+
+test('llama-server fits layers to the GPU on Windows, offloads everything on a Mac', () => {
+  const base = { binary: 'llama-server', model: 'm.gguf', ctx: 16384, slotDir: 's', logFile: 'l', alias: 'pilot' };
+  const win = new LlamaServer({ ...base, fitTargetMiB: 1536 }).args();
+  assert.ok(!win.includes('-ngl'));
+  assert.equal(win[win.indexOf('--fit') + 1], 'on');
+  assert.equal(win[win.indexOf('--fit-target') + 1], '1536');
+  const mac = new LlamaServer(base).args();
+  assert.equal(mac[mac.indexOf('-ngl') + 1], '999');
+  assert.ok(!mac.includes('--fit'));
 });

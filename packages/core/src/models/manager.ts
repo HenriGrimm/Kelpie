@@ -12,7 +12,8 @@ import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download } from './download.ts';
 import { LlamaServer } from './llama.ts';
-import { findLlamaServer, locateModel, searchRoots, type LocatedModel } from './locate.ts';
+import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
+import { currentOS } from '../platform.ts';
 import { loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
@@ -112,13 +113,15 @@ export class ModelManager {
     this.downloading = new AbortController();
     const dir = path.join(this.opts.dataDir, 'models', spec.repo.replace('/', '--'));
     try {
-      const files = [spec.file, ...(spec.mmproj ? [spec.mmproj.file] : [])];
-      for (const file of files) {
+      // Every shard of a split model goes in one folder: llama.cpp finds the rest beside the first.
+      const files = [...shardFiles(spec.file).map((f) => (spec.dir ? `${spec.dir}/${f}` : f)), ...(spec.mmproj ? [spec.mmproj.file] : [])];
+      for (const remote of files) {
+        const file = path.basename(remote);
         const dest = path.join(dir, file);
         if (fs.existsSync(dest)) continue;
         this.setState('downloading', `${file} 0%`);
         await download({
-          url: `https://huggingface.co/${spec.repo}/resolve/main/${file}`,
+          url: `https://huggingface.co/${spec.repo}/resolve/main/${remote}`,
           dest,
           minFreeBytes: spec.approxBytes + 2 * 2 ** 30,
           signal: this.downloading.signal,
@@ -159,6 +162,8 @@ export class ModelManager {
         ctx: p.ctx,
         kvType: p.kvType,
         maxImageTokens: p.maxImageTokens,
+        // Windows: llama.cpp places layers itself, keeping experts in RAM when graphics memory runs short.
+        fitTargetMiB: currentOS() === 'win32' ? 1536 : undefined,
         slotDir: path.join(this.opts.dataDir, 'cache', 'slots'),
         logFile: path.join(this.opts.dataDir, 'logs', 'llama-pilot.log'),
         alias: 'pilot',

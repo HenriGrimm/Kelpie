@@ -205,6 +205,8 @@ export class Kelpie {
     if (this.opts.prewarm && this.models?.model) void this.prewarm();
   }
 
+  private detectedTier: TierId | null = null;
+
   private selectProfile(): void {
     const memBytes = this.system?.memBytes ?? os.totalmem();
     const chip = this.system?.chip ?? os.cpus()[0]?.model ?? 'unknown';
@@ -216,8 +218,9 @@ export class Kelpie {
       this.log('warn', `profile ${override} needs more memory than this ${currentOS() === 'win32' ? 'PC' : 'Mac'} has; using ${detected.tier}`);
       override = null;
     }
+    this.detectedTier = detected.tier;
     const tier: TierId = override ?? detected.tier ?? 'compact';
-    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes });
+    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes, gpus: this.system?.gpus });
     if (this.profile?.id === profile.id && this.models) return;
     const switching = !!this.profile;
     this.profile = profile;
@@ -793,6 +796,7 @@ export class Kelpie {
       driverDetail: this.driverDetail,
       permissions: this.permissions,
       tier: this.profile?.id ?? null,
+      detectedTier: this.detectedTier,
       profile: this.profile?.label ?? null,
       models: this.models?.status() ?? [],
       voice: this.voiceState,

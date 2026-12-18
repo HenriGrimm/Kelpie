@@ -10,9 +10,11 @@ import { currentOS, type OS } from '../platform.ts';
 
 export interface ModelSpec {
   name: string;
-  /** GGUF filename (first shard for split models). */
+  /** GGUF filename (first shard for split models: the other shards download beside it). */
   file: string;
   repo: string;
+  /** Folder inside the repo that holds the file, when it is not at the top. */
+  dir?: string;
   mmproj?: { file: string; repo: string; alternates?: string[]; optional?: boolean };
   license: string;
   licenseNote?: string;
@@ -80,6 +82,67 @@ export function detectTier(info: Pick<SystemInfo, 'memBytes' | 'chip' | 'gpus'>,
   return { tier: 'max', reason: `${gb} GB → Max` };
 }
 
+const GB = 1e9;
+
+/**
+ * Qwen4-35B-A3B quants, best first, with the size of the first shard: what llama.cpp
+ * keeps in memory (the second shard holds the multi-token-prediction layer, which it
+ * does not use, but it must be on disk).
+ */
+const QWEN4_QUANTS: [quant: string, residentGB: number][] = [
+  ['UD-Q4_K_XL', 24.72],
+  ['UD-Q4_K_S', 22.66],
+  ['UD-IQ4_XS', 20.52],
+  ['UD-Q3_K_XL', 19.36],
+  ['UD-IQ3_XXS', 17.21],
+  ['UD-Q2_K_XL', 16.16],
+];
+const QWEN4_SECOND_SHARD_GB = 11.52;
+/** KV cache, compute buffers and the vision projector. */
+const OVERHEAD_GB = 2.5;
+
+export function qwen4Spec(quant: string, residentGB: number): ModelSpec {
+  return {
+    name: 'Qwen4-35B-A3B',
+    file: `Qwen4-35B-A3B-${quant}-00001-of-00002.gguf`,
+    repo: 'unsloth/Qwen4-35B-A3B-GGUF',
+    dir: quant,
+    mmproj: { file: 'mmproj-F16.gguf', repo: 'unsloth/Qwen4-35B-A3B-GGUF', alternates: ['mmproj-Qwen4-35B-A3B-BF16.gguf'], optional: true },
+    license: 'apache-2.0',
+    quant,
+    approxBytes: Math.round((residentGB + QWEN4_SECOND_SHARD_GB) * GB),
+    family: 'qwen',
+  };
+}
+
+/**
+ * What a Windows PC can give the model: graphics memory less 1.5 GB for the desktop,
+ * plus the share of RAM that llama.cpp may fill with expert layers (it keeps the
+ * shared weights and as many experts as fit on the GPU, the rest in RAM: `--fit`).
+ * RAM keeps 40% for Windows and other apps, and 3 GB for speech and the app.
+ */
+export function pcModelBudgetGB(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): { vramGB: number; ramGB: number; totalGB: number } {
+  const gpu = [...(info.gpus ?? [])].sort((a, b) => b.vramBytes - a.vramBytes)[0];
+  const vramGB = Math.max(0, (gpu?.vramBytes ?? 0) / GB - 1.5);
+  const ramGB = Math.max(0, (info.memBytes / GB) * 0.6 - 3);
+  return { vramGB, ramGB, totalGB: vramGB + ramGB };
+}
+
+/**
+ * The best Qwen4 this PC runs, or null. Needs a GPU with 6 GB or more (the shared
+ * weights, KV cache and compute stay there), 24 GB of RAM or more, and room for the
+ * rest across GPU and RAM.
+ */
+export function qwen4ForPC(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): ModelSpec | null {
+  const gpu = [...(info.gpus ?? [])].sort((a, b) => b.vramBytes - a.vramBytes)[0];
+  if (!gpu || gpu.vramBytes / GB < 6) return null;
+  // A 16 GB PC can't spare RAM for experts beside Windows and its apps: it keeps the 9B.
+  if (info.memBytes / GB < 23) return null;
+  const { totalGB } = pcModelBudgetGB(info);
+  const fit = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= totalGB);
+  return fit ? qwen4Spec(fit[0], fit[1]) : null;
+}
+
 /**
  * Windows: the model has to fit in the GPU's memory, so the tier follows VRAM first,
  * then RAM (docs/research/windows-port.md §3.3). Kelpie budgets VRAM − 1.5 GB for the
@@ -100,14 +163,32 @@ function detectWindowsTier(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): TierDec
     return { tier: 'standard', reason: `${name}, ${vram} GB graphics memory → Standard` };
   }
   if (vram >= 32 && ram >= 64) return { tier: 'max', reason: `${name} ${vram} GB, ${ram} GB RAM → Max` };
+  // Qwen4 with its experts split between the GPU and RAM, wherever it fits.
+  const q4 = qwen4ForPC(info);
+  if (q4) {
+    const tier: TierId = vram >= 16 && ram >= 32 ? 'pro' : 'standard';
+    return { tier, reason: `${name} ${vram} GB, ${ram} GB RAM → ${tier === 'pro' ? 'Pro' : 'Standard'} (Qwen4 ${q4.quant})` };
+  }
   if (vram >= 20 && ram >= 32) return { tier: 'pro', reason: `${name} ${vram} GB, ${ram} GB RAM → Pro` };
   if (vram >= 12 && ram >= 32) return { tier: 'standard', reason: `${name} ${vram} GB, ${ram} GB RAM → Standard` };
   if (vram >= 8 && ram >= 16) return { tier: 'compact', reason: `${name} ${vram} GB, ${ram} GB RAM → Compact` };
   return { tier: null, reason: `${name}${vram ? ` ${vram} GB` : ''}, ${ram} GB RAM: below the 8 GB graphics / 16 GB RAM floor; use a LAN endpoint` };
 }
 
-/** Machine-specific tweaks on top of the profile (Standard+ at 48 GB). */
-export function adjustForMachine(profile: Profile, info: Pick<SystemInfo, 'memBytes'>): Profile {
+/**
+ * Machine-specific tweaks on top of the profile: Standard+ at 48 GB on a Mac; on a
+ * Windows PC above Compact, the largest Qwen4 that fits comes first and models that
+ * don't fit are dropped (Compact stays the small model, fully on the GPU).
+ */
+export function adjustForMachine(profile: Profile, info: Pick<SystemInfo, 'memBytes' | 'gpus'>, os: OS = currentOS()): Profile {
+  if (os === 'win32') {
+    if (profile.id === 'compact') return profile;
+    const { totalGB } = pcModelBudgetGB(info);
+    const q4 = qwen4ForPC(info);
+    const fits = (c: ModelSpec) => c.name === 'Qwen3.5-9B' || (c.name !== 'Qwen4-35B-A3B' && c.approxBytes / GB + OVERHEAD_GB <= totalGB);
+    const candidates = [...(q4 ? [q4] : []), ...profile.pilot.candidates.filter(fits)];
+    return { ...profile, pilot: { ...profile.pilot, candidates } };
+  }
   const gb = Math.round(info.memBytes / 2 ** 30);
   if (profile.id === 'standard' && gb >= 48) {
     return { ...profile, label: 'Standard+', pilot: { ...profile.pilot, ctx: 65536 } };

@@ -403,10 +403,12 @@ export class Controller {
     switch (event.type) {
       case 'ready':
         this.state.status = event.status;
+        if (event.status?.detectedTier) this.state.detectedTier = event.status.detectedTier;
         this.onStatus();
         return;
       case 'status':
         this.state.status = event.status;
+        if (event.status?.detectedTier) this.state.detectedTier = event.status.detectedTier;
         this.onStatus();
         return;
       case 'settings':

@@ -18,6 +18,12 @@ export interface LlamaServerOptions {
   ctx: number;
   kvType?: string;
   maxImageTokens?: number;
+  /**
+   * Let llama.cpp fit the model to free GPU memory, leaving this much free (MiB):
+   * it keeps the shared weights on the GPU and moves expert layers to RAM as needed.
+   * Unset: every layer on the GPU (Apple Silicon's unified memory).
+   */
+  fitTargetMiB?: number;
   slotDir: string;
   logFile: string;
   alias: string;
@@ -71,7 +77,7 @@ export class LlamaServer {
       '-m', o.model,
       '--alias', o.alias,
       '-c', String(o.ctx),
-      '-ngl', '999',
+      ...(o.fitTargetMiB ? ['--fit', 'on', '--fit-target', String(o.fitTargetMiB), '-b', '2048', '-ub', '2048'] : ['-ngl', '999']),
       '-fa', 'on',
       '-np', '1',
       '--host', '127.0.0.1',

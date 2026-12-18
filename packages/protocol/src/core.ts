@@ -127,6 +127,8 @@ export interface CoreStatus {
   permissions: Permissions | null;
   microphone?: 'granted' | 'denied' | 'unknown';
   tier: TierId | null;
+  /** The best profile this machine runs (Windows weighs graphics memory too). */
+  detectedTier?: TierId | null;
   profile: string | null;
   models: { role: string; name: string; state: 'absent' | 'downloading' | 'cold' | 'loading' | 'warm' | 'error'; detail?: string }[];
   voice: 'absent' | 'ready' | 'error';

@@ -100,13 +100,13 @@ jobs:
         shell: bash
     env:
       # llama.cpp runtime bundled into the app: the official ggml-org release build of
-      # tag b12966, which is commit 9a811bab (the same pin as LLAMA_CPP_REF in
+      # tag b13435, which is commit 0c93da0d (the same pin as LLAMA_CPP_REF in
       # release.yml), Vulkan backend. Checksums from the release's asset digest and
       # the LICENSE at that commit.
-      LLAMA_CPP_TAG: b12966
-      LLAMA_CPP_REF: 9a811bab3c4242226acfcdff4b75e64d590a1e0f
-      LLAMA_CPP_ASSET: llama-b12966-bin-win-vulkan-x64.zip
-      LLAMA_CPP_SHA256: 5803fbd79b68de51b2ad75fa86002807c1d2112c43bba9fe3d4460a0afcbe5ff
+      LLAMA_CPP_TAG: b13435
+      LLAMA_CPP_REF: 0c93da0d76cbbb62489684e048407cfeff73bd31
+      LLAMA_CPP_ASSET: llama-b13435-bin-win-vulkan-x64.zip
+      LLAMA_CPP_SHA256: 3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4
       LLAMA_CPP_LICENSE_SHA256: 94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

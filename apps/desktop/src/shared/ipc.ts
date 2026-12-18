@@ -21,6 +21,7 @@ import type {
 } from '@kelpie/protocol';
 
 import type { PracticeView } from './practice.ts';
+import { isWindows } from './platform.ts';
 
 export const CH_PUSH = 'kelpie:push';
 export const CH_SEND = 'kelpie:send';
@@ -287,7 +288,7 @@ export const TIER_ORDER: TierId[] = ['compact', 'standard', 'pro', 'max'];
 /** Profiles this machine can run: the detected one and every one below it. */
 export const tiersUpTo = (best: TierId): TierId[] => TIER_ORDER.slice(0, TIER_ORDER.indexOf(best) + 1);
 
-export const TIERS: Record<TierId, TierFacts> = {
+const MAC_TIERS: Record<TierId, TierFacts> = {
   compact: {
     id: 'compact',
     name: 'Compact',
@@ -333,6 +334,45 @@ export const TIERS: Record<TierId, TierFacts> = {
     targets: 'under 1 s per step',
   },
 };
+
+/**
+ * Windows: the profile follows the graphics card and RAM together. Qwen4 keeps its
+ * shared weights on the GPU and as many expert layers as fit; the rest run from RAM.
+ */
+const WIN_TIERS: Record<TierId, TierFacts> = {
+  compact: {
+    ...MAC_TIERS.compact,
+    ram: '8 GB graphics, 16 GB RAM',
+    pilot: 'Qwen3.5-9B vision model, fully on the graphics card',
+  },
+  standard: {
+    ...MAC_TIERS.standard,
+    ram: '6 GB graphics, 24 GB RAM',
+    budget: 'graphics memory + RAM',
+    pilot: 'Qwen4 35B-A3B, sized to fit, with experts in RAM',
+    grounder: 'The pilot',
+    download: '≈ 28–36 GB',
+    targets: 'about 2 s per step',
+  },
+  pro: {
+    ...MAC_TIERS.pro,
+    ram: '16 GB graphics, 32 GB RAM',
+    budget: 'graphics memory + RAM',
+    pilot: 'Qwen4 35B-A3B mixture-of-experts',
+    grounder: 'The pilot',
+    download: '≈ 36 GB',
+  },
+  max: {
+    ...MAC_TIERS.max,
+    ram: '32 GB graphics, 64 GB RAM',
+    budget: 'graphics memory + RAM',
+    pilot: 'Qwen4 35B-A3B, fully on the graphics card',
+    grounder: 'The pilot',
+    download: '≈ 36 GB',
+  },
+};
+
+export const TIERS: Record<TierId, TierFacts> = isWindows() ? WIN_TIERS : MAC_TIERS;
 
 export function tierFromMemory(memBytes: number): TierId {
   const gb = memBytes / 1024 ** 3;

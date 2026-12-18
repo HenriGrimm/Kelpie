@@ -24,8 +24,8 @@ concurrency:
 env:
   NODE_VERSION: '24'
   # llama.cpp runtime bundled into the app (llama-server and the dylibs it links).
-  # Tag b12966 of ggml-org/llama.cpp, pinned by commit.
-  LLAMA_CPP_REF: 9a811bab3c4242226acfcdff4b75e64d590a1e0f
+  # Tag b13435 of ggml-org/llama.cpp, pinned by commit (b12980 or later loads Qwen4).
+  LLAMA_CPP_REF: 0c93da0d76cbbb62489684e048407cfeff73bd31
 
 jobs:
   release:

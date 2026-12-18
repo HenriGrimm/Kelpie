@@ -25,6 +25,7 @@
       {
         "name": "Qwen4-35B-A3B",
         "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "dir": "UD-Q4_K_XL",
         "repo": "unsloth/Qwen4-35B-A3B-GGUF",
         "mmproj": {
           "file": "mmproj-F16.gguf",
