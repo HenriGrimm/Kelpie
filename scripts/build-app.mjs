@@ -11,6 +11,8 @@
  *                           "-" builds an ad-hoc signed app (no Developer ID, not notarizable) for
  *                           local testing and CI.
  *   APPLE_KEYCHAIN_PROFILE  notarytool keychain profile; when set, the app is notarized and stapled.
+ *   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+ *                           notarytool Apple ID credentials (the release workflow's alternative to the API key).
  *   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
  *                           alternatively, an App Store Connect API key (.p8 path, key ID, issuer ID)
  *                           for notarytool, as used by the release workflow. Takes precedence over
@@ -365,10 +367,12 @@ function verify(appPath) {
   return report;
 }
 
-/** notarytool credentials: an App Store Connect API key (CI) or a keychain profile (local). */
+/** notarytool credentials: an App Store Connect API key or an Apple ID with an app-specific password (CI), or a keychain profile (local). */
 function notaryAuth() {
   const { APPLE_API_KEY: key, APPLE_API_KEY_ID: keyId, APPLE_API_ISSUER: issuer, APPLE_KEYCHAIN_PROFILE: profile } = process.env;
+  const { APPLE_ID: appleId, APPLE_APP_SPECIFIC_PASSWORD: appPassword, APPLE_TEAM_ID: teamId } = process.env;
   if (key && keyId && issuer) return { label: `API key ${keyId}`, args: ['--key', key, '--key-id', keyId, '--issuer', issuer] };
+  if (appleId && appPassword && teamId) return { label: `Apple ID (team ${teamId})`, args: ['--apple-id', appleId, '--password', appPassword, '--team-id', teamId] };
   if (profile) return { label: `keychain profile ${profile}`, args: ['--keychain-profile', profile] };
   return null;
 }

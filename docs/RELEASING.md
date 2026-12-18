@@ -24,7 +24,15 @@ The CI app is for checking the build, not for handing out:
 
 ## One-time setup: repository secrets
 
-Add these under **Settings › Secrets and variables › Actions › New repository secret**, or with `gh secret set`. The Release workflow checks for all five first, and fails with a list of the missing ones. It never publishes an unsigned release.
+**Quickest way:** Minnow's maintainer script uploads the same Developer ID certificate and Apple ID notarization login (from Minnow's `.env.signing`) to this repo. macOS asks you to allow the keychain export; nothing is printed:
+
+```bash
+cd ../Minnow && npm run signing:upload-secrets -- --repo HenriGrimm/Kelpie
+```
+
+That sets `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. The workflow notarizes with the Apple ID when no API key is set.
+
+Or add them by hand under **Settings › Secrets and variables › Actions › New repository secret**, or with `gh secret set` (`scripts/set-release-secrets.sh` walks through the API-key form). The Release workflow checks for the certificate and one set of notarization credentials first, and fails with a list of the missing ones. It never publishes an unsigned release.
 
 | Secret | What it is |
 |---|---|
