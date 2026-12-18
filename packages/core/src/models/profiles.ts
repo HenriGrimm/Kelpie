@@ -11,12 +11,20 @@ export interface ModelSpec {
   name: string;
   /** GGUF filename (first shard for split models). */
   file: string;
+  /** Folder of `file` in the repo, when the repo keeps each quant in its own folder. */
+  dir?: string;
   repo: string;
   mmproj?: { file: string; repo: string; alternates?: string[]; optional?: boolean };
   license: string;
   licenseNote?: string;
   quant: string;
+  /** Download size (every shard). */
   approxBytes: number;
+  /**
+   * What the GPU keeps resident, when less than the download: Qwen4's
+   * per-layer token tables (the second shard) stay memory-mapped on the CPU side.
+   */
+  residentBytes?: number;
   family: string;
 }
 
@@ -45,11 +53,13 @@ export interface Profile {
 export const MODEL_OVERHEAD_BYTES = 1.5e9;
 
 /**
- * Whether a pilot candidate runs on a Mac with `memBytes` of RAM: weights plus
- * overhead within the ≈ 75% of RAM macOS lets the GPU wire by default.
+ * Whether a pilot candidate runs on a Mac with `memBytes` of RAM: resident
+ * weights plus overhead within the ≈ 75% of RAM macOS lets the GPU wire by
+ * default. The other 25% (4 GB on 16 GB, 16 GB on 64 GB) is left to macOS and
+ * the user's apps, so the headroom scales with RAM.
  */
 export function fitsMachine(spec: ModelSpec, memBytes: number): boolean {
-  return spec.approxBytes + MODEL_OVERHEAD_BYTES <= 0.75 * memBytes;
+  return (spec.residentBytes ?? spec.approxBytes) + MODEL_OVERHEAD_BYTES <= 0.75 * memBytes;
 }
 
 export const TIERS: TierId[] = ['compact', 'standard', 'pro', 'max'];

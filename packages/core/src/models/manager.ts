@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
-import { download, freeBytes, isGguf, remoteFileInfo, sha256File } from './download.ts';
+import { download, isGguf, remoteFileInfo, sha256File } from './download.ts';
 import { LlamaServer, LoadExitError } from './llama.ts';
 import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
 import { fitsMachine, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
@@ -28,6 +28,8 @@ export interface ModelManagerOptions {
   emit: (event: CoreEvent) => void;
   log: Log;
 }
+
+const hubUrl = (repo: string, file: string, dir?: string) => `https://huggingface.co/${repo}/resolve/main/${dir ? `${dir}/` : ''}${file}`;
 
 const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
 
@@ -77,38 +79,26 @@ export class ModelManager {
   }
 
   /**
-   * The tier's candidates whose weights fit this Mac's memory, on disk or to
-   * download; weights that don't fit are never loaded.
+   * The candidates to use on this Mac: the profile's best model that fits its
+   * memory, in every quant of that model that fits (best first). A smaller
+   * model is used only when no quant of the better one fits; free disk space
+   * never changes the choice.
    */
   private fitting(): ModelSpec[] {
     const all = this.opts.profile.pilot.candidates;
     const mem = this.opts.memBytes ?? os.totalmem();
     const fit = all.filter((c) => fitsMachine(c, mem));
-    return fit.length ? fit : [all.reduce((a, b) => (b.approxBytes < a.approxBytes ? b : a))];
+    if (!fit.length) return [all.reduce((a, b) => ((b.residentBytes ?? b.approxBytes) < (a.residentBytes ?? a.approxBytes) ? b : a))];
+    return fit.filter((c) => c.name === fit[0].name);
   }
 
   private storeDir(spec: ModelSpec): string {
     return path.join(this.opts.dataDir, 'models', spec.repo.replace('/', '--'));
   }
 
-  /**
-   * What to download on this Mac: the first candidate that fits both the
-   * memory budget and the free disk space (with 2 GB to spare).
-   */
-  downloadChoice(): { spec: ModelSpec; reason?: string } {
-    const fit = this.fitting();
-    let free: number;
-    try {
-      fs.mkdirSync(path.join(this.opts.dataDir, 'models'), { recursive: true });
-      free = freeBytes(path.join(this.opts.dataDir, 'models'));
-    } catch {
-      return { spec: fit[0] };
-    }
-    const needs = (c: ModelSpec) => c.approxBytes + 2 * 2 ** 30;
-    const spec = fit.find((c) => needs(c) <= free);
-    if (!spec) return { spec: fit[0], reason: `Not enough free disk space: ${fit[0].name} needs about ${gb(needs(fit[0]))} GB and ${gb(free)} GB is free.` };
-    if (spec !== fit[0]) return { spec, reason: `${fit[0].name} ${fit[0].quant} needs about ${gb(needs(fit[0]))} GB of disk and ${gb(free)} GB is free, so Kelpie uses ${spec.name} ${spec.quant}.` };
-    return { spec };
+  /** What to download on this Mac: the best quant that fits its memory. */
+  downloadChoice(): { spec: ModelSpec } {
+    return { spec: this.fitting()[0] };
   }
 
   private profilesDir(): string {
@@ -165,9 +155,7 @@ export class ModelManager {
     }
     this.relocate();
     if (this.located) return;
-    const choice = this.downloadChoice();
-    if (choice.reason) this.opts.log('info', choice.reason);
-    await this.downloadSpec(choice.spec);
+    await this.downloadSpec(this.downloadChoice().spec);
     this.relocate();
   }
 
@@ -196,7 +184,7 @@ export class ModelManager {
         bad.push({ file, why: 'not a GGUF file' });
         continue;
       }
-      const remote = await remoteFileInfo(`https://huggingface.co/${repo}/resolve/main/${path.basename(file)}`, signal);
+      const remote = await remoteFileInfo(hubUrl(repo, path.basename(file), repo === spec.repo ? spec.dir : undefined), signal);
       if (!remote) continue; // offline or not on the Hub: can't tell
       if (remote.size && remote.size !== stat.size) {
         bad.push({ file, why: `${gb(stat.size)} GB on disk, ${gb(remote.size)} GB expected` });
@@ -219,12 +207,11 @@ export class ModelManager {
     this.downloading = new AbortController();
     const dir = this.storeDir(spec);
     try {
-      const files = [...shardFiles(spec.file).map((file) => ({ file, repo: spec.repo })), ...(spec.mmproj ? [{ file: spec.mmproj.file, repo: spec.mmproj.repo }] : [])];
-      for (const { file, repo } of files) {
+      const files = [...shardFiles(spec.file).map((file) => ({ file, url: hubUrl(spec.repo, file, spec.dir) })), ...(spec.mmproj ? [{ file: spec.mmproj.file, url: hubUrl(spec.mmproj.repo, spec.mmproj.file) }] : [])];
+      for (const { file, url } of files) {
         const dest = path.join(dir, file);
         if (fs.existsSync(dest)) continue;
         this.setState('downloading', `${file} 0%`);
-        const url = `https://huggingface.co/${repo}/resolve/main/${file}`;
         const remote = await remoteFileInfo(url, this.downloading.signal);
         await download({
           url,
@@ -258,7 +245,7 @@ export class ModelManager {
     this.loading = (async () => {
       if (!this.located) this.relocate();
       const located = this.located;
-      if (!located) throw new Error(`no local weights for ${this.opts.profile.pilot.candidates[0].name}; run "kelpie models prepare"`);
+      if (!located) throw new Error(`no local weights for ${this.downloadChoice().spec.name}; run "kelpie models prepare"`);
       const binary = findLlamaServer(this.opts.resourcesDir);
       if (!binary) throw new Error('llama-server not found');
       this.setState('loading', `Loading ${located.spec.name}`);
