@@ -88,6 +88,12 @@ const SETTLE = {
   fast: { quietMs: 150, timeoutMs: 2500 },
 } as const;
 
+/**
+ * How long a pointer action waits after the agent cursor starts to glide, so the
+ * click lands about when the cursor does (the overlay's glide is capped at 220 ms).
+ */
+const CURSOR_LEAD_MS = { deliberate: 220, balanced: 150, fast: 80 } as const;
+
 const MAX_TURNS = 40;
 /** Roles that never take typed text: `set` on them is a pilot mistake. */
 const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStaticText', 'AXImage', 'AXMenuItem', 'AXMenuBarItem', 'AXRadioButton', 'AXCheckBox', 'AXTab', 'AXOutline', 'AXTable', 'AXList', 'AXToolbar', 'AXWindow']);
@@ -110,6 +116,10 @@ export class TaskSession {
   private resumeWaiters: (() => void)[] = [];
   private answerWaiter: ((text: string) => void) | null = null;
   private known = new Map<number, AXNode>();
+  /** The app (pid) each known id was read from: an id from another app is never acted on. */
+  private knownPid = new Map<number, number>();
+  /** Ids whose frame was read since the UI last changed: only these are drawn on screen. */
+  private freshFrames = new Set<number>();
   private snapshot: Snapshot | null = null;
   /** Set when an action may have changed the UI since `snapshot` was read. */
   private stale = false;
@@ -288,16 +298,49 @@ export class TaskSession {
     const front = await this.deps.driver.call('apps.frontmost', {});
     if (front && (FLOOR_APPS.has(front.bundleId) || onDenyList(this.deps.settings().denyApps, front.bundleId))) {
       const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
+      this.freshFrames = new Set();
       this.snapshot = snap;
       this.stale = false;
       return snap;
     }
     const snap = await this.deps.driver.call('ax.snapshot', { scope: 'window', maxNodes: this.deps.profile.observationTokens > 1500 ? 700 : 400, viewportOnly: true });
-    for (const n of snap.nodes) this.known.set(n.id, n);
+    this.freshFrames = new Set();
+    for (const n of snap.nodes) this.remember(n, snap.app.pid);
     if (SENSITIVE_APPS.has(snap.app.bundleId) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
     this.snapshot = snap;
     this.stale = false;
     return snap;
+  }
+
+  private remember(n: AXNode, pid: number | undefined): void {
+    this.known.set(n.id, n);
+    if (pid != null) this.knownPid.set(n.id, pid);
+    this.freshFrames.add(n.id);
+  }
+
+  /**
+   * Before acting on element ids: if the UI may have changed since the last
+   * read, read it again (a fresh frame for the cursor and highlight, and a
+   * current state for the classifier), and refuse ids read from an app that is
+   * no longer the one in front. Without this a turn like `open_app Finder` then
+   * `press #15` pressed #15 in the app that was in front before.
+   */
+  private async ensureCurrent(ids: number[]): Promise<string | null> {
+    if (!ids.length) return null;
+    if (this.stale || !this.snapshot) await this.observe();
+    const front = this.snapshot!.app;
+    for (const id of ids) {
+      const pid = this.knownPid.get(id);
+      if (pid != null && pid !== front.pid) {
+        return `#${id} was read from another app, and ${front.name} is in front now; use an id from the latest observation`;
+      }
+    }
+    return null;
+  }
+
+  private async cursorLead(): Promise<void> {
+    if (!this.deps.settings().showAgentCursor) return;
+    await sleep(CURSOR_LEAD_MS[this.deps.settings().speed] ?? CURSOR_LEAD_MS.balanced);
   }
 
   private observationText(snap: Snapshot): string {
@@ -349,7 +392,8 @@ export class TaskSession {
   }
 
   private showTarget(node: AXNode | undefined, label: string, click: boolean): void {
-    if (!node || !this.deps.settings().showAgentCursor) return;
+    // A frame read before the UI last changed may point at the wrong place (scrolled, moved): draw nothing then.
+    if (!node || !this.deps.settings().showAgentCursor || !this.freshFrames.has(node.id)) return;
     const [x, y, w, h] = node.frame;
     if (w <= 0 || h <= 0) return;
     const c = this.center(node.frame);
@@ -388,7 +432,7 @@ export class TaskSession {
       const found = await this.deps.driver.call('ax.find', { query: description, maxResults: 3 });
       const top = found.nodes[0];
       if (top && top.frame[2] > 0) {
-        for (const n of found.nodes) this.known.set(n.id, n);
+        for (const n of found.nodes) this.remember(n, this.snapshot?.app.pid);
         return this.center(top.frame);
       }
     } catch (error) {
@@ -487,6 +531,7 @@ export class TaskSession {
       case 'press': {
         needNode(action.id);
         this.showTarget(node, 'press', true);
+        await this.cursorLead();
         return await this.pressVerified(action.id, node, risk);
       }
       case 'set': {
@@ -512,12 +557,14 @@ export class TaskSession {
       case 'context':
         needNode(action.id);
         this.showTarget(node, 'menu', true);
+        await this.cursorLead();
         await d.call('ax.showMenu', { id: action.id, fp: node?.fp });
         return { ok: true };
       case 'click_point':
       case 'click_target': {
         const p = pre.point!;
         if (this.deps.settings().showAgentCursor) this.deps.emit({ type: 'overlay.cursor', x: p.x, y: p.y, label: 'click', click: true });
+        await this.cursorLead();
         const button = action.kind === 'click_point' ? action.button : 'left';
         const count = action.kind === 'click_point' ? action.count : 1;
         await d.call('input.click', { ...p, button, count });
@@ -548,7 +595,7 @@ export class TaskSession {
       }
       case 'find': {
         const r = await d.call('ax.find', { query: action.query, maxResults: 8 });
-        for (const n of r.nodes) this.known.set(n.id, n);
+        for (const n of r.nodes) this.remember(n, this.snapshot?.app.pid);
         return { ok: true, detail: `${r.nodes.length} match${r.nodes.length === 1 ? '' : 'es'}`, extra: formatFindResults(action.query, r.nodes) };
       }
       case 'open_app': {
@@ -596,6 +643,11 @@ export class TaskSession {
     };
     let pre: Awaited<ReturnType<TaskSession['preResolve']>>;
     try {
+      const notCurrent = await this.ensureCurrent(actionIds(action));
+      if (notCurrent) {
+        report('local', 'failed', notCurrent);
+        return { line, ok: false, detail: notCurrent, changesUi: false };
+      }
       pre = await this.preResolve(action);
     } catch (error) {
       const msg = describeError(error);
@@ -974,4 +1026,12 @@ export function describeAction(action: Action, known: Map<number, AXNode>): stri
     case 'fail':
       return action.reason;
   }
+}
+
+/** Element ids an action acts on. */
+function actionIds(action: Action): number[] {
+  if (action.kind === 'drag') return [action.from, action.to];
+  if (action.kind === 'scroll') return action.id != null ? [action.id] : [];
+  if ('id' in action && typeof action.id === 'number' && action.kind !== 'script') return [action.id];
+  return [];
 }

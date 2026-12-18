@@ -271,3 +271,18 @@ test('a press after another action in the same turn compares against a fresh rea
   assert.equal(driver.front!.window.title, 'Recipes');
   assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[2, false], [1, false], [1, true]]);
 });
+
+test('an id read from the app in front before an app switch is refused, not pressed in the old app', async () => {
+  const driver = mailScene();
+  driver.addApp({
+    info: { pid: 60, bundleId: 'com.apple.finder', name: 'Finder', active: false, hidden: false },
+    window: { title: 'Recents' },
+    nodes: [{ id: 20, role: 'AXRow', label: 'Applications' }],
+  });
+  const pilot = scriptedPilot(['> Open Finder and send\nopen_app "com.apple.finder"\npress #4', 'done "stopped"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'open finder and click applications').run();
+  assert.equal(driver.frontmost, 'com.apple.finder');
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /FAILED: #4 was read from another app, and Finder is in front now/);
+});

@@ -31,6 +31,18 @@ const median = (xs: number[]) => {
   return s.length ? s[Math.floor((s.length - 1) / 2)]! : NaN;
 };
 
+/** Times one call; a refusal (missing permission, a protected pane) is reported, not fatal. */
+async function timed<T>(name: string, run: () => Promise<T>): Promise<{ ms: number; value: T } | null> {
+  const t = performance.now();
+  try {
+    const value = await run();
+    return { ms: performance.now() - t, value };
+  } catch (error) {
+    console.log(`${name} failed: ${(error as Error).message}`);
+    return null;
+  }
+}
+
 const driver = new ProcessDriver({ command: resolve(exe), args: ['--stdio'], log: () => undefined });
 await driver.connect();
 for (let i = waitSec; i > 0; i--) {
@@ -45,30 +57,30 @@ const snapWall: number[] = [];
 const snapDriver: number[] = [];
 let nodes = 0;
 for (let i = 0; i < runs; i++) {
-  const t = performance.now();
-  const s = await driver.call('ax.snapshot', { scope: 'window', maxNodes: 400, viewportOnly: true });
-  snapWall.push(performance.now() - t);
-  snapDriver.push(s.elapsedMs);
-  nodes = s.nodes.length;
+  const r = await timed('ax.snapshot', () => driver.call('ax.snapshot', { scope: 'window', maxNodes: 400, viewportOnly: true }));
+  if (!r) break;
+  snapWall.push(r.ms);
+  snapDriver.push(r.value.elapsedMs);
+  nodes = r.value.nodes.length;
 }
 const findWall: number[] = [];
 let found = 0;
 for (let i = 0; i < runs; i++) {
-  const t = performance.now();
-  const r = await driver.call('ax.find', { query, maxResults: 3 });
-  findWall.push(performance.now() - t);
-  found = r.nodes.length;
+  const r = await timed('ax.find', () => driver.call('ax.find', { query, maxResults: 3 }));
+  if (!r) break;
+  findWall.push(r.ms);
+  found = r.value.nodes.length;
 }
 const settleWall: number[] = [];
 let settledCount = 0;
 for (let i = 0; i < Math.min(runs, 5); i++) {
-  const t = performance.now();
-  const r = await driver.call('screen.settle', { quietMs: 250, timeoutMs: 3000 });
-  settleWall.push(performance.now() - t);
-  if (r.settled) settledCount++;
+  const r = await timed('screen.settle', () => driver.call('screen.settle', { quietMs: 250, timeoutMs: 3000 }));
+  if (!r) break;
+  settleWall.push(r.ms);
+  if (r.value.settled) settledCount++;
 }
 
-const fmt = (xs: number[]) => `median ${Math.round(median(xs))} ms (min ${Math.round(Math.min(...xs))}, max ${Math.round(Math.max(...xs))})`;
+const fmt = (xs: number[]) => !xs.length ? 'not measured' : `median ${Math.round(median(xs))} ms (min ${Math.round(Math.min(...xs))}, max ${Math.round(Math.max(...xs))})`;
 console.log(`ax.snapshot   ${fmt(snapWall)} · driver ${Math.round(median(snapDriver))} ms · ${nodes} nodes`);
 console.log(`ax.find       ${fmt(findWall)} · "${query}" → ${found} match(es)`);
 console.log(`screen.settle ${fmt(settleWall)} · settled ${settledCount}/${settleWall.length} (idle screen, quiet 250 ms)`);

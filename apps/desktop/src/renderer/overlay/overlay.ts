@@ -87,7 +87,8 @@ function moveTo(item: { x: number; y: number; label?: string; click?: boolean })
   const nx = -dy / dist;
   const ny = dx / dist;
   const ctrl = { x: pos.x + dx / 2 + nx * bow, y: pos.y + dy / 2 + ny * bow };
-  const dur = Math.max(200, Math.min(620, 160 + Math.sqrt(dist) * 14));
+  // Short enough to arrive with the action: core waits up to 220 ms (CURSOR_LEAD_MS) before a pointer action fires.
+  const dur = Math.max(140, Math.min(220, 120 + Math.sqrt(dist) * 5));
   anim = { from: { ...pos }, to, ctrl, start: performance.now(), dur, click: !!item.click };
   if (!raf) raf = requestAnimationFrame(step);
 }
