@@ -11,7 +11,7 @@ import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download } from './download.ts';
-import { LlamaServer } from './llama.ts';
+import { LlamaServer, LoadExitError } from './llama.ts';
 import { findLlamaServer, locateModel, searchRoots, type LocatedModel } from './locate.ts';
 import { loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
 
@@ -26,6 +26,14 @@ export interface ModelManagerOptions {
   log: Log;
 }
 
+/** Every shard of a split GGUF ("…-00001-of-00003.gguf"), or just the file. */
+export function shardFiles(file: string): string[] {
+  const m = /^(.*)-00001-of-(\d{5})\.gguf$/.exec(file);
+  if (!m) return [file];
+  const count = Number(m[2]);
+  return Array.from({ length: count }, (_, i) => `${m[1]}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
+}
+
 export class ModelManager {
   private opts: ModelManagerOptions;
   private located: LocatedModel | null = null;
@@ -36,6 +44,8 @@ export class ModelManager {
   private detail: string | undefined;
   private prefixKey: string | null = null;
   private downloading: AbortController | null = null;
+  /** Weights llama-server failed to load this session; skipped so setup can fall back. */
+  private unloadable = new Set<string>();
   lastError: string | null = null;
 
   constructor(opts: ModelManagerOptions) {
@@ -51,11 +61,12 @@ export class ModelManager {
     if (profile.id === this.opts.profile.id) return;
     this.unload('profile changed');
     this.opts.profile = profile;
+    this.unloadable.clear();
     this.relocate();
   }
 
   relocate(): void {
-    this.located = locateModel(this.opts.profile.pilot.candidates, searchRoots(this.opts.dataDir));
+    this.located = locateModel(this.candidates(), searchRoots(this.opts.dataDir));
     if (this.located) {
       const allow = loadLicenseAllowlist(this.profilesDir());
       if (!allow.includes(this.located.spec.license.toLowerCase())) {
@@ -64,6 +75,13 @@ export class ModelManager {
       }
     }
     if (!this.server) this.state = this.located ? 'cold' : 'absent';
+  }
+
+  /** The tier's candidates, minus any this session's llama-server could not load. */
+  private candidates(): ModelSpec[] {
+    const all = this.opts.profile.pilot.candidates;
+    const usable = all.filter((c) => !this.unloadable.has(c.file));
+    return usable.length ? usable : all;
   }
 
   private profilesDir(): string {
@@ -82,7 +100,7 @@ export class ModelManager {
     } else {
       rows.push({
         role: 'pilot',
-        name: this.located ? `${this.located.spec.name} ${this.located.spec.quant}${this.located.mmproj ? ' + vision' : ''}` : this.opts.profile.pilot.candidates[0].name,
+        name: this.located ? `${this.located.spec.name} ${this.located.spec.quant}${this.located.mmproj ? ' + vision' : ''}` : this.candidates()[0].name,
         state: this.state,
         detail: this.detail ?? this.lastError ?? undefined,
       });
@@ -102,7 +120,7 @@ export class ModelManager {
   async prepare(): Promise<void> {
     this.relocate();
     if (this.located || this.opts.settings().endpoint?.role === 'primary') return;
-    const spec = this.opts.profile.pilot.candidates[0];
+    const spec = this.candidates()[0];
     await this.downloadSpec(spec);
     this.relocate();
   }
@@ -112,7 +130,7 @@ export class ModelManager {
     this.downloading = new AbortController();
     const dir = path.join(this.opts.dataDir, 'models', spec.repo.replace('/', '--'));
     try {
-      const files = [spec.file, ...(spec.mmproj ? [spec.mmproj.file] : [])];
+      const files = [...shardFiles(spec.file), ...(spec.mmproj ? [spec.mmproj.file] : [])];
       for (const file of files) {
         const dest = path.join(dir, file);
         if (fs.existsSync(dest)) continue;
@@ -171,7 +189,12 @@ export class ModelManager {
           this.setState(this.located ? 'cold' : 'absent');
         }
       });
-      await server.start(signal);
+      try {
+        await server.start(signal);
+      } catch (error) {
+        if (error instanceof LoadExitError) this.markUnloadable(located.spec);
+        throw error;
+      }
       this.server = server;
       this.lastError = null;
       this.setState('warm', `${located.spec.name} ready in ${(server.loadMs / 1000).toFixed(1)} s`);
@@ -182,11 +205,29 @@ export class ModelManager {
       return await this.loading;
     } catch (error) {
       this.lastError = (error as Error).message;
+      if (error instanceof LoadExitError) {
+        const next = this.located?.spec ?? this.candidates()[0];
+        if (!this.unloadable.has(next.file)) {
+          this.lastError += this.located ? `. Kelpie will use ${next.name} ${next.quant} instead.` : `. Download & Prepare gets ${next.name} ${next.quant} instead.`;
+        }
+      }
       this.setState('error', this.lastError);
       throw error;
     } finally {
       this.loading = null;
     }
+  }
+
+  /**
+   * Skips weights llama-server could not load (for example a model newer than
+   * the bundled llama.cpp) for the rest of the session, so the next load or
+   * Download & Prepare falls back to the tier's next candidate instead of
+   * retrying the same failure.
+   */
+  private markUnloadable(spec: ModelSpec): void {
+    this.unloadable.add(spec.file);
+    this.opts.log('warn', `${spec.name} ${spec.quant} failed to load; falling back to the next candidate`);
+    this.relocate();
   }
 
   /** Resets the idle-unload timer (PLAN §3.3 residency). */
