@@ -64,15 +64,15 @@ enum Capture {
     /// Shareable content, optionally reused for up to `maxAge` seconds. Asking ScreenCaptureKit for it
     /// costs tens of milliseconds, which settle's back-to-back thumbnails would otherwise pay each time;
     /// they only need the displays and Kelpie's own apps, which do not change between two frames.
-    private static func shareableContent(maxAge: CFAbsoluteTime) throws -> SCShareableContent {
+    private static func shareableContent(maxAge: CFAbsoluteTime, timeout: Double = 5) throws -> SCShareableContent {
         let now = CFAbsoluteTimeGetCurrent()
         if maxAge > 0, let c = cachedContent, now - c.at < maxAge { return c.content }
-        let content = try shareableContent()
+        let content = try shareableContent(timeout: timeout)
         cachedContent = (content, CFAbsoluteTimeGetCurrent())
         return content
     }
 
-    private static func shareableContent() throws -> SCShareableContent {
+    private static func shareableContent(timeout: Double = 5) throws -> SCShareableContent {
         let sem = DispatchSemaphore(value: 0)
         var result: SCShareableContent?
         var failure: Error?
@@ -81,7 +81,7 @@ enum Capture {
             failure = error
             sem.signal()
         }
-        if sem.wait(timeout: .now() + 5) == .timedOut { throw DriverError.timeout("ScreenCaptureKit did not answer") }
+        if sem.wait(timeout: .now() + timeout) == .timedOut { throw DriverError.timeout("ScreenCaptureKit did not answer") }
         if let failure { throw mapError(failure) }
         guard let result else { throw DriverError.failed("no shareable content") }
         return result
@@ -96,8 +96,8 @@ enum Capture {
     }
 
     /// Captures `rect` (global points) with Kelpie's own windows excluded.
-    static func image(rect: CGRect, maxDimension: Int, contentMaxAge: CFAbsoluteTime = 0) throws -> (CGImage, CGRect) {
-        let content = try shareableContent(maxAge: contentMaxAge)
+    static func image(rect: CGRect, maxDimension: Int, contentMaxAge: CFAbsoluteTime = 0, timeout: Double = 6) throws -> (CGImage, CGRect) {
+        let content = try shareableContent(maxAge: contentMaxAge, timeout: min(5, max(1, timeout)))
         // Display with the largest overlap.
         var best: SCDisplay?
         var bestArea: CGFloat = 0
@@ -135,7 +135,7 @@ enum Capture {
             failure = err
             sem.signal()
         }
-        if sem.wait(timeout: .now() + 6) == .timedOut { throw DriverError.timeout("screen capture timed out") }
+        if sem.wait(timeout: .now() + timeout) == .timedOut { throw DriverError.timeout("screen capture timed out") }
         if let failure { throw mapError(failure) }
         guard let image else { throw DriverError.failed("capture returned no image") }
         return (image, crop)
@@ -177,7 +177,8 @@ enum Capture {
 
     /// Tiny grayscale thumbnail for frame-change detection.
     static func thumbnail(rect: CGRect) -> [UInt8]? {
-        guard let (img, _) = try? image(rect: rect, maxDimension: 96, contentMaxAge: 2) else { return nil }
+        // A short timeout: settle must not sit on a stalled capture service (it falls back to AX alone).
+        guard let (img, _) = try? image(rect: rect, maxDimension: 96, contentMaxAge: 2, timeout: 0.4) else { return nil }
         let w = img.width, h = img.height
         var buf = [UInt8](repeating: 0, count: w * h)
         guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
@@ -222,7 +223,7 @@ final class SettleWatcher {
         let quiet = Double(quietMs) / 1000
         let box = Box()
         let useAX = AXIsProcessTrusted()
-        let useFrames = CGPreflightScreenCaptureAccess()
+        var useFrames = CGPreflightScreenCaptureAccess()
 
         var observer: AXObserver?
         var observedPid: pid_t = 0
@@ -283,8 +284,11 @@ final class SettleWatcher {
             if useFrames, lastThumb == nil || t - lastThumbAt >= 0.15 {
                 let rect = Screens.frontmostWindowBounds() ?? CGDisplayBounds(CGMainDisplayID())
                 guard let next = Capture.thumbnail(rect: rect) else {
-                    // Capture is unavailable: fall back to AX quiet alone.
-                    if t - box.last >= quiet { return (true, ms(since: start)) }
+                    // Capture failed or stalled: use AX quiet alone for the rest of this settle,
+                    // rather than paying the capture timeout again every 150 ms.
+                    useFrames = false
+                    framesStill = true
+                    if CFAbsoluteTimeGetCurrent() - box.last >= quiet { return (true, ms(since: start)) }
                     continue
                 }
                 if let prev = lastThumb {

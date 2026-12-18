@@ -35,6 +35,8 @@ export interface MockApp {
   focusedId?: number | null;
   /** Called on ax.perform / click at the node. Return false to simulate "no effect". */
   onPress?: (node: MockNode, scene: MockDriver) => void | boolean;
+  /** Called on ax.perform with an action other than Press (ShowMenu, ScrollToVisible…). */
+  onAction?: (node: MockNode, action: string, scene: MockDriver) => void;
   onSetValue?: (node: MockNode, value: string, scene: MockDriver) => void;
   onKeys?: (combo: string, scene: MockDriver) => void;
   onType?: (text: string, scene: MockDriver) => void;
@@ -194,6 +196,10 @@ export class MockDriver implements Driver {
         const found = this.node(p.id);
         if (!found) throw new DriverError('stale', `#${p.id} is gone`, method);
         if (p.fp && this.toAX(found.node, found.app).fp !== p.fp) throw new DriverError('stale', `#${p.id} changed`, method);
+        if (p.action && p.action !== 'Press') {
+          found.app.onAction?.(found.node, p.action, this);
+          return r({ ok: true, method: 'ax' });
+        }
         if (found.node.ignoresAXPress && !p.click) return r({ ok: true, method: 'ax' });
         const effect = found.app.onPress?.(found.node, this);
         if (effect === false) throw new DriverError('failed', 'no effect', method);

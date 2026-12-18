@@ -286,3 +286,55 @@ test('an id read from the app in front before an app switch is refused, not pres
   assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
   assert.match(pilot.calls[1].messages.at(-1)!.content as string, /FAILED: #4 was read from another app, and Finder is in front now/);
 });
+
+test('a target scrolled out of its window is scrolled into view before it is drawn and pressed', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings', frame: [100, 200, 800, 600] },
+    nodes: [
+      { id: 1, role: 'AXRow', label: 'Displays', frame: [110, 120, 200, 24] }, // above the window
+      { id: 2, role: 'AXRow', label: 'Sound', frame: [110, 300, 200, 24] },
+    ],
+    onAction: (node, action) => {
+      if (action === 'ScrollToVisible') node.frame = [110, 220, 200, 24];
+    },
+  });
+  const pilot = scriptedPilot(['> Open Displays\npress #1', 'done "opened"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'open displays settings').run();
+  const performs = driver.calls.filter((c) => c.method === 'ax.perform').map((c) => (c.params as { action?: string }).action ?? 'Press');
+  assert.deepEqual(performs.slice(0, 2), ['ScrollToVisible', 'Press']);
+  const boxes = h.events.filter((e) => e.type === 'overlay.highlight');
+  assert.ok(boxes.length > 0);
+  for (const b of boxes) assert.equal((b as { rect: number[] }).rect[1], 220);
+});
+
+test('pressing a whole window is refused with a hint', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 60, bundleId: 'com.apple.finder', name: 'Finder', active: true, hidden: false },
+    window: { title: 'Recents' },
+    nodes: [{ id: 1, role: 'AXWindow', label: 'Recents' }, { id: 2, role: 'AXRow', label: 'Applications' }],
+  });
+  const pilot = scriptedPilot(['> Press\npress #1', 'done "x"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'click it').run();
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /is the whole window/);
+});
+
+test('find leaves out zero-size placeholders and says more are off screen', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings' },
+    nodes: [{ id: 1, role: 'AXRow', label: 'Displays', frame: [0, 1117, 0, 0] }, { id: 2, role: 'AXButton', label: 'Displays help' }],
+  });
+  const pilot = scriptedPilot(['> Find\nfind "Displays"', 'done "x"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'find displays').run();
+  const fed = pilot.calls[1].messages.at(-1)!.content as string;
+  assert.match(fed, /1 match \(1 more not on screen/);
+  assert.doesNotMatch(fed, /#1 /);
+});

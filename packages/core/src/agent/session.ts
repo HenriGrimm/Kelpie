@@ -94,6 +94,9 @@ const SETTLE = {
  */
 const CURSOR_LEAD_MS = { deliberate: 220, balanced: 150, fast: 80 } as const;
 
+/** Actions aimed at an element on screen: it is scrolled into view first if it lies outside its window. */
+const POINTED_KINDS = new Set<Action['kind']>(['press', 'context', 'set', 'select', 'drag']);
+
 const MAX_TURNS = 40;
 /** Roles that never take typed text: `set` on them is a pilot mistake. */
 const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStaticText', 'AXImage', 'AXMenuItem', 'AXMenuBarItem', 'AXRadioButton', 'AXCheckBox', 'AXTab', 'AXOutline', 'AXTable', 'AXList', 'AXToolbar', 'AXWindow']);
@@ -338,6 +341,36 @@ export class TaskSession {
     return null;
   }
 
+  /** Whether a node's center lies inside the front window (a row scrolled out of view can lie above it). */
+  private inWindow(node: AXNode): boolean {
+    const w = this.snapshot?.window?.frame;
+    if (!w || w[2] <= 0 || w[3] <= 0) return true;
+    // Menus and popovers legitimately open outside their window.
+    if (/^AX(Menu|Popover|PopUpButton)/.test(node.role)) return true;
+    const c = this.center(node.frame);
+    return node.frame[2] > 0 && node.frame[3] > 0 && c.x >= w[0] && c.x <= w[0] + w[2] && c.y >= w[1] && c.y <= w[1] + w[3];
+  }
+
+  /**
+   * A target whose center is outside its window (scrolled out of a list, a sidebar row above the
+   * visible area) is scrolled into view and read again before Kelpie draws or acts on it. Without
+   * this, the cursor and box were drawn over whatever window sat there, and a press that fell back
+   * to a click was refused as covered.
+   */
+  private async bringIntoView(id: number): Promise<void> {
+    const node = this.known.get(id);
+    if (!node || this.inWindow(node)) return;
+    try {
+      await this.deps.driver.call('ax.perform', { id, fp: node.fp, action: 'ScrollToVisible' });
+    } catch (error) {
+      this.deps.log('debug', `scroll into view #${id}: ${(error as Error).message}`);
+      return;
+    }
+    this.stale = true;
+    await this.settle();
+    await this.observe();
+  }
+
   private async cursorLead(): Promise<void> {
     if (!this.deps.settings().showAgentCursor) return;
     await sleep(CURSOR_LEAD_MS[this.deps.settings().speed] ?? CURSOR_LEAD_MS.balanced);
@@ -392,8 +425,9 @@ export class TaskSession {
   }
 
   private showTarget(node: AXNode | undefined, label: string, click: boolean): void {
-    // A frame read before the UI last changed may point at the wrong place (scrolled, moved): draw nothing then.
-    if (!node || !this.deps.settings().showAgentCursor || !this.freshFrames.has(node.id)) return;
+    // A frame read before the UI last changed may point at the wrong place (scrolled, moved), and one
+    // outside its window would be drawn over another app: draw nothing then.
+    if (!node || !this.deps.settings().showAgentCursor || !this.freshFrames.has(node.id) || !this.inWindow(node)) return;
     const [x, y, w, h] = node.frame;
     if (w <= 0 || h <= 0) return;
     const c = this.center(node.frame);
@@ -595,8 +629,16 @@ export class TaskSession {
       }
       case 'find': {
         const r = await d.call('ax.find', { query: action.query, maxResults: 8 });
-        for (const n of r.nodes) this.remember(n, this.snapshot?.app.pid);
-        return { ok: true, detail: `${r.nodes.length} match${r.nodes.length === 1 ? '' : 'es'}`, extra: formatFindResults(action.query, r.nodes) };
+        // A match with no size is a placeholder for something not on screen (System Settings rows
+        // scrolled out of a list); it is already dead, and pressing it fails as an unknown element.
+        const nodes = r.nodes.filter((n) => n.frame[2] > 0 && n.frame[3] > 0);
+        const dropped = r.nodes.length - nodes.length;
+        for (const n of nodes) this.remember(n, this.snapshot?.app.pid);
+        return {
+          ok: true,
+          detail: `${nodes.length} match${nodes.length === 1 ? '' : 'es'}${dropped ? ` (${dropped} more not on screen: scroll to find ${dropped === 1 ? 'it' : 'them'})` : ''}`,
+          extra: formatFindResults(action.query, nodes),
+        };
       }
       case 'open_app': {
         const info = await d.call('apps.open', { bundleId: pre.bundleId!, timeoutMs: 12_000 });
@@ -643,11 +685,13 @@ export class TaskSession {
     };
     let pre: Awaited<ReturnType<TaskSession['preResolve']>>;
     try {
-      const notCurrent = await this.ensureCurrent(actionIds(action));
+      const ids = actionIds(action);
+      const notCurrent = await this.ensureCurrent(ids);
       if (notCurrent) {
         report('local', 'failed', notCurrent);
         return { line, ok: false, detail: notCurrent, changesUi: false };
       }
+      if (POINTED_KINDS.has(action.kind)) for (const id of ids) await this.bringIntoView(id);
       pre = await this.preResolve(action);
     } catch (error) {
       const msg = describeError(error);
@@ -657,6 +701,14 @@ export class TaskSession {
     if (pre.error) {
       report('local', 'failed', pre.error);
       return { line, ok: false, detail: pre.error, changesUi: false };
+    }
+    if (action.kind === 'press' || action.kind === 'context') {
+      const role = this.known.get(action.id)?.role;
+      if (role === 'AXWindow' || role === 'AXApplication' || role === 'AXSheet') {
+        const msg = `#${action.id} is the whole ${role.replace(/^AX/, '').toLowerCase()}; pressing it clicks its middle. Press the control inside it instead`;
+        report('local', 'failed', msg);
+        return { line, ok: false, detail: msg, changesUi: false };
+      }
     }
     if (action.kind === 'set') {
       const role = this.known.get(action.id)?.role;
