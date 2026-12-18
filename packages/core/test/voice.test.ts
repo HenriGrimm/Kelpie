@@ -760,3 +760,51 @@ test('the voiceprint learns from commands, then tells the user from others, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('answering over Kelpie with words of its own question: the user\'s voice is not taken for its echo', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness({
+      selfSpeaking: () => true,
+      expectingAnswer: () => true,
+      isEcho: (t) => /^(safari|chrome|safari or chrome)\W*$/i.test(t.trim()),
+      voiceOf: (x) => (x[0] > 0.9 ? 'user' : 'unknown'),
+    });
+    l.startAmbient();
+    say(speech(0));
+    say(finalV(0, 'Safari or Chrome?', v(0, 0, 1)));
+    assert.ok(!log.some((x) => x.startsWith('command')), 'Kelpie\'s own voice: dropped');
+    say(speech(1));
+    say(finalV(1, 'Chrome.', v(1, 0, 0)));
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:Chrome.:answer'), 'the user\'s voice: an answer');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('an answer that runs on past Kelpie\'s question is the user, even in the question\'s words', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let speaking = true;
+    const { l, log, say } = harness({
+      selfSpeaking: () => speaking,
+      expectingAnswer: () => true,
+      isEcho: (t) => /^(safari|chrome|safari or chrome|or chrome chrome)\W*$/i.test(t.trim().replace(/[?,.]/g, '')),
+    });
+    l.startAmbient();
+    const frame = new Int16Array(1600); // 100 ms
+    for (let i = 0; i < 20; i += 1) l.accept(frame); // Kelpie talks for 2 s
+    say(speech(0));
+    say({ type: 'final', utterance: 0, text: 'Safari or Chrome?', t0: 500, t1: 1900 });
+    assert.ok(!log.some((x) => x.startsWith('command')), 'within its voice: echo');
+    say({ type: 'speech', utterance: 1, t0: 1950 }); // begins under the question's last word
+    speaking = false;
+    for (let i = 0; i < 15; i += 1) l.accept(frame); // 1.5 s more, Kelpie quiet
+    say({ type: 'final', utterance: 1, text: 'Or Chrome? Chrome.', t0: 1950, t1: 3300 });
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:Or Chrome? Chrome.:answer'), 'went on after Kelpie stopped: the user');
+  } finally {
+    mock.timers.reset();
+  }
+});

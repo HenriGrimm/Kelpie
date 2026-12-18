@@ -114,6 +114,8 @@ export const TIMING = {
   maxAddressedMs: 60_000,
   /** A conversation ends after this long with nobody talking and Kelpie idle. */
   conversationMs: 60_000,
+  /** Kelpie's echo can't outlast its voice by more than this (room, mic latency). */
+  echoTailMs: 400,
   /** Reopen the ambient stream this often (bounds per-listen state). */
   rotateMs: 5 * 60_000,
 };
@@ -143,6 +145,10 @@ export class VoiceListener {
   /** Voiceprints of recent utterances, by utterance. */
   private voices = new Map<number, Float32Array>();
   private partialMode: PartialMode | null = null;
+  /** Audio fed to this listen, in ms (the clock of finals' t0/t1). */
+  private fedMs = 0;
+  /** Up to where in that audio Kelpie was talking. */
+  private selfUntilMs = -Infinity;
   private openUtt: number | null = null;
   private lastUtt = -1;
   private openedAt = 0;
@@ -187,6 +193,8 @@ export class VoiceListener {
   accept(pcm: Int16Array): void {
     if (!this.handle) return;
     this.handle.accept(pcm);
+    this.fedMs += pcm.length / 16;
+    if (this.deps.selfSpeaking()) this.selfUntilMs = this.fedMs;
     if (this.mode === 'ambient' && !this.addressed && this.openUtt === null && performance.now() - this.openedAt > TIMING.rotateMs) this.rotate();
   }
 
@@ -303,6 +311,8 @@ export class VoiceListener {
     this.stopped.clear();
     this.voices.clear();
     this.partialMode = null;
+    this.fedMs = 0;
+    this.selfUntilMs = -Infinity;
   }
 
   private rotate(): void {
@@ -412,7 +422,7 @@ export class VoiceListener {
         return;
       case 'final':
         if (e.voice) this.voices.set(e.utterance, e.voice);
-        this.onFinalEvent(e.utterance, e.text);
+        this.onFinalEvent(e.utterance, e.text, e.t1);
         return;
       default:
     }
@@ -470,7 +480,7 @@ export class VoiceListener {
     if (draft.split(/\s+/).length >= 3) this.deps.onDraft?.(draft);
   }
 
-  private onFinalEvent(u: number, text: string): void {
+  private onFinalEvent(u: number, text: string, t1 = 0): void {
     this.lastUtt = Math.max(this.lastUtt, u);
     if (this.openUtt === u) this.openUtt = null;
     if (this.stopped.delete(u)) {
@@ -481,15 +491,15 @@ export class VoiceListener {
       this.earlyBarge.delete(u);
       return;
     }
-    if (this.earlyBarge.delete(u) && this.addressed?.fromUtt === u && (!text.trim() || this.deps.isEcho?.(text))) {
+    if (this.earlyBarge.delete(u) && this.addressed?.fromUtt === u && this.echoFinal(u, text, t1)) {
       // It was Kelpie's own voice after all: drop it.
       this.deps.log('debug', 'voice: heard Kelpie\'s own voice; dropped');
       this.endAddressed();
       return;
     }
     if (this.overSelf.delete(u)) {
-      if (!text.trim() || this.deps.isEcho?.(text)) {
-        this.deps.log('debug', 'voice: heard Kelpie\'s own voice; dropped');
+      if (this.echoFinal(u, text, t1)) {
+        this.deps.log('debug', `voice: heard Kelpie's own voice; dropped (${text.split(/\s+/).filter(Boolean).length} words)`);
         return;
       }
       // The user talked over Kelpie: treat it as if it began now.
@@ -612,6 +622,21 @@ export class VoiceListener {
     }
     if (this.deps.onStop) this.deps.onStop();
     else this.deps.onCommand(text, { via: 'wake', addressedAt: performance.now() });
+  }
+
+  /**
+   * Was utterance `u` (begun while Kelpie talked) only Kelpie's own voice?
+   * Words alone can't tell when the user answers with words of the question
+   * ("Safari or Chrome?" … "Chrome"); a voiceprint that is the user's can.
+   */
+  private echoFinal(u: number, text: string, t1: number): boolean {
+    if (!text.trim()) return true;
+    const voice = this.voices.get(u);
+    if (voice && this.deps.voiceOf?.(voice) === 'user') return false;
+    // Speech that went on well after Kelpie stopped talking is not (only) its echo:
+    // the user answered as the question ended, in one breath with its tail.
+    if (Number.isFinite(this.selfUntilMs) && t1 > this.selfUntilMs + TIMING.echoTailMs) return false;
+    return !!this.deps.isEcho?.(text);
   }
 
   /** Utterance `u`, in a command that needed no name, is in a voice that isn't the user's. */

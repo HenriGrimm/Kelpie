@@ -767,6 +767,7 @@ export class Kelpie {
       scripts: this.scripts,
       emit: (e) => {
         // Hands-free: a spoken task reads its question aloud; the reply needs no name.
+        if (e.type === 'task.ask') this.log('info', `task: asked the user (${e.question.split(/\s+/).length} words)`);
         if (e.type === 'task.ask' && this.taskSource === 'voice') this.say(e.question);
         this.opts.emit(e);
       },
