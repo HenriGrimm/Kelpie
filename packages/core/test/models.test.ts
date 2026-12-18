@@ -160,3 +160,33 @@ test('an intact model llama.cpp cannot load is reported, not re-downloaded or sw
     manager.shutdown();
   }
 });
+
+test('a llama-server left behind by a dead core is stopped; one whose owner still runs is not', { skip: process.platform === 'win32' }, async () => {
+  const { reapStaleServers } = await import('../src/models/llama.ts');
+  const { spawn, spawnSync } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-reap-'));
+  // A stand-in named llama-server that just waits.
+  const bin = path.join(dir, 'llama-server');
+  fs.writeFileSync(bin, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+  const pids = path.join(dir, 'pids');
+  fs.mkdirSync(pids);
+  const deadOwner = spawnSync('true').pid!;
+  const exited = (c: ReturnType<typeof spawn>) => new Promise<void>((r) => (c.exitCode !== null || c.signalCode !== null ? r() : c.once('exit', () => r())));
+
+  const orphan = spawn(bin, [], { stdio: 'ignore' });
+  const kept = spawn(bin, [], { stdio: 'ignore' });
+  const liveOwner = spawn('sleep', ['60'], { stdio: 'ignore' });
+  const reused = spawn('sleep', ['60'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(pids, `${deadOwner}.pid`), String(orphan.pid));
+  // The app's server while the CLI runs beside it: its owner is alive.
+  fs.writeFileSync(path.join(pids, `${liveOwner.pid}.pid`), String(kept.pid));
+  // A recorded pid now used by something that is not llama-server.
+  fs.writeFileSync(path.join(pids, '999999.pid'), String(reused.pid));
+
+  assert.deepEqual(reapStaleServers(pids), [orphan.pid]);
+  await exited(orphan);
+  assert.equal(kept.exitCode, null);
+  assert.equal(reused.exitCode, null);
+  assert.deepEqual(fs.readdirSync(pids), [`${liveOwner.pid}.pid`]);
+  for (const c of [kept, liveOwner, reused]) c.kill();
+});

@@ -4,7 +4,7 @@
  * restores the cached system prefix instead of re-prefilling it.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -27,6 +27,12 @@ export interface LlamaServerOptions {
   slotDir: string;
   logFile: string;
   alias: string;
+  /**
+   * Folder where the running server's pid is kept (see reapStaleServers). A server
+   * left behind when the core died is stopped on the next start, so the model's
+   * memory is never held twice.
+   */
+  pidDir?: string;
   log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
 
@@ -70,6 +76,67 @@ export function loadFailureReason(logFile: string, from = 0): string | null {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   const line = lines.findLast((l) => /error|failed|unknown model architecture|unsupported/i.test(l)) ?? lines.at(-1);
   return line ? line.slice(0, 300) : null;
+}
+
+/** The command line of a running process, or null if there is none with that pid. */
+function commandLine(pid: number): string | null {
+  if (process.platform === 'win32') {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    const line = (r.stdout ?? '').split('\n').find((l) => l.includes(`"${pid}"`));
+    return line ?? null;
+  }
+  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Stops every llama-server recorded in `pidDir` whose owner is gone: one a core
+ * left behind when it died without stopping it (a crash, a force quit). Each
+ * process that starts a server keeps its own file, `<owner pid>.pid`, holding
+ * the server's pid, so the app and the CLI running side by side never stop each
+ * other's server. A pid that is no longer llama-server is left alone (pids get
+ * reused). Returns the pids it stopped.
+ */
+export function reapStaleServers(pidDir: string, log?: LlamaServerOptions['log']): number[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(pidDir).filter((n) => /^\d+\.pid$/.test(n));
+  } catch {
+    return [];
+  }
+  const stopped: number[] = [];
+  for (const name of names) {
+    const owner = Number.parseInt(name, 10);
+    if (owner !== process.pid && alive(owner)) continue;
+    const file = path.join(pidDir, name);
+    let pid: number;
+    try {
+      pid = Number.parseInt(fs.readFileSync(file, 'utf8'), 10);
+    } catch {
+      continue;
+    }
+    fs.rmSync(file, { force: true });
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const cmd = commandLine(pid);
+    if (!cmd || !/llama-server/i.test(cmd)) continue;
+    log?.('warn', `stopping llama-server ${pid} left over from an earlier run`);
+    try {
+      process.kill(pid, 'SIGKILL');
+      stopped.push(pid);
+    } catch {
+      // already gone
+    }
+  }
+  return stopped;
 }
 
 export class LlamaServer {
@@ -131,6 +198,10 @@ export class LlamaServer {
     if (this.running) return;
     fs.mkdirSync(this.opts.slotDir, { recursive: true });
     fs.mkdirSync(path.dirname(this.opts.logFile), { recursive: true });
+    if (this.opts.pidDir) {
+      reapStaleServers(this.opts.pidDir, this.opts.log);
+      fs.mkdirSync(this.opts.pidDir, { recursive: true });
+    }
     this.port = await freePort();
     const out = fs.openSync(this.opts.logFile, 'a');
     const logStart = fs.fstatSync(out).size;
@@ -145,8 +216,17 @@ export class LlamaServer {
     });
     fs.closeSync(out);
     this.child = child;
+    const pidFile = this.opts.pidDir ? path.join(this.opts.pidDir, `${process.pid}.pid`) : null;
+    if (pidFile && child.pid) fs.writeFileSync(pidFile, String(child.pid));
     child.on('exit', (code) => {
       this.child = null;
+      if (pidFile) {
+        try {
+          if (fs.readFileSync(pidFile, 'utf8') === String(child.pid)) fs.rmSync(pidFile, { force: true });
+        } catch {
+          // already gone
+        }
+      }
       for (const h of this.exitHandlers) h(code);
     });
     this.opts.log?.('info', `llama-server ${this.opts.alias} starting on :${this.port} (${path.basename(this.opts.model)})`);
