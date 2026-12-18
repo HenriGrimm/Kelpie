@@ -37,6 +37,8 @@ export interface MockApp {
   onPress?: (node: MockNode, scene: MockDriver) => void | boolean;
   /** Called on ax.perform with an action other than Press (ShowMenu, ScrollToVisible…). */
   onAction?: (node: MockNode, action: string, scene: MockDriver) => void;
+  /** Called on ax.scroll of a node. */
+  onScroll?: (node: MockNode, direction: string, scene: MockDriver) => void;
   onSetValue?: (node: MockNode, value: string, scene: MockDriver) => void;
   onKeys?: (combo: string, scene: MockDriver) => void;
   onType?: (text: string, scene: MockDriver) => void;
@@ -222,9 +224,12 @@ export class MockDriver implements Driver {
       }
       case 'ax.select':
       case 'ax.showMenu':
-      case 'ax.scroll':
-        if (!this.node(p.id)) throw new DriverError('stale', `#${p.id} is gone`, method);
+      case 'ax.scroll': {
+        const found = this.node(p.id);
+        if (!found) throw new DriverError('stale', `#${p.id} is gone`, method);
+        found.app.onScroll?.(found.node, p.direction, this);
         return r({ ok: true });
+      }
       case 'ax.menu': {
         const handled = this.front?.onMenu?.(p.path, this) === true;
         const common = /^(file > (new|open|save|close|print)|edit > (undo|redo|cut|copy|paste|select all|find)|view > |window > )/i.test(p.path.join(' > '));

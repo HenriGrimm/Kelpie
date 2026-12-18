@@ -338,3 +338,30 @@ test('find leaves out zero-size placeholders and says more are off screen', asyn
   assert.match(fed, /1 match \(1 more not on screen/);
   assert.doesNotMatch(fed, /#1 /);
 });
+
+test('when ScrollToVisible is refused, the list holding the row is scrolled toward it', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings', frame: [100, 200, 800, 600] },
+    nodes: [
+      { id: 5, role: 'AXOutline', label: 'Sidebar', frame: [100, 200, 220, 600] },
+      { id: 1, role: 'AXRow', label: 'Displays', parent: 5, frame: [110, 120, 200, 24] },
+    ],
+    onAction: () => {
+      throw new Error('ScrollToVisible failed: action unsupported');
+    },
+    onScroll: (node, direction, scene) => {
+      if (node.id === 5 && direction === 'up') scene.front!.nodes.find((n) => n.id === 1)!.frame = [110, 260, 200, 24];
+    },
+  });
+  const pilot = scriptedPilot(['> Open Displays\npress #1', 'done "opened"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'open displays settings').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  const scrolls = driver.calls.filter((c) => c.method === 'ax.scroll').map((c) => c.params);
+  assert.deepEqual(scrolls[0], { id: 5, direction: 'up', amount: 3 });
+  const presses = driver.calls.filter((c) => c.method === 'ax.perform' && !(c.params as { action?: string; click?: boolean }).action && !(c.params as { click?: boolean }).click);
+  assert.equal(presses.length, 1);
+  for (const b of h.events.filter((e) => e.type === 'overlay.highlight')) assert.equal((b as { rect: number[] }).rect[1], 260);
+});

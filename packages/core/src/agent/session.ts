@@ -97,6 +97,9 @@ const CURSOR_LEAD_MS = { deliberate: 220, balanced: 150, fast: 80 } as const;
 /** Actions aimed at an element on screen: it is scrolled into view first if it lies outside its window. */
 const POINTED_KINDS = new Set<Action['kind']>(['press', 'context', 'set', 'select', 'drag']);
 
+/** Roles that scroll their children: an out-of-view row is scrolled into view through these. */
+const SCROLLABLE_ROLES = new Set(['AXOutline', 'AXList', 'AXTable', 'AXBrowser', 'AXGrid', 'AXScrollArea', 'AXWebArea']);
+
 const MAX_TURNS = 40;
 /** Roles that never take typed text: `set` on them is a pilot mistake. */
 const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStaticText', 'AXImage', 'AXMenuItem', 'AXMenuBarItem', 'AXRadioButton', 'AXCheckBox', 'AXTab', 'AXOutline', 'AXTable', 'AXList', 'AXToolbar', 'AXWindow']);
@@ -357,18 +360,52 @@ export class TaskSession {
    * this, the cursor and box were drawn over whatever window sat there, and a press that fell back
    * to a click was refused as covered.
    */
-  private async bringIntoView(id: number): Promise<void> {
-    const node = this.known.get(id);
-    if (!node || this.inWindow(node)) return;
+  private async bringIntoView(id: number): Promise<string | null> {
+    let node = this.known.get(id);
+    if (!node || this.inWindow(node)) return null;
+    const d = this.deps.driver;
     try {
-      await this.deps.driver.call('ax.perform', { id, fp: node.fp, action: 'ScrollToVisible' });
+      await d.call('ax.perform', { id, fp: node.fp, action: 'ScrollToVisible' });
+      this.stale = true;
+      await this.settle();
+      await this.observe();
+      node = this.known.get(id);
+      if (!node || this.inWindow(node)) return null;
     } catch (error) {
+      // macOS refuses ScrollToVisible on many rows (System Settings' sidebar): scroll the list instead.
       this.deps.log('debug', `scroll into view #${id}: ${(error as Error).message}`);
-      return;
     }
-    this.stale = true;
-    await this.settle();
-    await this.observe();
+    const list = node ? this.scrollContainer(node) : null;
+    if (list) {
+      for (let tries = 0; tries < 4 && node && !this.inWindow(node); tries++) {
+        const w = this.snapshot?.window?.frame;
+        if (!w) break;
+        const above = this.center(node.frame).y < w[1];
+        try {
+          await d.call('ax.scroll', { id: list.id, direction: above ? 'up' : 'down', amount: 3 });
+        } catch (error) {
+          this.deps.log('debug', `scroll #${list.id}: ${(error as Error).message}`);
+          break;
+        }
+        this.stale = true;
+        await this.settle();
+        await this.observe();
+        node = this.known.get(id);
+      }
+      if (node && this.inWindow(node)) return null;
+    }
+    const where = list ? ` in #${list.id} ${list.role.replace(/^AX/, '').toLowerCase()}${list.label ? ` "${list.label}"` : ''}` : '';
+    return `#${id} is scrolled out of view${where}; scroll ${list ? `#${list.id}` : 'to it'} first`;
+  }
+
+  /** The nearest scrollable list or area holding a node, from the parents in the latest observation. */
+  private scrollContainer(node: AXNode): AXNode | null {
+    let cur = node.parent != null ? this.known.get(node.parent) : undefined;
+    for (let depth = 0; cur && depth < 30; depth++) {
+      if (SCROLLABLE_ROLES.has(cur.role)) return cur;
+      cur = cur.parent != null ? this.known.get(cur.parent) : undefined;
+    }
+    return null;
   }
 
   private async cursorLead(): Promise<void> {
@@ -691,7 +728,15 @@ export class TaskSession {
         report('local', 'failed', notCurrent);
         return { line, ok: false, detail: notCurrent, changesUi: false };
       }
-      if (POINTED_KINDS.has(action.kind)) for (const id of ids) await this.bringIntoView(id);
+      if (POINTED_KINDS.has(action.kind)) {
+        for (const id of ids) {
+          const hidden = await this.bringIntoView(id);
+          if (hidden) {
+            report('local', 'failed', hidden);
+            return { line, ok: false, detail: hidden, changesUi: true };
+          }
+        }
+      }
       pre = await this.preResolve(action);
     } catch (error) {
       const msg = describeError(error);
