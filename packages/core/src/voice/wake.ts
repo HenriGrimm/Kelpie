@@ -215,20 +215,22 @@ export function liveStop(text: string, name?: string): boolean {
 }
 
 /**
- * A long utterance (often someone else talking, or a TV) that ends with an
- * unmistakable stop: "… stop, stop", "… Kelpie, stop", "… stop, Kelpie".
- * One "stop" at the end of a sentence ("… at the next stop") doesn't count.
+ * A long utterance (often someone else talking, or a TV) with an unmistakable
+ * stop in it: "stop, stop" or "Kelpie, stop" / "stop, Kelpie", anywhere, since
+ * the other talker's words keep coming after it. One "stop" in a sentence
+ * ("… at the next stop") doesn't count.
  */
-export function trailingStop(text: string, name?: string): boolean {
-  let ws = words(text).map((w) => w.norm);
-  while (ws.length && STOP_TAIL.has(ws.at(-1)!)) ws = ws.slice(0, -1);
-  if (ws.length < 2) return false;
+export function stopPair(text: string, name?: string): boolean {
+  const ws = words(text).map((w) => w.norm);
   const nameWords = name ? wakeWords(name) : [];
   const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
-  const last = ws.at(-1)!;
-  const prev = ws.at(-2)!;
-  if (last === 'stop') return prev === 'stop' || isName(prev);
-  return isName(last) && prev === 'stop';
+  for (let i = 1; i < ws.length; i += 1) {
+    const prev = ws[i - 1];
+    const cur = ws[i];
+    if (cur === 'stop' && (prev === 'stop' || isName(prev))) return true;
+    if (prev === 'stop' && isName(cur)) return true;
+  }
+  return false;
 }
 
 /**

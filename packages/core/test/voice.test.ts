@@ -5,7 +5,7 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { TIMING, VoiceListener, type ListenEventIn, type ListenerDeps } from '../src/voice/listener.ts';
-import { clearlyNotWake, continuation, controlWord, liveStop, matchWake, soundsUnfinished, strayWord, trailingStop } from '../src/voice/wake.ts';
+import { clearlyNotWake, continuation, controlWord, liveStop, matchWake, soundsUnfinished, strayWord, stopPair } from '../src/voice/wake.ts';
 import { Voiceprint, VOICEPRINT } from '../src/voice/voiceprint.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -581,8 +581,9 @@ const tailPartial = (u: number, text: string): ListenEventIn => ({ type: 'partia
 test('live stop: only the plain word, never a mishearing or "cancel"', () => {
   for (const t of ['Stop', 'stop.', 'No, stop!', 'Okay stop it', 'Kelpie, stop', 'stop stop', 'Stop now please']) assert.ok(liveStop(t, 'Kelpie'), t);
   for (const t of ['Shop', 'Stopped.', 'Cancel', 'Stop the music', 'stop at the bridge', '']) assert.ok(!liveStop(t, 'Kelpie'), t);
-  for (const t of ['and then he said stop stop', 'blah blah Kelpie stop', 'whatever, stop Kelpie', 'yeah stop, stop it']) assert.ok(trailingStop(t, 'Kelpie'), t);
-  for (const t of ['get off at the next stop', 'stop', 'please stop', 'non stop']) assert.ok(!trailingStop(t, 'Kelpie'), t);
+  for (const t of ['and then he said stop stop', 'blah blah Kelpie stop', 'whatever, stop Kelpie', 'yeah stop, stop it']) assert.ok(stopPair(t, 'Kelpie'), t);
+  for (const t of ['so the parking stop stop is honestly terrible', 'I end up Kelpie stop circling the block']) assert.ok(stopPair(t, 'Kelpie'), `in the middle: ${t}`);
+  for (const t of ['get off at the next stop', 'stop', 'please stop', 'non stop', 'stop the car and stop the music']) assert.ok(!stopPair(t, 'Kelpie'), t);
 });
 
 test('while busy, "stop" acts on the live words, and its final does nothing more', () => {

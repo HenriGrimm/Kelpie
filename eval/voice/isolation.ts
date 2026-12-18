@@ -90,10 +90,11 @@ interface Run {
   stops: number[];
   logs: string[];
   voices: Float32Array[];
+  heard: string[];
 }
 
 async function stream(audio: Int16Array, over: Partial<ListenerDeps>, setup?: (l: VoiceListener) => void): Promise<Run> {
-  const run: Run = { sent: [], stops: [], logs: [], voices: [] };
+  const run: Run = { sent: [], stops: [], logs: [], voices: [], heard: [] };
   let fed = 0;
   const listener = new VoiceListener({
     open: (onEvent) =>
@@ -101,6 +102,7 @@ async function stream(audio: Int16Array, over: Partial<ListenerDeps>, setup?: (l
         hotwords: ['Kelpie'],
         onEvent: (e) => {
           if (e.type === 'final' && e.voice) run.voices.push(e.voice);
+          if (e.type === 'final' || (e.type === 'partial' && e.tail)) run.heard.push(`${e.type === 'final' ? 'final' : 'tail'}: ${e.text}`);
           onEvent(e as never);
         },
       }),
@@ -208,16 +210,24 @@ const monologue = concat([
 ]);
 const stopWords = tts(USER, 'Stop, stop.');
 const startAt = Math.round(monologue.length * 0.35);
-const scene3 = concat([silence(500), mix(monologue, stopWords, startAt), silence(2500)]);
-const stopEnd = RATE / 2 + startAt + stopWords.length;
-const monologueEnd = RATE / 2 + monologue.length;
-const r3 = await stream(scene3, { busy: () => true });
-const stopMs = r3.stops.length ? Math.round(((r3.stops[0] - stopEnd) / RATE) * 1000) : null;
-console.log('3. "Stop, stop" said over 10 s of someone else talking, during a task');
-console.log(`   stopped ${stopMs === null ? 'never' : `${stopMs} ms after the stop words`}; the talk went on ${Math.round(((monologueEnd - stopEnd) / RATE) * 1000)} ms more (the old wait)`);
-console.log(`   ${stopMs !== null && stopMs < 1500 ? 'PASS' : 'FAIL'}  stopped within 1.5 s, before the talk ended\n`);
+const gain = (pcm: Int16Array, db: number) => Int16Array.from(pcm, (x) => Math.round(x * 10 ** (db / 20)));
+const stopChecks: boolean[] = [];
+// The other talker as loud as the user (same distance from the mic), then 10 dB quieter (across a room).
+for (const db of [0, -10]) {
+  const scene3 = concat([silence(500), mix(gain(monologue, db), stopWords, startAt), silence(2500)]);
+  const stopEnd = RATE / 2 + startAt + stopWords.length;
+  const monologueEnd = RATE / 2 + monologue.length;
+  const r3 = await stream(scene3, { busy: () => true });
+  const stopMs = r3.stops.length ? Math.round(((r3.stops[0] - stopEnd) / RATE) * 1000) : null;
+  const ok = stopMs !== null && stopMs < 1500;
+  stopChecks.push(ok);
+  console.log(`3. "Stop, stop" said over 10 s of someone else talking (${db} dB), during a task`);
+  console.log(`   stopped ${stopMs === null ? 'never' : `${stopMs} ms after the stop words`}; the talk went on ${Math.round(((monologueEnd - stopEnd) / RATE) * 1000)} ms more (the old wait)`);
+  console.log(`   heard: ${JSON.stringify(r3.heard)}`);
+  console.log(`   ${ok ? 'PASS' : 'FAIL'}  stopped within 1.5 s, before the talk ended\n`);
+}
 
 await engine.dispose();
 fs.rmSync(tmp, { recursive: true, force: true });
-const results = [separated, ok2, ok2b, stopMs !== null && stopMs < 1500];
+const results = [separated, ok2, ok2b, ...stopChecks];
 console.log(`${results.filter(Boolean).length}/${results.length} checks`);

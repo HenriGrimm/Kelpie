@@ -34,7 +34,7 @@
  * fakes and mock timers.
  */
 
-import { clearlyNotWake, controlWord, liveStop, matchWake, soundsUnfinished, trailingStop } from './wake.ts';
+import { clearlyNotWake, controlWord, liveStop, matchWake, soundsUnfinished, stopPair } from './wake.ts';
 
 export type ListenEventIn =
   | { type: 'speech'; utterance: number; t0: number }
@@ -506,7 +506,7 @@ export class VoiceListener {
     // "Stop" works any time Kelpie is busy (working, asking, talking): no name,
     // even over Kelpie's own voice, from anyone, and even when it is one
     // utterance of a longer command. Stopping is always the safe direction.
-    if (this.mode !== 'off' && this.deps.busy() && (controlWord(text, this.deps.wakeWord()) === 'stop' || trailingStop(text, this.deps.wakeWord())) && !(this.deps.expectingAnswer() && !/\bstop\b/i.test(text))) {
+    if (this.mode !== 'off' && this.deps.busy() && (controlWord(text, this.deps.wakeWord()) === 'stop' || stopPair(text, this.deps.wakeWord())) && !(this.deps.expectingAnswer() && !/\bstop\b/i.test(text))) {
       this.ignored.delete(u);
       this.notWake.delete(u);
       this.stopNow(u, text);
@@ -594,7 +594,7 @@ export class VoiceListener {
     // Waiting on an answer, "cancel" answers no; only "stop" stops the task.
     if (this.deps.expectingAnswer() && !/\bstop\b/i.test(text)) return false;
     const name = this.deps.wakeWord();
-    if (!(tail ? trailingStop(text, name) : liveStop(text, name) || trailingStop(text, name))) return false;
+    if (!(tail ? stopPair(text, name) : liveStop(text, name) || stopPair(text, name))) return false;
     // Kelpie saying "Stopped." is not the user saying stop.
     if (this.overSelf.has(u) && this.deps.isEcho?.(text)) return false;
     this.stopNow(u, text);

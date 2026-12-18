@@ -24,12 +24,16 @@ export const VOICEPRINT = {
   minSamples: 3,
   /** Most recent commands kept (the voice drifts with mics and rooms). */
   maxSamples: 24,
-  /** Below this similarity to the user's voice: someone else. */
-  other: 0.22,
+  /**
+   * Below this similarity to the user's voice: someone else. Measured on a Mac
+   * (eval/voice/isolation.ts, two system voices): the user's own sentences
+   * scored 0.86–0.93, another voice 0.15–0.24.
+   */
+  other: 0.35,
   /** At or above: the user. Between: can't tell. */
-  user: 0.42,
+  user: 0.5,
   /** A command by name is learned only if it sounds like the user (someone else may use the name). */
-  enrollByName: 0.3,
+  enrollByName: 0.35,
 };
 
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
