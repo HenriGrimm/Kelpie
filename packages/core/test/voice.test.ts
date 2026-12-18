@@ -5,7 +5,7 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { TIMING, VoiceListener, type ListenEventIn, type ListenerDeps } from '../src/voice/listener.ts';
-import { clearlyNotWake, controlWord, matchWake, soundsUnfinished } from '../src/voice/wake.ts';
+import { clearlyNotWake, continuation, controlWord, matchWake, soundsUnfinished, strayWord } from '../src/voice/wake.ts';
 
 // ── Wake word ───────────────────────────────────────────────────────────────
 
@@ -517,4 +517,55 @@ test('a decisive reply sends with no pause; a decline acts on live words', () =>
   } finally {
     mock.timers.reset();
   }
+});
+
+// ── Stop, the way people say it mid-task ───────────────────────────────────
+
+test('"stop" with a lead-in, repeated, or with the name is still stop', () => {
+  for (const t of ['No, stop.', 'Stop, stop!', 'Stop. Stop. Stop.', 'Okay stop it', 'Hey, stop now.', 'Wait, stop!', 'No no stop', 'Just stop.', 'Stop. Stock.']) {
+    assert.equal(controlWord(t), 'stop', t);
+  }
+  assert.equal(controlWord('Kelpie, stop!', 'Kelpie'), 'stop');
+  assert.equal(controlWord('Stop, Kelpy.', 'Kelpie'), 'stop');
+  assert.equal(controlWord('Stocks.'), 'stop');
+  assert.equal(controlWord('Top.'), 'stop');
+  for (const t of ['Stop the music', 'No', 'Okay', 'Stop Spotify', 'Stock up on milk', 'Shop for shoes', 'No, open Safari', 'Stay', 'Save it']) {
+    assert.notEqual(controlWord(t, 'Kelpie'), 'stop', t);
+  }
+  // "wait" alone still pauses.
+  assert.equal(controlWord('Wait'), 'pause');
+});
+
+test('during a task "no, stop" works without the name, in or out of a conversation', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness({ busy: () => true });
+    l.startAmbient();
+    say(speech(0));
+    say(final(0, 'No, stop!'));
+    assert.ok(log.includes('command:No, stop!:wake'));
+    const c = inConversation({ busy: () => true });
+    c.say(speech(1));
+    c.say(final(1, 'Stop, stop.'));
+    assert.ok(c.log.includes('command:Stop, stop.:conversation'), 'sent at once, no pause');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a stray word is one word that is no command', () => {
+  assert.equal(strayWord('Listening.'), true);
+  assert.equal(strayWord('Okay.'), true);
+  assert.equal(strayWord('Stop.'), false);
+  assert.equal(strayWord('Pause'), false);
+  assert.equal(strayWord('Spotify', (t) => /spotify/i.test(t)), false);
+  assert.equal(strayWord('Open Safari'), false);
+});
+
+test('"…and open it" right after a command joins it into one sentence', () => {
+  assert.equal(continuation('Go to Google.', 'And Open it.'), 'Go to Google and Open it.');
+  assert.equal(continuation('Open Safari', 'then search for flights'), 'Open Safari then search for flights');
+  assert.equal(continuation('Go to Google.', 'Open Mail.'), null);
+  assert.equal(continuation('Go to Google.', 'And.'), null);
+  assert.equal(continuation('Go to Google.', 'Andrew is here'), null);
 });

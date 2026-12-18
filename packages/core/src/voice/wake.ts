@@ -153,18 +153,71 @@ export function soundsUnfinished(text: string): boolean {
   return DANGLING.has(last) || /[,;:-]\s*$/.test(text.trim());
 }
 
-/** Spoken control words: acted on at once, and allowed while a task is running. */
-export function controlWord(text: string): 'stop' | 'pause' | 'resume' | 'sleep' | null {
+/** A word heard for "stop": the word itself, or a lone mishearing of it. */
+function stopWord(w: string): boolean {
+  if (w === 'stop') return true;
+  // One letter or a clipped onset away ("Stock.", "Stopp", "Shop", "top"): no
+  // single word like that is a task, and erring toward stop is the safe side.
+  if (/^(stock|stocks|stomp|stops|stopped|stopping|stuck|top|stoppe)$/.test(w)) return true;
+  return /^s\w{2,4}$/.test(w) && editDistance(w, 'stop') === 1 && !/^(stay|step|show|save|send|scan|sort|skip|stab)$/.test(w);
+}
+
+/** Words that may come around a spoken "stop" without making it something else: "no, stop", "okay stop it". */
+const STOP_LEAD = new Set(['no', 'ok', 'okay', 'hey', 'oh', 'um', 'uh', 'wait', 'please', 'just']);
+const STOP_TAIL = new Set(['it', 'that', 'now', 'please', 'right', 'there']);
+
+/**
+ * Spoken control words: acted on at once, and allowed while a task is running.
+ * `name` (the wake word) may open or close a stop ("Kelpie, stop", "stop Kelpie").
+ */
+export function controlWord(text: string, name?: string): 'stop' | 'pause' | 'resume' | 'sleep' | null {
   const t = words(text).map((w) => w.norm).join(' ');
   // End the conversation (not the task): back to answering only to the name.
   if (/^(ok |okay |alright |thanks |thank you )?(stop listening|you can stop listening|thats all|that is all|thats it|that will be all|thatll be all|im done|we re done|were done|go to sleep|goodbye|good bye|bye|bye bye|see you|thanks|thank you|thank you very much|thanks a lot|cheers)( for now| thanks| thank you)?$/.test(t)) return 'sleep';
   if (/^(stop|cancel|abort|halt|never ?mind|forget it|quit it)( it| that| now| please)*$/.test(t)) return 'stop';
   if (/^(pause|hold on|wait|hang on)( a (sec|second|moment|minute))?( please)?$/.test(t)) return 'pause';
   if (/^(resume|continue|go on|keep going|carry on|go ahead)( please)?$/.test(t)) return 'resume';
-  // A lone word one letter from "stop" ("Stock.", "Stopp", "Shop") is a
-  // misheard stop: no single word like that is a task. Erring toward stop is
-  // the safe side.
-  if (/^(stock|stomp|stops|stopped|stuck|top)$/.test(t)) return 'stop';
-  if (/^s\w{2,4}$/.test(t) && editDistance(t, 'stop') === 1 && !/^(stay|step|show|save|send|scan|sort|skip|stab)$/.test(t)) return 'stop';
+  if (isStop(t, name)) return 'stop';
   return null;
+}
+
+/**
+ * "Stop" said the way people say it to a machine that keeps going: repeated
+ * ("stop, stop"), with a lead-in ("no, stop", "okay stop it") or with the
+ * name ("stop Kelpie"); or one word misheard for it ("Stock.").
+ */
+function isStop(t: string, name?: string): boolean {
+  let ws = t.split(' ').filter(Boolean);
+  if (!ws.length || ws.length > 6) return false;
+  const nameWords = name ? wakeWords(name) : [];
+  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
+  while (ws.length > 1 && (STOP_LEAD.has(ws[0]) || isName(ws[0]))) ws = ws.slice(1);
+  while (ws.length > 1 && (STOP_TAIL.has(ws.at(-1)!) || isName(ws.at(-1)!))) ws = ws.slice(0, -1);
+  if (ws.length === 1) return stopWord(ws[0]);
+  // Repeated: every word is "stop" (one of them may be misheard).
+  return ws.length <= 4 && ws.filter((w) => w === 'stop').length >= 1 && ws.every(stopWord);
+}
+
+/**
+ * One word that is no command: not a control word and not something the
+ * caller can act on alone (`actionable`, e.g. the fast path). In a
+ * conversation, where no name is needed, such a word is noise or the room.
+ */
+export function strayWord(text: string, actionable: (text: string) => boolean = () => false): boolean {
+  return words(text).length === 1 && !controlWord(text) && !actionable(text);
+}
+
+const JOINERS = /^(and|and then|then|also|plus|and also|after that)\b[\s,]*/i;
+
+/**
+ * `rest` carries on `first` ("and open it" after "Go to Google."): the whole
+ * sentence, "Go to Google and open it". Null when `rest` starts afresh.
+ */
+export function continuation(first: string, rest: string): string | null {
+  const r = rest.trim();
+  if (!JOINERS.test(r) || words(r).length < 2) return null;
+  const head = first.trim().replace(/[.!?…]+$/, '');
+  if (!head) return null;
+  const tail = r.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase());
+  return `${head} ${tail}`;
 }
