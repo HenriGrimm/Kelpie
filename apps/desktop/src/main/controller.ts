@@ -19,6 +19,7 @@ import { DEFAULT_SETTINGS } from '@kelpie/protocol';
 
 import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
+import { PracticeFlow } from '../shared/practice.ts';
 import type { AppPrefs, AppState, HudMode, HudStep, HudView, PrivacyPane, UiCommand, WindowRole } from '../shared/ipc.ts';
 import { tierFromMemory } from '../shared/ipc.ts';
 import { ConfirmCard } from './confirm.ts';
@@ -66,10 +67,11 @@ export interface ControllerOptions {
   snapshot: boolean;
 }
 
-const PRACTICE_TASK = 'Open TextEdit, start a new document and type: hello from Kelpie';
-
 export class Controller {
-  private practicing = false;
+  /** Onboarding's practice step: listens for the practice line; nothing runs until it's said (or typed). */
+  private readonly practice = new PracticeFlow();
+  private practiceSent = '';
+  private lastPracticeLevelAt = 0;
   readonly hud = new Hud();
   readonly overlay = new Overlay();
   readonly card = new ConfirmCard();
@@ -152,6 +154,10 @@ export class Controller {
     if (!this.snapshot) this.mic.preload();
     this.mic.onFrame = (pcm, level) => {
       this.send({ type: 'voice.audio', pcm });
+      if (this.practice.active && Date.now() - this.lastPracticeLevelAt > 45) {
+        this.lastPracticeLevelAt = Date.now();
+        push(this.panels.onboarding, { kind: 'level', level });
+      }
       if (!this.voice.addressed && !this.view.hearing) return;
       this.lastLocalLevelAt = Date.now();
       this.hud.level(level);
@@ -166,6 +172,7 @@ export class Controller {
     powerMonitor.on('suspend', locked(true));
     powerMonitor.on('resume', locked(false));
     this.mic.onError = (message, name) => this.micFailed(message, name);
+    this.panels.onClosedOnboarding = () => this.endPractice();
     this.link.onEvent((event) => this.onCoreEvent(event));
     this.link.onStatus((status) => this.onLinkStatus(status));
     this.applyHotkeys();
@@ -301,6 +308,7 @@ export class Controller {
   private onLinkStatus(status: CoreLinkStatus): void {
     const prev = this.state.core.state;
     this.state.core = status;
+    if (status.state === 'up' && prev !== 'up' && this.practice.active) this.send({ type: 'voice.hold', on: true });
     this.schedulePushState();
     this.syncListening();
     if (status.state === 'restarting' && prev !== 'restarting') {
@@ -329,6 +337,7 @@ export class Controller {
   private abandonTask(message: string): void {
     const pending = this.card.request;
     if (pending) this.closeConfirm(pending.confirmId, false, 'stopped');
+    if (this.practice.finished(false)) this.pushPractice();
     this.overlay.clear();
     // Core is restarting: its listener is gone. Close the mic; syncListening reopens it once core is back.
     this.voice.addressed = false;
@@ -377,10 +386,26 @@ export class Controller {
         }
         if (this.view.mode !== 'listening') this.render({ ...this.listeningView() });
         this.render({ partial: event.text });
+        if (this.practice.active) {
+          this.practice.partial(event.text);
+          this.pushPractice();
+        }
         return;
       case 'voice.final':
         if (typeof this.view.steering === 'string' || (this.taskRunning() && !this.asking && this.view.mode !== 'confirming')) {
           this.render({ steering: null });
+          return;
+        }
+        if (this.practice.waiting && !this.asking && !this.card.request) {
+          // Core held the command (voice.hold): run the practice task only if this was its line.
+          const run = this.practiceHeard(event.text);
+          if (run) {
+            this.send({ type: 'task.start', text: run, source: 'voice' });
+            this.render({ mode: 'thinking', request: event.text, partial: '', headline: '', detail: '' });
+          } else {
+            this.task = null;
+            this.hideHud();
+          }
           return;
         }
         if (this.task && !this.asking) this.task.request = event.text;
@@ -570,10 +595,7 @@ export class Controller {
 
   private onDone(taskId: string, ok: boolean, summary: string, steps: number, elapsedMs: number): void {
     if (this.task && this.task.id !== taskId) return;
-    if (this.practicing) {
-      this.practicing = false;
-      this.panels.broadcast({ kind: 'sandbox-result', ok });
-    }
+    if (this.practice.finished(ok)) this.pushPractice();
     const pending = this.card.request;
     if (pending && pending.taskId === taskId) this.closeConfirm(pending.confirmId, false, 'stopped');
     const task = this.task;
@@ -644,7 +666,7 @@ export class Controller {
       !this.snapshot &&
       !this.link.mock &&
       st.settings.alwaysListening &&
-      st.settings.onboarded &&
+      (st.settings.onboarded || this.practice.active) &&
       st.core.state === 'up' &&
       st.status?.voice === 'ready' &&
       Mic.access() === 'granted' &&
@@ -671,6 +693,7 @@ export class Controller {
       log.info('stopped always-listening');
     }
     this.refreshTray();
+    this.pushPractice();
   }
 
   pttDown(): void {
@@ -732,6 +755,7 @@ export class Controller {
     if (this.view.mode !== 'hidden' && !!this.view.hearing !== this.hearingNow()) this.render({});
     this.applyHotkeys();
     this.refreshTray();
+    this.pushPractice();
   }
 
   /** Drop the command being spoken; the mic stays on in ambient mode. */
@@ -763,6 +787,7 @@ export class Controller {
     }, true);
     this.scheduleHide(7000);
     this.schedulePushState();
+    this.pushPractice();
   }
 
   stop(): void {
@@ -827,7 +852,15 @@ export class Controller {
     const panel = from('onboarding', 'settings');
     switch (cmd.type) {
       case 'hud.submit':
-        if (from('hud')) this.submitTask(cmd.text);
+        if (!from('hud')) return;
+        if (this.practice.waiting) {
+          // Typed instead of said: the same rule as speech.
+          const run = this.practiceHeard(cmd.text);
+          if (run) this.submitTask(run);
+          else this.closeEntry();
+          return;
+        }
+        this.submitTask(cmd.text);
         return;
       case 'hud.answer':
         if (!from('hud') || !this.asking) return;
@@ -934,11 +967,10 @@ export class Controller {
       case 'core.restart':
         this.link.restart();
         return;
-      case 'sandbox.open':
+      case 'practice':
         // The practice run acts in TextEdit, a real app: Kelpie never acts on its own
         // windows (safety floor), so a practice window drawn by Kelpie can't be used.
-        this.practicing = true;
-        this.submitTask(PRACTICE_TASK);
+        if (from('onboarding')) this.onPractice(cmd.action);
         return;
       case 'onboarding.finish':
         this.finishOnboarding();
@@ -952,6 +984,52 @@ export class Controller {
       default:
         return;
     }
+  }
+
+  // ── Onboarding practice ───────────────────────────────────────────────────
+
+  private onPractice(action: string): void {
+    if (action === 'begin') {
+      if (!this.practice.active) {
+        this.practice.begin();
+        // Core reports what it hears but runs nothing; listen even before onboarding is done.
+        this.send({ type: 'voice.hold', on: true });
+        this.syncListening();
+      }
+      this.practiceSent = '';
+      this.pushPractice();
+    } else if (action === 'end') {
+      this.endPractice();
+    } else if (action === 'talk') {
+      this.pttDown();
+    } else if (action === 'type') {
+      this.openEntry();
+    }
+  }
+
+  private endPractice(): void {
+    if (!this.practice.active) return;
+    this.practice.end();
+    this.send({ type: 'voice.hold', on: false });
+    this.syncListening();
+  }
+
+  /** The practice task to run for what was said or typed, or null (the step asks again). */
+  private practiceHeard(text: string): string | null {
+    const run = this.practice.heard(text);
+    log.info(run ? 'practice: heard the practice line' : 'practice: heard something else; asking again');
+    this.pushPractice();
+    return run;
+  }
+
+  private pushPractice(): void {
+    if (!this.practice.active) return;
+    this.practice.listening(this.voice.addressed, this.voice.mode);
+    const view = this.practice.view;
+    const key = JSON.stringify(view);
+    if (key === this.practiceSent) return;
+    this.practiceSent = key;
+    push(this.panels.onboarding, { kind: 'practice', view });
   }
 
   setSettings(patch: Partial<Settings>): void {

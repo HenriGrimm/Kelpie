@@ -1,8 +1,8 @@
 /**
  * First-run onboarding (PLAN §5.12): welcome and privacy, this Mac's tier,
  * models, microphone, Accessibility and Screen Recording for KelpieDriver, a
- * practice task in a sandbox window, then shortcuts, autonomy and the deny
- * list. Finishing sets `onboarded: true`.
+ * practice task the user asks for out loud (or types), then shortcuts,
+ * autonomy and the deny list. Finishing sets `onboarded: true`.
  */
 
 import './onboarding.css';
@@ -10,7 +10,8 @@ import './onboarding.css';
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
 import { TIERS } from '../../shared/ipc.ts';
-import { $, announce, h, kelpie } from '../shared/bridge.ts';
+import { type PracticeView, practicePhrase } from '../../shared/practice.ts';
+import { $, announce, h, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
 import { driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
@@ -25,6 +26,9 @@ let step = 0;
 let practiced = false;
 let update: ((s: AppState) => void) | null = null;
 const visited = new Set<number>([0]);
+let practiceView: PracticeView | null = null;
+let meter: Meter | null = null;
+let lastSaid = '';
 
 const CHECK = '<svg viewBox="0 0 12 12"><path d="M2.5 6.3 L5 8.6 L9.6 3.6"/></svg>';
 
@@ -240,39 +244,73 @@ const STEPS: Step[] = [
   {
     title: 'Practice',
     build: () => {
-      const result = h('div.result', { 'aria-live': 'polite' });
+      const sayLabel = h('small');
+      const phrase = h('span.phrase');
+      const canvas = h('canvas.meter', { 'aria-hidden': 'true' });
+      const listen = h('div.listen');
+      const text = h('div.listen-text');
+      const heard = h('div.heard');
+      const acts = h('div.acts');
+      const note = h('p.hint', { style: 'margin:12px 0 0' });
+      const typed = h('div.practice-alt', null, h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'practice', action: 'type' }) }, 'Type It Instead'), h('span.hint', { id: 'typehint', style: 'margin:0' }));
+      listen.append(canvas, h('div.listen-body', null, text, heard), acts);
+      meter = makeMeter(canvas);
       const el = h(
         'div',
         null,
-        h('h1.title', null, 'Try a practice run'),
-        h('p.lede', null, 'Kelpie opens TextEdit, starts a new document and types a line. Nothing is saved or sent.'),
-        h(
-          'div.box',
-          null,
-          h(
-            'div.practice',
-            null,
-            h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'sandbox.open' }) }, 'Start the Practice Run'),
-            h('p.say', null, h('small', null, 'KELPIE WILL DO'), '“Open TextEdit, start a new document and type: hello from Kelpie”'),
-            h('div.howto', { id: 'howto' }),
-            result,
-          ),
-        ),
+        h('h1.title', null, 'Try it: ask Kelpie'),
+        h('p.lede', null, 'Say the line below the way you’ll talk to Kelpie from now on. It opens TextEdit, starts a new document and types a line. Nothing is saved or sent.'),
+        h('div.box', null, h('div.practice', null, h('p.say', { style: 'margin-top:0' }, sayLabel, phrase), listen, typed)),
+        note,
       );
       return {
         el,
         update: (s) => {
           const k = hk(s);
-          $('#howto', el).replaceChildren(
-            s.settings.alwaysListening
-              ? h('div', null, h('b', null, 'By voice'), `Say “${s.settings.wakeWord}, ” then what you want, and pause. Or press `, h('kbd', null, k.ptt), ' instead of saying the name.')
-              : h('div', null, h('b', null, 'By voice'), 'Press ', h('kbd', null, k.ptt), ', say it, and pause.'),
-            h('div', null, h('b', null, 'By typing'), 'Press ', h('kbd', null, k.entry), ', type it, press Return.'),
-          );
-          result.className = `result ${practiced ? 'ok' : ''}`;
-          result.textContent = practiced ? '✓ Nicely done. That’s all there is to it.' : 'Watch for Kelpie’s orange cursor.';
+          const ambient = s.settings.alwaysListening;
+          const pv = practiceView;
+          sayLabel.textContent = ambient ? 'Say' : `Press ${k.ptt}, then say`;
+          phrase.textContent = `“${practicePhrase(ambient ? s.settings.wakeWord : null)}”`;
+          $('#typehint', typed).replaceChildren('or press ', h('kbd', null, k.entry), ' and type it.');
+          const blocked = micBlocker(s);
+          let line: { text: string; tone?: 'ok' | 'warn'; say?: string } = { text: '' };
+          let buttons: HTMLElement[] = [];
+          let hearing = false;
+          if (pv?.phase === 'running') {
+            hearing = pv.mic !== 'off';
+            line = { text: 'Kelpie heard you and is on it. Watch for its orange cursor in TextEdit.', say: 'Kelpie heard you and is starting the practice task.' };
+          } else if (pv?.addressed) {
+            hearing = true;
+            line = { text: 'Listening…', say: 'Kelpie is listening.' };
+          } else if (blocked) {
+            line = { text: blocked.text, tone: 'warn', say: blocked.text };
+            buttons = blocked.acts;
+          } else {
+            hearing = !!pv && pv.mic !== 'off';
+            if (pv?.result === 'ok') line = { text: '✓ Nicely done. That’s how you ask Kelpie for anything.', tone: 'ok', say: 'Practice task done. Nicely done.' };
+            else if (pv?.retry) line = { text: `I heard “${clip(pv.retry, 80)}”. For this practice, say the line above.`, say: `Kelpie heard: ${pv.retry}. For this practice, say the line above.` };
+            else if (pv?.result === 'failed') line = { text: 'That didn’t finish. Try saying it again, or skip for now.', tone: 'warn', say: 'The practice task didn’t finish. Try again, or skip for now.' };
+            else if (pv?.mic === 'ambient') line = { text: `Listening for “${s.settings.wakeWord}”…` };
+            else if (!ambient || pv?.mic === 'session') line = { text: `Press ${k.ptt} when you’re ready.` };
+            else line = { text: 'Getting the microphone ready…' };
+            if (!ambient || !pv || pv.mic === 'off') buttons = [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'practice', action: 'talk' }) }, 'Start Talking')];
+          }
+          text.className = `listen-text ${line.tone ?? ''}`;
+          text.textContent = line.text;
+          heard.textContent = pv?.addressed && pv.partial ? `“${pv.partial}”` : '';
+          heard.hidden = !heard.textContent;
+          acts.replaceChildren(...buttons);
+          listen.classList.toggle('on', hearing);
+          listen.classList.toggle('addressed', !!pv?.addressed);
+          if (hearing) meter?.start();
+          else meter?.stop();
+          note.textContent = actBlocker(s) ?? '';
+          note.hidden = !note.textContent;
+          // Announce changes of state, not every word of the transcript.
+          if (line.say && line.say !== lastSaid) announce(live, line.say);
+          lastSaid = line.say ?? '';
         },
-        next: { label: 'Continue', skip: 'Skip practice' },
+        next: { label: 'Continue', enabled: () => practiced, skip: 'Skip practice' },
       };
     },
   },
@@ -318,6 +356,107 @@ const STEPS: Step[] = [
     },
   },
 ];
+
+// ── Practice helpers ────────────────────────────────────────────────────────
+
+const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
+/** Why Kelpie can't hear the practice line right now, with what to do about it. */
+function micBlocker(s: AppState): { text: string; acts: HTMLElement[] } | null {
+  if (s.microphone === 'denied' || s.microphone === 'restricted') {
+    return { text: 'Kelpie isn’t allowed to use the microphone, so it can’t hear you. Turn on Kelpie in System Settings, or type the line instead.', acts: [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'open.privacy', pane: 'microphone' }) }, 'Open Microphone Settings')] };
+  }
+  if (s.microphone !== 'granted') {
+    return { text: 'Kelpie needs the microphone to hear you. Allow it, or type the line instead.', acts: [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'mic.request' }) }, 'Allow Microphone')] };
+  }
+  if (s.core.state !== 'up' && s.core.state !== 'mock') return { text: 'Kelpie’s engine isn’t running yet, so it can’t listen. You can type the line instead.', acts: [] };
+  if (s.status && s.status.voice !== 'ready') return { text: 'Speech recognition is still getting ready (it comes with the models). You can type the line instead.', acts: [] };
+  return null;
+}
+
+/** Why the practice task couldn't act yet, if so. */
+function actBlocker(s: AppState): string | null {
+  const st = s.status;
+  if (!st) return null;
+  if (st.driver !== 'connected' || !st.permissions?.accessibility || !st.permissions?.screenRecording) return 'KelpieDriver doesn’t have its permissions yet, so Kelpie can’t use TextEdit. Go back to Permissions, or skip this for now.';
+  if (st.models.some((m) => m.state === 'downloading' || m.state === 'absent' || m.state === 'error')) return 'The models are still getting ready; the practice runs once they are.';
+  return null;
+}
+
+interface Meter {
+  level(v: number): void;
+  start(): void;
+  stop(): void;
+}
+
+/** The HUD's waveform, small: a short scrolling history of real input levels. */
+function makeMeter(canvas: HTMLCanvasElement): Meter {
+  const BARS = 9;
+  const levels = new Float32Array(BARS);
+  let target = 0;
+  let smooth = 0;
+  let raf = 0;
+  let lastPush = 0;
+  let t0 = 0;
+  const draw = (now: number, still = false) => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const hgt = canvas.clientHeight;
+    if (!w || !hgt) return;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(hgt * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    smooth += (target - smooth) * 0.35;
+    target *= 0.92;
+    if (now - lastPush > 55) {
+      lastPush = now;
+      levels.copyWithin(0, 1);
+      levels[BARS - 1] = smooth;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, hgt);
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#d35e1f';
+    const gap = 2;
+    const barW = Math.max(1.5, (w - gap * (BARS - 1)) / BARS);
+    const reduced = prefersReducedMotion();
+    for (let i = 0; i < BARS; i++) {
+      const idle = reduced || still ? 0.08 : 0.09 + 0.05 * Math.sin((now - t0) / 380 + i * 0.6);
+      const bh = Math.max(2, Math.max(idle, levels[i]!) * hgt);
+      ctx.globalAlpha = 0.3 + 0.7 * (i / (BARS - 1)) ** 1.4;
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(i * (barW + gap), hgt / 2 - bh / 2, barW, bh, barW / 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  };
+  return {
+    level(v) {
+      target = Math.min(1, Math.sqrt(Math.max(0, v)) * 1.05);
+    },
+    start() {
+      if (raf) return;
+      t0 = performance.now();
+      const loop = (now: number) => {
+        raf = requestAnimationFrame(loop);
+        draw(now);
+      };
+      raf = requestAnimationFrame(loop);
+    },
+    stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      levels.fill(0);
+      target = 0;
+      smooth = 0;
+      // Flat, dimmed bars: the mic isn't on.
+      requestAnimationFrame((now) => draw(now, true));
+    },
+  };
+}
 
 // ── Shell ───────────────────────────────────────────────────────────────────
 
@@ -369,9 +508,20 @@ function drawFoot(next?: Next): void {
 type Next = { label: string; enabled?: (s: AppState) => boolean; skip?: string };
 let currentNext: Next | undefined;
 
+const PRACTICE_STEP = STEPS.findIndex((s) => s.title === 'Practice');
+
 function go(i: number): void {
+  const from = step;
   step = Math.max(0, Math.min(STEPS.length - 1, i));
   visited.add(step);
+  meter?.stop();
+  meter = null;
+  // Kelpie listens for the practice line only while its step is on screen.
+  if (from === PRACTICE_STEP && step !== PRACTICE_STEP) kelpie.send({ type: 'practice', action: 'end' });
+  if (step === PRACTICE_STEP) {
+    lastSaid = '';
+    kelpie.send({ type: 'practice', action: 'begin' });
+  }
   const built = STEPS[step]!.build();
   update = built.update ?? null;
   currentNext = built.next;
@@ -403,6 +553,13 @@ kelpie.on((push) => {
     practiced = practiced || push.ok;
     if (state) update?.(state);
     if (push.ok) announce(live, 'Practice task done.');
+  } else if (push.kind === 'practice') {
+    practiceView = push.view;
+    practiced = practiced || push.view.result === 'ok';
+    if (state) update?.(state);
+    drawFoot(currentNext);
+  } else if (push.kind === 'level') {
+    meter?.level(push.level);
   } else if (push.kind === 'onboarding-step') {
     go(push.step);
   } else if (push.kind === 'snapshot') {

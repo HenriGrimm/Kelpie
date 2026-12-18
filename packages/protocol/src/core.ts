@@ -48,6 +48,12 @@ export type CoreCommand =
   | { type: 'voice.press' }
   | { type: 'voice.end' }
   | { type: 'voice.cancel' }
+  /**
+   * Onboarding practice: while on, a spoken command (with no task or card
+   * waiting for one) is reported as `voice.final` but not run; Kelpie.app
+   * decides what to run with `task.start`.
+   */
+  | { type: 'voice.hold'; on: boolean }
   | { type: 'settings.get' }
   | { type: 'settings.set'; patch: Partial<Settings> }
   | { type: 'status.get' }
