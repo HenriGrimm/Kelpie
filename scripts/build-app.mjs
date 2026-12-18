@@ -7,8 +7,13 @@
  *
  * Environment:
  *   KELPIE_SIGN_IDENTITY    codesign identity (default: Developer ID Application: Henri Grimm (9JX6P6RFB6));
- *                           "-" builds an unsigned app for local testing.
+ *                           "-" builds an ad-hoc signed app (no Developer ID, not notarizable) for
+ *                           local testing and CI.
  *   APPLE_KEYCHAIN_PROFILE  notarytool keychain profile; when set, the app is notarized and stapled.
+ *   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
+ *                           alternatively, an App Store Connect API key (.p8 path, key ID, issuer ID)
+ *                           for notarytool, as used by the release workflow. Takes precedence over
+ *                           APPLE_KEYCHAIN_PROFILE when all three are set.
  *   KELPIE_LLAMA_DIR        llama.cpp build to bundle (default ~/.unsloth/llama.cpp/build/bin,
  *                           then ~/.minnow/models-runtime/llama-cpp).
  *   KELPIE_SKIP_ZIP=1       skip the zip.
@@ -20,7 +25,8 @@
  *   The whole bundle is sealed by the code signature, so asar adds no integrity.
  * - The app is staged from apps/desktop/dist into apps/desktop/out/stage with a
  *   dependency-free package.json, so electron-builder never runs npm or touches the
- *   workspace. Electron comes from node_modules/electron/dist (no download).
+ *   workspace. Electron comes from node_modules/electron/dist. Electron downloads that
+ *   lazily, so a fresh checkout (CI) fetches it once through electron's own install.js.
  * - Native pieces that arrive already signed with our Developer ID (KelpieDriver.app
  *   and kelpie-bridge, which carry their own entitlements) are left as they are and
  *   excluded from electron-builder's signing pass; anything unsigned or signed by
@@ -52,6 +58,7 @@ const HOME = os.homedir();
 
 const DEFAULT_IDENTITY = 'Developer ID Application: Henri Grimm (9JX6P6RFB6)';
 const IDENTITY = process.env.KELPIE_SIGN_IDENTITY ?? DEFAULT_IDENTITY;
+/** True for a Developer ID (or other real) identity; false for an ad-hoc build. */
 const SIGN = IDENTITY !== '-' && IDENTITY !== '';
 const TEAM = IDENTITY.match(/\(([A-Z0-9]{10})\)\s*$/)?.[1] ?? null;
 
@@ -244,8 +251,22 @@ function electronVersion() {
   return JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
 }
 
+/** node_modules/electron/dist arrives lazily (on first `electron` run); fetch it if this checkout has none yet. */
+function ensureElectronDist() {
+  const electronDir = path.join(ROOT, 'node_modules', 'electron');
+  const pathFile = path.join(electronDir, 'path.txt');
+  const exe = fs.existsSync(pathFile) ? path.join(electronDir, 'dist', fs.readFileSync(pathFile, 'utf8').trim()) : null;
+  if (exe && fs.existsSync(exe)) return;
+  step(`Fetching Electron ${electronVersion()} (node_modules/electron/dist is missing)`);
+  execFileSync(process.execPath, [path.join(electronDir, 'install.js')], { stdio: 'inherit' });
+}
+
 async function pack() {
-  step(`Packaging with electron-builder (Electron ${electronVersion()}, ${SIGN ? `signing as ${IDENTITY}` : 'unsigned'})`);
+  ensureElectronDist();
+  // electron-builder skips all signing in pull-request CI builds (GITHUB_BASE_REF set).
+  // An ad-hoc signature uses no secrets, so keep it there too.
+  if (!SIGN) process.env.CSC_FOR_PULL_REQUEST ??= 'true';
+  step(`Packaging with electron-builder (Electron ${electronVersion()}, ${SIGN ? `signing as ${IDENTITY}` : 'ad-hoc signed'})`);
   /** @type {import('electron-builder').Configuration} */
   const config = {
     appId: 'com.kelpie.app',
@@ -273,7 +294,9 @@ async function pack() {
       gatekeeperAssess: false,
       entitlements: path.join(BUILD, 'entitlements.mac.plist'),
       entitlementsInherit: path.join(BUILD, 'entitlements.mac.inherit.plist'),
-      identity: SIGN ? IDENTITY.replace(/^Developer ID Application:\s*/, '') : null,
+      // "-" is an ad-hoc signature: without one the bundle keeps Electron's linker-only
+      // signature, which no longer matches the renamed app, and macOS reports it as damaged.
+      identity: SIGN ? IDENTITY.replace(/^Developer ID Application:\s*/, '') : '-',
       notarize: false,
       signIgnore: [
         // Already signed with their own entitlements (checked in afterPack).
@@ -303,8 +326,8 @@ async function pack() {
 function verify(appPath) {
   step('Verifying');
   const report = {};
+  report.codesign = run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], { allowFail: true });
   if (SIGN) {
-    report.codesign = run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], { allowFail: true });
     run('/usr/bin/codesign', ['-dv', '--verbose=2', appPath], { allowFail: true });
     const nested = [
       'Contents/Library/LoginItems/KelpieDriver.app',
@@ -322,7 +345,7 @@ function verify(appPath) {
       if (!ok) warn(`${rel} failed codesign --verify`);
     }
     report.spctl = run('/usr/sbin/spctl', ['-a', '-vv', '-t', 'exec', appPath], { allowFail: true });
-    if (!report.spctl.ok) note(process.env.APPLE_KEYCHAIN_PROFILE ? 'Gatekeeper rejected the app.' : 'Gatekeeper rejection is expected until the app is notarized (set APPLE_KEYCHAIN_PROFILE).');
+    if (!report.spctl.ok) note(notaryAuth() ? 'Gatekeeper rejected the app (not notarized yet).' : 'Gatekeeper rejection is expected until the app is notarized (set APPLE_KEYCHAIN_PROFILE or APPLE_API_KEY*).');
   }
   const llama = path.join(appPath, 'Contents', 'Resources', 'llama', 'llama-server');
   if (fs.existsSync(llama)) {
@@ -335,15 +358,35 @@ function verify(appPath) {
   return report;
 }
 
+/** notarytool credentials: an App Store Connect API key (CI) or a keychain profile (local). */
+function notaryAuth() {
+  const { APPLE_API_KEY: key, APPLE_API_KEY_ID: keyId, APPLE_API_ISSUER: issuer, APPLE_KEYCHAIN_PROFILE: profile } = process.env;
+  if (key && keyId && issuer) return { label: `API key ${keyId}`, args: ['--key', key, '--key-id', keyId, '--issuer', issuer] };
+  if (profile) return { label: `keychain profile ${profile}`, args: ['--keychain-profile', profile] };
+  return null;
+}
+
 function notarize(appPath) {
-  const profile = process.env.APPLE_KEYCHAIN_PROFILE;
-  if (!profile || !SIGN) return false;
-  step(`Notarizing with keychain profile ${profile}`);
+  const auth = notaryAuth();
+  if (!auth || !SIGN) return false;
+  step(`Notarizing with ${auth.label}`);
   const zip = path.join(RELEASE, 'Kelpie-notarize.zip');
   fs.rmSync(zip, { force: true });
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zip]);
-  run('/usr/bin/xcrun', ['notarytool', 'submit', zip, '--keychain-profile', profile, '--wait']);
+  const submitted = spawnSync('/usr/bin/xcrun', ['notarytool', 'submit', zip, ...auth.args, '--wait', '--output-format', 'json'], { encoding: 'utf8' });
   fs.rmSync(zip, { force: true });
+  if (submitted.stderr?.trim()) note(submitted.stderr.trim().split('\n').join('\n  '));
+  let result = null;
+  try {
+    result = JSON.parse(submitted.stdout);
+    note(`submission ${result.id}: ${result.status}`);
+  } catch {
+    note(submitted.stdout ?? '');
+  }
+  if (result?.status !== 'Accepted') {
+    if (result?.id) run('/usr/bin/xcrun', ['notarytool', 'log', result.id, ...auth.args], { allowFail: true });
+    throw new Error(`notarization failed (status ${result?.status ?? 'unknown'})`);
+  }
   run('/usr/bin/xcrun', ['stapler', 'staple', appPath]);
   run('/usr/sbin/spctl', ['-a', '-vv', '-t', 'exec', appPath], { allowFail: true });
   return true;
@@ -376,11 +419,11 @@ async function main() {
   step('Done');
   note(`app: ${appPath} (${size(appPath)})`);
   if (zipped) note(`zip: ${zipped}`);
-  note(`signed: ${SIGN ? `${IDENTITY}${report.codesign?.ok ? ' (verified)' : ' (VERIFY FAILED)'}` : 'no'}; notarized: ${notarized ? 'yes' : 'no'}`);
+  note(`signed: ${SIGN ? IDENTITY : 'ad-hoc'}${report.codesign?.ok ? ' (verified)' : ' (VERIFY FAILED)'}; notarized: ${notarized ? 'yes' : 'no'}`);
   note(`included: ${included.join('; ')}`);
   if (warnings.length) note(`warnings:\n    - ${warnings.join('\n    - ')}`);
   note(`took ${((Date.now() - started) / 1000).toFixed(0)} s`);
-  if (SIGN && !report.codesign?.ok) process.exit(1);
+  if (!report.codesign?.ok) process.exit(1);
 }
 
 main().catch((error) => {

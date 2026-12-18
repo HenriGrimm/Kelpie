@@ -1,0 +1,255 @@
+# Builds a Developer ID signed, notarized and stapled Kelpie.app, packs it as a zip
+# and a DMG, and attaches both to a draft GitHub Release for the pushed v* tag.
+# Run by hand (workflow_dispatch) on a branch, it does everything except the release
+# and uploads the files as a workflow artifact instead. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  # llama.cpp runtime bundled into the app (llama-server and the dylibs it links).
+  # Tag b12966 of ggml-org/llama.cpp, pinned by commit.
+  LLAMA_CPP_REF: 9a811bab3c4242226acfcdff4b75e64d590a1e0f
+
+jobs:
+  release:
+    name: Sign, notarize and draft a release
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: write # create the draft release and upload its files
+    steps:
+      - name: Check signing secrets
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          missing=()
+          for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error title=Signing secrets missing::Add these repository secrets (see docs/RELEASING.md): ${missing[*]}. Releases are never published unsigned; for an unsigned test build, use the artifact from the CI workflow."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # build.sh numbers driver builds by commit count
+
+      - name: Check the tag matches the app version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./apps/desktop/package.json').version")"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [[ "$REF_TYPE" == "tag" && "$REF_NAME" != "v${version}" ]]; then
+            echo "::error title=Version mismatch::Tag ${REF_NAME} does not match apps/desktop/package.json version ${version} (expected v${version})."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Typecheck and Node tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Import the Developer ID certificate into a temporary keychain
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/kelpie-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::${password}"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+
+          cert="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$cert"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$cert"
+          # Developer ID intermediate, in case the .p12 holds only the leaf certificate.
+          curl -fsSL --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" || true
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # Put it on the search list so codesign, electron-builder and build.sh find the identity.
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"; line="${line%\"}"; line="${line#\"}"
+            [[ -n "$line" ]] && existing+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)"
+          if [[ -z "$identity" ]]; then
+            echo "::error title=No signing identity::MACOS_CERTIFICATE_P12_BASE64 holds no valid 'Developer ID Application' identity."
+            security find-identity -v -p codesigning "$keychain"
+            exit 1
+          fi
+          team="$(sed -E -n 's/.*\(([A-Z0-9]{10})\)$/\1/p' <<< "$identity")"
+          pinned="$(sed -E -n 's/.*static let teamID = "([A-Z0-9]{10})".*/\1/p' native/driver-macos/Sources/KelpieXPC/KelpieXPC.swift | head -1)"
+          if [[ "$team" != "$pinned" ]]; then
+            echo "::error title=Team ID mismatch::The certificate's team (${team}) differs from the team KelpieDriver pins in KelpieXPC.swift (${pinned}); the driver would refuse the app."
+            exit 1
+          fi
+          echo "Signing as: ${identity}"
+          echo "keychain=${keychain}" >> "$GITHUB_OUTPUT"
+          echo "identity=${identity}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the App Store Connect API key
+        id: notary
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          chmod 600 "$key"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out llama.cpp
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ env.LLAMA_CPP_REF }}
+          path: llama.cpp
+          persist-credentials: false
+
+      # Portable build: Apple Silicon baseline CPU flags, Metal shaders embedded, dylibs
+      # found next to the binary, macOS 14 minimum (as Kelpie.app), no Homebrew libraries.
+      - name: Build llama-server
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_BUILD_RPATH=@loader_path \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_METAL=ON \
+            -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build llama.cpp/build --config Release --target llama-server -j "$(sysctl -n hw.ncpu)"
+          cp llama.cpp/LICENSE llama.cpp/build/bin/LICENSE
+          llama.cpp/build/bin/llama-server --version
+
+      - name: Build and sign KelpieDriver
+        env:
+          KELPIE_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          KELPIE_TIMESTAMP: '1' # secure timestamp, required for notarization
+        run: npm run build:driver
+
+      # Signs inside-out, notarizes with the API key, staples, then zips the stapled app.
+      - name: Build, sign and notarize Kelpie.app
+        env:
+          KELPIE_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          KELPIE_LLAMA_DIR: ${{ github.workspace }}/llama.cpp/build/bin
+          APPLE_API_KEY: ${{ steps.notary.outputs.key }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: npm run build:app
+
+      - name: Make, sign, notarize and staple the DMG
+        env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
+          VERSION: ${{ steps.version.outputs.version }}
+          APPLE_API_KEY: ${{ steps.notary.outputs.key }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          app="release/mac-arm64/Kelpie.app"
+          xcrun stapler validate "$app"
+          dmg="release/Kelpie-${VERSION}-arm64.dmg"
+          stage="$RUNNER_TEMP/dmg"
+          rm -rf "$stage" && mkdir -p "$stage"
+          ditto "$app" "$stage/Kelpie.app"
+          ln -s /Applications "$stage/Applications"
+          # hdiutil sometimes fails with "Resource busy" on hosted runners; retry.
+          for attempt in 1 2 3; do
+            hdiutil create -volname "Kelpie" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" && break
+            [[ $attempt == 3 ]] && exit 1
+            sleep 10
+          done
+          codesign --force --sign "$IDENTITY" --timestamp "$dmg"
+
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
+            --wait --output-format json > "$RUNNER_TEMP/notary-dmg.json" || true
+          cat "$RUNNER_TEMP/notary-dmg.json"
+          status="$(node -p "try { require(process.argv[1]).status } catch { 'unknown' }" "$RUNNER_TEMP/notary-dmg.json")"
+          if [[ "$status" != "Accepted" ]]; then
+            id="$(node -p "try { require(process.argv[1]).id ?? '' } catch { '' }" "$RUNNER_TEMP/notary-dmg.json")"
+            [[ -n "$id" ]] && xcrun notarytool log "$id" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" || true
+            echo "::error title=DMG notarization failed::status ${status}"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -vv -t open --context context:primary-signature "$dmg"
+
+          cd release
+          shasum -a 256 "Kelpie-${VERSION}-arm64.zip" "Kelpie-${VERSION}-arm64.dmg" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach to a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          files=("release/Kelpie-${VERSION}-arm64.dmg" "release/Kelpie-${VERSION}-arm64.zip" "release/SHA256SUMS.txt")
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${files[@]}" --draft --verify-tag --generate-notes --title "Kelpie ${VERSION}" --repo "$GITHUB_REPOSITORY"
+          fi
+
+      - name: Upload as a workflow artifact (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Kelpie-${{ steps.version.outputs.version }}-${{ github.sha }}-signed
+          path: |
+            release/Kelpie-*-arm64.dmg
+            release/Kelpie-*-arm64.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the keychain and API key
+        if: always()
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          KEY: ${{ steps.notary.outputs.key }}
+        run: |
+          [[ -n "$KEYCHAIN" ]] && security delete-keychain "$KEYCHAIN" || true
+          [[ -n "$KEY" ]] && rm -f "$KEY" || true
