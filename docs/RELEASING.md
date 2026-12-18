@@ -103,6 +103,8 @@ The workflow then runs four jobs:
 
 **Publishing is what ships the update:** every installed Mac copy with automatic checks on finds it within about 4 hours and downloads it. The generated notes are what the update prompt shows; edit them on GitHub right after if they need it. Windows copies don't update themselves yet.
 
+If a release run fails (for example, before the signing secrets were added), fix the cause and either re-run its failed jobs in Actions or push any commit to `main`: until `v<version>` exists, every push to `main` tries that version again.
+
 To review a draft before anything ships, set `PUBLISH: 'false'` at the top of `release.yml`. The release then stays a draft (GitHub creates the tag only when you publish it), and a later push to `main` with the same version rebuilds and replaces the draft's files.
 
 **Windows builds are not code-signed yet.** There is no Authenticode certificate, so SmartScreen shows "Windows protected your PC" (More info › Run anyway). See [research/windows-port.md](research/windows-port.md) §2.4.
