@@ -17,6 +17,7 @@ on:
       - 'apps/desktop/**'
       - 'profiles/**'
       - 'scripts/smoke-windows-driver.ts'
+      - 'scripts/smoke-windows-app.ts'
       - 'scripts/build-desktop.mjs'
       - 'scripts/build-app-windows.mjs'
       - 'package.json'
@@ -174,6 +175,29 @@ jobs:
 
       - name: npm run build:app:win
         run: npm run build:app:win
+
+      # Install for this user (no admin), launch, and check that the app runs and its
+      # core connects to the bundled driver. Logs and a desktop screenshot are uploaded.
+      - name: Install and launch
+        run: |
+          set -euo pipefail
+          setup="$(ls release/Kelpie-Setup-*-x64.exe | head -n 1)"
+          "./$setup" //S
+          sleep 5
+          "$LOCALAPPDATA/Programs/Kelpie/Kelpie.exe" > app-stdout.log 2>&1 &
+          node scripts/smoke-windows-app.ts --out app-out
+          cp "$LOCALAPPDATA/Kelpie/Logs/"*.log app-out/ 2>/dev/null || true
+          cp app-stdout.log app-out/ || true
+          taskkill //IM Kelpie.exe //F //T || true
+
+      - name: Upload app logs and screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kelpie-windows-app-run-${{ github.sha }}
+          path: app-out/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload installer and zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
