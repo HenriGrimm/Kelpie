@@ -39,7 +39,9 @@ export type HudMode =
   | 'paused'
   | 'asking'
   | 'done'
-  | 'error';
+  | 'error'
+  /** A quiet note that a Kelpie update is downloading or ready to install. */
+  | 'update';
 
 export interface HudStep {
   index: number;
@@ -87,11 +89,21 @@ export interface HudView {
   wakeWord: string;
   hotkeys: HudHotkeys;
   /** For 'error': an action button. */
-  action?: { id: 'restart-core' | 'open-settings' | 'open-mic-settings' | 'open-onboarding'; label: string };
+  action?: { id: 'restart-core' | 'open-settings' | 'open-mic-settings' | 'open-onboarding' | 'update-check'; label: string };
+  /** For 'update': the new version and what changed. */
+  update?: HudUpdate;
   /** Auto-hide deadline (epoch ms), for the done countdown hairline. */
   hideAt?: number;
   /** Bumps on every new task so the renderer can reset transitions. */
   taskKey: string;
+}
+
+export interface HudUpdate {
+  version: string;
+  /** downloading: just a note; ready: offers Restart and Later. */
+  phase: 'downloading' | 'ready';
+  /** A one- or two-line excerpt of the release notes, or ''. */
+  notes: string;
 }
 
 // ── Overlay ─────────────────────────────────────────────────────────────────
@@ -108,6 +120,41 @@ export type OverlayMsg =
 export interface AppPrefs {
   /** Text entry shortcut, handled by Electron globalShortcut. */
   entryHotkey: string;
+  /** Check GitHub for new Kelpie releases at launch and every few hours. */
+  autoUpdate: boolean;
+}
+
+// ── Updates ─────────────────────────────────────────────────────────────────
+
+export type UpdateState = 'unsupported' | 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
+
+/**
+ * Why this copy of Kelpie can't update itself: a development run, a build
+ * not signed with Kelpie's Developer ID (Squirrel.Mac would refuse the new
+ * one), an app run from the DMG or a translocated folder, or not macOS.
+ */
+export type UpdateUnsupportedReason = 'dev' | 'unsigned' | 'not-installed' | 'platform';
+
+export interface UpdateStatus {
+  state: UpdateState;
+  unsupported: UpdateUnsupportedReason | null;
+  currentVersion: string;
+  /** The user's "Check for updates automatically" setting. */
+  automatic: boolean;
+  /** The version found, downloading or ready to install. */
+  version: string | null;
+  /** Release notes as plain text. */
+  notes: string | null;
+  /** The release's page on GitHub. */
+  releaseUrl: string | null;
+  /** Download progress, 0–100, while downloading. */
+  percent: number | null;
+  lastCheckedAt: number | null;
+  nextCheckAt: number | null;
+  /** Why the last check or download failed, in plain words. */
+  error: string | null;
+  /** The user chose Restart to Update while Kelpie was busy: install once it's idle. */
+  installQueued: boolean;
 }
 
 export type CoreLinkState = 'starting' | 'up' | 'restarting' | 'failed' | 'missing' | 'mock';
@@ -137,6 +184,7 @@ export interface AppState {
   /** Hotkeys that Electron failed to register (conflicts). */
   hotkeyErrors: string[];
   logPath: string;
+  update: UpdateStatus;
 }
 
 export interface RunningApp {
@@ -191,6 +239,9 @@ export type UiCommand =
   | { type: 'onboarding.finish' }
   | { type: 'onboarding.open' }
   | { type: 'settings.open' }
+  | { type: 'update.check' }
+  | { type: 'update.install' }
+  | { type: 'update.notes' }
   | { type: 'window.close' }
   | { type: 'mic.frame'; pcm: Int16Array; level: number }
   | { type: 'mic.state'; state: 'capturing' | 'stopped' | 'released' | 'error'; error?: string; errorName?: string };

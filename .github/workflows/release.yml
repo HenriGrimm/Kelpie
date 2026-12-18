@@ -1,5 +1,7 @@
 # Builds a Developer ID signed, notarized and stapled Kelpie.app, packs it as a zip
-# and a DMG, and attaches both to a draft GitHub Release for the pushed v* tag.
+# and a DMG, and attaches both to a draft GitHub Release for the pushed v* tag, with
+# latest-mac.yml: the self-update feed entry that installed copies of Kelpie read once
+# the release is published (drafts and pre-releases are never offered as updates).
 # Run by hand (workflow_dispatch) on a branch, it does everything except the release
 # and uploads the files as a workflow artifact instead. See docs/RELEASING.md.
 name: Release
@@ -168,7 +170,8 @@ jobs:
           KELPIE_TIMESTAMP: '1' # secure timestamp, required for notarization
         run: npm run build:driver
 
-      # Signs inside-out, notarizes with the API key, staples, then zips the stapled app.
+      # Signs inside-out, notarizes with the API key, staples, then zips the stapled app
+      # and writes release/latest-mac.yml (version, zip name, sha512 and size of that zip).
       - name: Build, sign and notarize Kelpie.app
         env:
           KELPIE_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
@@ -177,6 +180,19 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: npm run build:app
+
+      - name: Check the update feed matches the zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          zip="release/Kelpie-${VERSION}-arm64.zip"
+          feed="release/latest-mac.yml"
+          [[ -f "$feed" ]] || { echo "::error title=Update feed missing::build:app did not write ${feed}"; exit 1; }
+          cat "$feed"
+          expected="$(openssl dgst -sha512 -binary "$zip" | base64 | tr -d '\n')"
+          grep -qF "sha512: '${expected}'" "$feed" || { echo "::error title=Update feed mismatch::latest-mac.yml does not carry the sha512 of ${zip}"; exit 1; }
+          grep -qF "version: '${VERSION}'" "$feed" || { echo "::error title=Update feed mismatch::latest-mac.yml does not say version ${VERSION}"; exit 1; }
+          grep -qF "path: 'Kelpie-${VERSION}-arm64.zip'" "$feed" || { echo "::error title=Update feed mismatch::latest-mac.yml names another file"; exit 1; }
 
       - name: Make, sign, notarize and staple the DMG
         env:
@@ -216,7 +232,7 @@ jobs:
           spctl -a -vv -t open --context context:primary-signature "$dmg"
 
           cd release
-          shasum -a 256 "Kelpie-${VERSION}-arm64.zip" "Kelpie-${VERSION}-arm64.dmg" > SHA256SUMS.txt
+          shasum -a 256 "Kelpie-${VERSION}-arm64.zip" "Kelpie-${VERSION}-arm64.dmg" latest-mac.yml > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Attach to a draft release
@@ -226,7 +242,8 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          files=("release/Kelpie-${VERSION}-arm64.dmg" "release/Kelpie-${VERSION}-arm64.zip" "release/SHA256SUMS.txt")
+          # latest-mac.yml must travel with the zip it describes: the updater checks the zip against it.
+          files=("release/Kelpie-${VERSION}-arm64.dmg" "release/Kelpie-${VERSION}-arm64.zip" "release/latest-mac.yml" "release/SHA256SUMS.txt")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
@@ -241,6 +258,7 @@ jobs:
           path: |
             release/Kelpie-*-arm64.dmg
             release/Kelpie-*-arm64.zip
+            release/latest-mac.yml
             release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

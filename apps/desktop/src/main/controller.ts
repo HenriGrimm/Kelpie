@@ -29,8 +29,10 @@ import { LOG_PATH, scoped, tailLog } from './log.ts';
 import { Mic } from './mic.ts';
 import { Overlay } from './overlay.ts';
 import { Panels } from './panels.ts';
-import { PrefsStore } from './prefs.ts';
+import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
 import { KelpieTray, type TrayMode } from './tray.ts';
+import { Updater, type ManualResult } from './updater.ts';
+import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, unsupportedReasonText } from './updater-core.ts';
 import { push } from './windows.ts';
 
 const log = scoped('app');
@@ -64,6 +66,8 @@ export interface ControllerOptions {
   link: CoreLink;
   prefs: PrefsStore;
   snapshot: boolean;
+  /** Shut everything down before Restart to Update hands over to Squirrel.Mac. */
+  prepareQuitForUpdate?: () => Promise<void>;
 }
 
 const PRACTICE_TASK = 'Open TextEdit, start a new document and type: hello from Kelpie';
@@ -77,6 +81,7 @@ export class Controller {
   readonly panels = new Panels();
   readonly hotkeys = new Hotkeys();
   readonly tray: KelpieTray;
+  readonly updater: Updater;
   readonly link: CoreLink;
   private readonly prefs: PrefsStore;
   private readonly snapshot: boolean;
@@ -97,6 +102,9 @@ export class Controller {
   private statePushTimer: NodeJS.Timeout | null = null;
   private onboardingChecked = false;
   private taskSeq = 0;
+  /** The update version the HUD already offered (Later keeps it offered only in the tray). */
+  private updatePrompted: string | null = null;
+  private updateTimer: NodeJS.Timeout | null = null;
 
   constructor(opts: ControllerOptions) {
     this.link = opts.link;
@@ -104,6 +112,19 @@ export class Controller {
     this.snapshot = opts.snapshot;
     const settings = opts.prefs.lastSettings ?? { ...DEFAULT_SETTINGS };
     const mem = os.totalmem();
+    this.updater = new Updater({
+      automatic: opts.prefs.prefs.autoUpdate,
+      prepareQuit: opts.prepareQuitForUpdate ?? (() => this.shutdown()),
+      hooks: {
+        onStatus: (status) => {
+          this.state.update = status;
+          this.schedulePushState();
+          this.scheduleUpdateStep(0);
+        },
+        onManualResult: (result) => this.onManualUpdateResult(result),
+        onInstallFailed: (message) => this.toast('error', 'Kelpie couldn’t install the update', message, { id: 'update-check', label: 'Try Again' }),
+      },
+    });
     this.state = {
       version: app.getVersion(),
       mock: opts.link.mock,
@@ -120,6 +141,7 @@ export class Controller {
       chip: os.cpus()[0]?.model ?? 'Apple Silicon',
       hotkeyErrors: [],
       logPath: LOG_PATH,
+      update: this.updater.current,
     };
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
@@ -136,6 +158,9 @@ export class Controller {
       setProfile: (tier) => this.send({ type: 'settings.set', patch: { tierOverride: tier } }),
       restartCore: () => this.link.restart(),
       openLogs: () => void shell.openPath(LOG_PATH),
+      checkForUpdates: () => this.updater.checkNow(),
+      restartToUpdate: () => this.restartToUpdate(),
+      openReleaseNotes: () => this.openReleaseNotes(),
     });
     for (const target of [this.hud, this.overlay, this.card, this.panels]) target.snapshotMode = opts.snapshot;
   }
@@ -176,9 +201,12 @@ export class Controller {
       setTimeout(() => this.maybeOnboard(), 3500);
     }
     nativeTheme.on('updated', () => this.schedulePushState());
+    if (!this.snapshot) this.updater.start();
   }
 
   async shutdown(): Promise<void> {
+    this.updater.dispose();
+    if (this.updateTimer) clearTimeout(this.updateTimer);
     this.hotkeys.clearAll();
     await this.mic.stop().catch(() => undefined);
     await this.link.stop();
@@ -254,13 +282,16 @@ export class Controller {
     const next: HudView = { ...this.view, ...patch, hotkeys: this.hotkeyLabels(), hearing: this.hearingNow() };
     if (next.mode !== 'done') delete next.hideAt;
     if (next.mode !== 'error') delete next.action;
+    if (next.mode !== 'update') delete next.update;
     this.view = next;
-    if (this.hideTimer && next.mode !== 'done' && next.mode !== 'error') {
+    if (this.hideTimer && next.mode !== 'done' && next.mode !== 'error' && next.mode !== 'update') {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
     this.hud.setView(next);
     this.refreshTray();
+    // Kelpie just went quiet: a ready update may be offered (or a queued restart done) now.
+    if (next.mode === 'hidden' && this.state.update.state === 'ready') this.scheduleUpdateStep(1500);
   }
 
   /** Speech reaches Kelpie right now without saying the name. */
@@ -292,7 +323,7 @@ export class Controller {
         this.scheduleHide(1500);
         return;
       }
-      if (this.view.mode === 'done' || this.view.mode === 'error') this.hideHud();
+      if (this.view.mode === 'done' || this.view.mode === 'error' || this.view.mode === 'update') this.hideHud();
     }, ms);
   }
 
@@ -839,7 +870,7 @@ export class Controller {
         if (!from('hud')) return;
         if (this.view.mode === 'entry') this.closeEntry();
         else if (this.view.mode === 'asking') this.render({});
-        else if (this.view.mode === 'done' || this.view.mode === 'error') this.hideHud();
+        else if (this.view.mode === 'done' || this.view.mode === 'error' || this.view.mode === 'update') this.hideHud();
         return;
       case 'hud.resize':
         if (from('hud')) this.hud.resize(cmd.height);
@@ -857,6 +888,15 @@ export class Controller {
         else if (cmd.id === 'open-settings') this.panels.openSettings();
         else if (cmd.id === 'open-mic-settings') void shell.openExternal(PRIVACY_URLS.microphone);
         else if (cmd.id === 'open-onboarding') this.panels.openOnboarding();
+        else if (cmd.id === 'update-check') this.updater.checkNow();
+        else if (cmd.id === 'update-notes') {
+          // The prompt stays: the user may still choose Restart or Later.
+          this.openReleaseNotes();
+          return;
+        } else if (cmd.id === 'update-restart') {
+          // Offered only while Kelpie is idle; restartRequest still checks.
+          if (this.restartToUpdate()) return;
+        }
         this.hideHud();
         return;
       case 'confirm.reply':
@@ -949,6 +989,15 @@ export class Controller {
       case 'settings.open':
         this.panels.openSettings();
         return;
+      case 'update.check':
+        this.updater.checkNow();
+        return;
+      case 'update.install':
+        this.restartToUpdate();
+        return;
+      case 'update.notes':
+        this.openReleaseNotes();
+        return;
       default:
         return;
     }
@@ -966,12 +1015,109 @@ export class Controller {
   }
 
   private setPrefs(patch: Partial<AppPrefs>): void {
-    const clean: Partial<AppPrefs> = {};
-    if (typeof patch.entryHotkey === 'string' && !validateCombo(patch.entryHotkey)) clean.entryHotkey = patch.entryHotkey;
+    const clean = sanitizePrefsPatch(patch);
     if (Object.keys(clean).length === 0) return;
     this.state.prefs = this.prefs.setPrefs(clean);
+    if (clean.autoUpdate !== undefined) this.updater.setAutomatic(clean.autoUpdate);
     this.applyHotkeys();
     this.schedulePushState();
+  }
+
+  // ── Updates ───────────────────────────────────────────────────────────────
+
+  /**
+   * Kelpie is doing or showing something that an update prompt or a restart
+   * must not interrupt: a task (any phase), a card, a question, the entry
+   * box, or the user talking to it.
+   */
+  private busy(): boolean {
+    return !!this.task || !!this.card.request || !!this.asking || this.voice.addressed || !!this.voice.conversation || this.view.mode === 'entry';
+  }
+
+  private scheduleUpdateStep(ms: number): void {
+    if (this.snapshot) return;
+    if (this.updateTimer) clearTimeout(this.updateTimer);
+    this.updateTimer = setTimeout(() => {
+      this.updateTimer = null;
+      this.updateStep();
+    }, ms);
+  }
+
+  /** Offer a ready update, or do the restart the user queued, once Kelpie is idle and the HUD is hidden. */
+  private updateStep(): void {
+    const status = this.state.update;
+    const step = nextUpdateStep({ status, promptedVersion: this.updatePrompted, busy: this.busy(), hudHidden: this.view.mode === 'hidden' });
+    if (step === 'install') {
+      log.info('Kelpie is idle: restarting for the update now');
+      void this.updater.install();
+    } else if (step === 'prompt' && status.version) {
+      this.updatePrompted = status.version;
+      this.showUpdate('ready', status.version);
+    }
+    // 'wait': render() calls back when the HUD hides.
+  }
+
+  private showUpdate(phase: 'downloading' | 'ready', version: string): void {
+    const notes = notesExcerpt(this.state.update.notes);
+    this.render({
+      ...this.blankView('update'),
+      headline: phase === 'ready' ? `Kelpie ${version} is ready to install` : `Downloading Kelpie ${version}…`,
+      detail: phase === 'ready' ? 'Restart Kelpie now, or it installs the next time Kelpie quits.' : 'Kelpie will offer to restart when it’s ready. Keep working meanwhile.',
+      update: { version, phase, notes },
+      taskKey: `update:${phase}:${version}`,
+    }, true);
+    this.scheduleHide(phase === 'ready' ? PROMPT_VISIBLE_MS : DONE_HIDE_MS + 2000);
+  }
+
+  /** A short HUD note, only when it interrupts nothing (otherwise the tray and Settings carry the news). */
+  private toast(mode: 'done' | 'error', headline: string, detail: string, action?: HudView['action']): void {
+    if (this.busy() || !['hidden', 'done', 'error', 'update'].includes(this.view.mode)) return;
+    this.render({ ...this.blankView(mode), ok: true, headline, detail, ...(action ? { action } : {}), ...(mode === 'done' ? { hideAt: Date.now() + FAIL_HIDE_MS } : {}), taskKey: `update-note:${Date.now()}` }, true);
+    this.scheduleHide(mode === 'error' ? 9000 : FAIL_HIDE_MS);
+  }
+
+  private onManualUpdateResult(result: ManualResult): void {
+    switch (result.kind) {
+      case 'up-to-date':
+        this.toast('done', `Kelpie ${this.state.version} is up to date`, '');
+        return;
+      case 'downloading':
+        if (!this.busy() && ['hidden', 'done', 'error', 'update'].includes(this.view.mode)) this.showUpdate('downloading', result.version);
+        return;
+      case 'ready':
+        // Asked again: offer it again even if "Later" was chosen.
+        this.updatePrompted = null;
+        this.scheduleUpdateStep(0);
+        return;
+      case 'failed':
+        this.toast('error', 'Couldn’t check for updates', result.message, { id: 'update-check', label: 'Try Again' });
+        return;
+      case 'unsupported':
+        this.toast('error', 'Kelpie can’t update itself here', this.state.update.unsupported ? unsupportedReasonText(this.state.update.unsupported) : result.message);
+        return;
+    }
+  }
+
+  /** Restart to Update: now if Kelpie is idle, otherwise once the task is over. True if it is quitting. */
+  private restartToUpdate(): boolean {
+    const status = this.state.update;
+    const what = restartRequest({ status, busy: this.busy() });
+    if (what === 'install') {
+      void this.updater.install();
+      return true;
+    }
+    if (what === 'queue') {
+      // Clicking again while queued takes it back.
+      this.updater.queueInstall(!status.installQueued);
+      log.info(status.installQueued ? 'update restart no longer queued' : 'update restart queued until Kelpie is idle');
+    }
+    return false;
+  }
+
+  private openReleaseNotes(): void {
+    const url = this.state.update.releaseUrl;
+    // Only the release page the updater built (github.com/HenriGrimm/Kelpie/releases/…).
+    if (url && /^https:\/\/github\.com\/HenriGrimm\/Kelpie\/releases(\/tag\/v[0-9A-Za-z.+-]+)?$/.test(url)) void shell.openExternal(url);
   }
 
   private setLogin(on: boolean): void {

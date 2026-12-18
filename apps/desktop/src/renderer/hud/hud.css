@@ -209,6 +209,12 @@ body.snapshot .hud {
   box-shadow: none;
 }
 
+[data-mode='update'] .badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: none;
+}
+
 [data-mode='done'] .badge {
   background: var(--ok-soft);
   color: var(--ok);
@@ -292,6 +298,10 @@ body.snapshot .hud {
 
 [data-mode='paused'] .eyebrow {
   color: var(--warn);
+}
+
+[data-mode='update'] .eyebrow {
+  color: var(--accent);
 }
 
 [data-mode='done'] .eyebrow {
@@ -631,6 +641,26 @@ body.snapshot .hud {
   padding: 0 4px;
   font-size: 10.5px;
   line-height: 15px;
+}
+
+/* Update note: a text button for the release notes */
+.footer .linkish {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.footer .linkish:hover {
+  text-decoration: underline;
+}
+
+.footer .linkish:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 [data-mode='entry'] .footer {

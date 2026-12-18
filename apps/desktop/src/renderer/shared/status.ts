@@ -90,3 +90,41 @@ export function coreStatusText(state: AppState): { text: string; tone: Tone } {
       return { text: state.core.state, tone: 'idle' };
   }
 }
+
+/** Where Kelpie's own update stands, for Settings. */
+export function updateStatus(u: AppState['update'], now = Date.now()): { text: string; tone: Tone; detail: string } {
+  const ago = (t: number | null): string => {
+    if (!t) return '';
+    const min = Math.round((now - t) / 60_000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min} min ago`;
+    const hours = Math.round(min / 60);
+    if (hours < 24) return `${hours} h ago`;
+    return `${Math.round(hours / 24)} d ago`;
+  };
+  switch (u.state) {
+    case 'unsupported':
+      return {
+        text: 'Off',
+        tone: 'idle',
+        detail:
+          u.unsupported === 'not-installed'
+            ? 'Move Kelpie to the Applications folder to get updates.'
+            : u.unsupported === 'unsigned'
+              ? 'This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself.'
+              : u.unsupported === 'dev'
+                ? 'Development builds don’t update themselves.'
+                : 'Updates are only available on macOS.',
+      };
+    case 'checking':
+      return { text: 'Checking…', tone: 'busy', detail: '' };
+    case 'downloading':
+      return { text: u.percent ? `Downloading ${u.percent}%` : 'Downloading…', tone: 'busy', detail: `Kelpie ${u.version ?? ''} downloads in the background.` };
+    case 'ready':
+      return { text: `${u.version} ready`, tone: 'ok', detail: u.installQueued ? 'Kelpie restarts to install it when the current task ends.' : 'Restart to install it now, or it installs the next time Kelpie quits.' };
+    case 'error':
+      return { text: 'Failed', tone: 'warn', detail: u.error ?? 'The last update check failed.' };
+    default:
+      return { text: 'Up to date', tone: 'ok', detail: u.lastCheckedAt ? `Checked ${ago(u.lastCheckedAt)}.` : u.automatic ? 'Kelpie checks shortly after it starts.' : 'Automatic checks are off.' };
+  }
+}

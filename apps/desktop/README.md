@@ -45,7 +45,8 @@ Logs: `~/Library/Logs/Kelpie/app.log` (rotated at 5 MB; core output is prefixed 
 ```
 src/main/        main process: controller (state + HUD view model), core-host (fork,
                  backoff restart), mock-core, hud, overlay, confirm, panels, mic, tray,
-                 hotkeys, prefs, log, snapshot (tour)
+                 hotkeys, prefs, log, snapshot (tour), updater (+ updater-core: the
+                 testable logic), driver-refresh (restarts KelpieDriver after an update)
 src/preload/     window.kelpie bridge (send / invoke / on), the only renderer API
 src/renderer/    plain TS + CSS per window: hud, overlay, confirm, onboarding,
                  settings, sandbox (practice window), mic (hidden capture window)
@@ -58,3 +59,18 @@ panels: they never take focus from the app Kelpie is working in. The HUD becomes
 key only while you type a task or an answer, then returns focus.
 
 Regenerate icons after changing the mark: `npm run icons -w apps/desktop`.
+
+## Updates
+
+Kelpie updates itself from published GitHub releases of HenriGrimm/Kelpie with
+electron-updater and Squirrel.Mac, like Minnow. Checks run 20 s after launch and
+every 4 hours (Settings › General › Updates turns them off; the tray's Check for
+Updates… always works). The download runs in the background; once Kelpie is idle
+the HUD offers Restart / Later, and an ignored update installs when Kelpie quits.
+A restart chosen during a task waits for the task to end. On the first launch of a
+new version, KelpieDriver is restarted from the new bundle before core connects.
+
+Only Developer ID signed copies in a writable folder update themselves: development
+runs, ad-hoc (CI) builds and copies run from the DMG show why in Settings. How
+releases feed the updater, and how to test one, is in
+[docs/RELEASING.md](../../docs/RELEASING.md#updates).

@@ -3,7 +3,8 @@
  *
  *   npm run build:app
  *
- * Output: release/mac-arm64/Kelpie.app and release/Kelpie-<version>-arm64.zip
+ * Output: release/mac-arm64/Kelpie.app, release/Kelpie-<version>-arm64.zip and
+ * release/latest-mac.yml (the self-update feed entry for that zip; see docs/RELEASING.md)
  *
  * Environment:
  *   KELPIE_SIGN_IDENTITY    codesign identity (default: Developer ID Application: Henri Grimm (9JX6P6RFB6));
@@ -44,6 +45,7 @@ import { fileURLToPath } from 'node:url';
 import builder from 'electron-builder';
 
 import { buildDesktop } from './build-desktop.mjs';
+import { appUpdateYml, writeLatestMacYml } from './update-feed.ts';
 
 const { build, Platform, Arch } = builder;
 
@@ -233,6 +235,10 @@ async function afterPack(context) {
 
   copyLlama(path.join(resources, 'llama'));
 
+  // Self-update: electron-updater reads its cache folder name from here (the feed is set in code).
+  fs.writeFileSync(path.join(resources, 'app-update.yml'), appUpdateYml());
+  included.push('Resources/app-update.yml');
+
   for (const [name, from] of [
     ['voice', path.join(ROOT, 'packages', 'voice', 'resources')],
     ['profiles', path.join(ROOT, 'profiles')],
@@ -306,6 +312,7 @@ async function pack() {
         '/Contents/Resources/(voice|profiles)/',
         '/Contents/Resources/app/dist/.*\\.(png|html|css|js|cjs|json)$',
         '/Contents/Resources/llama/(LICENSE|meta\\.json)$',
+        '/Contents/Resources/app-update\\.yml$',
       ],
       extendInfo: {
         LSUIElement: true,
@@ -399,6 +406,9 @@ function zip(appPath, version) {
   fs.rmSync(out, { force: true });
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, out]);
   note(`${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1e6).toFixed(1)} MB)`);
+  // The update feed entry for exactly this zip (electron-updater checks the sha512).
+  const feed = writeLatestMacYml(out, version);
+  note(`${path.relative(ROOT, feed)}`);
   return out;
 }
 
