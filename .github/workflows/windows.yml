@@ -1,0 +1,71 @@
+# Builds kelpie-driver.exe (the Windows driver) and drives a real Notepad with it on a
+# Windows runner's desktop session. Uploads the driver, the smoke-test results, the
+# snapshots and a screenshot. No secrets are used. See docs/research/windows-port.md.
+name: Windows
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'native/driver-windows/**'
+      - 'packages/protocol/**'
+      - 'packages/driver-client/**'
+      - 'packages/core/**'
+      - 'scripts/smoke-windows-driver.ts'
+      - '.github/workflows/windows.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  driver:
+    name: Windows driver (build and Notepad smoke test)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Toolchain
+        run: |
+          rustc --version
+          cargo --version
+          node --version
+
+      - name: cargo test
+        working-directory: native/driver-windows
+        run: cargo test
+
+      - name: cargo build --release
+        working-directory: native/driver-windows
+        run: cargo build --release
+
+      # The smoke test imports the driver client and protocol sources only (Node
+      # built-ins, no npm packages), so no npm install is needed.
+      - name: Smoke test (Notepad)
+        run: node scripts/smoke-windows-driver.ts native/driver-windows/target/release/kelpie-driver.exe --out smoke-out
+
+      - name: Upload driver and smoke results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kelpie-driver-windows-${{ github.sha }}
+          path: |
+            native/driver-windows/target/release/kelpie-driver.exe
+            smoke-out/
+          if-no-files-found: warn
+          retention-days: 14
