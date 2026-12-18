@@ -22,6 +22,19 @@ const check = (name: string, ok: boolean, detail = '') => {
   if (!ok) failed++;
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Logs are shared with the CLI steps that ran earlier in the job: count only lines
+// written since this check started (just after the app was launched), less a minute.
+const since = Date.now() - 60_000;
+const freshLog = (file: string): string => {
+  if (!existsSync(file)) return '';
+  return readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => {
+      const t = Date.parse(line.slice(0, 24));
+      return Number.isFinite(t) && t >= since;
+    })
+    .join('\n');
+};
 
 check('installed', existsSync(exe), exe);
 check('driver bundled', existsSync(driverExe));
@@ -33,7 +46,7 @@ let connected = false;
 for (let i = 0; i < 60 && !connected; i++) {
   running = /"Kelpie\.exe"/i.test(tasks());
   const core = join(logDir, 'core.log');
-  if (existsSync(core)) connected = /driver.*connected|KelpieDriver \d/i.test(readFileSync(core, 'utf8'));
+  connected = /driver connected/i.test(freshLog(core));
   if (!connected) await sleep(1000);
 }
 check('Kelpie.exe is running', running);
@@ -46,9 +59,9 @@ for (let i = 0; i < 20 && !driverUp; i++) {
 }
 check('kelpie-driver.exe is running', driverUp);
 await sleep(8000);
-const coreLog = existsSync(join(logDir, 'core.log')) ? readFileSync(join(logDir, 'core.log'), 'utf8') : '';
+const coreLog = freshLog(join(logDir, 'core.log'));
 check('push-to-talk hotkey registered', !/push-to-talk hotkey/.test(coreLog));
-const appLog = existsSync(join(logDir, 'app.log')) ? readFileSync(join(logDir, 'app.log'), 'utf8') : '';
+const appLog = freshLog(join(logDir, 'app.log'));
 check('tray icon tinted', !/could not tint/.test(appLog));
 
 // A screenshot of the whole desktop through a second driver instance.
