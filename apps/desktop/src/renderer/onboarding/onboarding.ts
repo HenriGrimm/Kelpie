@@ -145,13 +145,15 @@ const ALL_STEPS: Step[] = [
                 pill(t.text, t.tone),
                 busy ? h('div.progress', { class: pct ? '' : 'indeterminate', role: 'progressbar', 'aria-valuenow': pct ?? undefined, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${m.name} progress` }, h('i', { style: pct ? `width:${pct}%` : '' })) : null,
                 busy && prog?.detail ? h('div.detail', null, prog.detail) : null,
+                m.state === 'error' && m.detail ? h('div.detail', { role: 'status' }, m.detail) : null,
               );
             }),
           );
           const ready = models.every((m) => m.state === 'warm' || m.state === 'cold');
           const busy = models.some((m) => m.state === 'downloading' || m.state === 'loading');
           btn.disabled = ready || busy;
-          btn.textContent = ready ? 'All Set' : busy ? 'Preparing…' : 'Download & Prepare';
+          const failed = models.some((m) => m.state === 'error');
+          btn.textContent = ready ? 'All Set' : busy ? 'Preparing…' : failed ? 'Try Again' : 'Download & Prepare';
           note.textContent = ready ? 'Models are ready.' : busy ? 'You can continue while this finishes.' : '';
         },
       };

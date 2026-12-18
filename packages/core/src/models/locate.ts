@@ -22,7 +22,7 @@ export function searchRoots(dataDir: string): string[] {
   ];
 }
 
-const cache = new Map<string, string | null>();
+const cache = new Map<string, string>();
 
 function walkFind(root: string, filename: string, maxDepth: number): string | null {
   let entries: fs.Dirent[];
@@ -56,17 +56,26 @@ export function findFile(filename: string, roots: string[], opts: { near?: strin
     if (fs.existsSync(sibling)) return sibling;
   }
   const key = `${filename}\n${roots.join('\n')}`;
-  if (cache.has(key)) {
-    const hit = cache.get(key)!;
-    if (!hit || fs.existsSync(hit)) return hit;
-  }
+  // Only hits are cached: a miss is searched again, so a model downloaded or
+  // repaired during this session is found.
+  const hit = cache.get(key);
+  if (hit && fs.existsSync(hit)) return hit;
   let found: string | null = null;
   for (const root of roots) {
     found = walkFind(root, filename, 6);
     if (found) break;
   }
-  cache.set(key, found);
+  if (found) cache.set(key, found);
+  else cache.delete(key);
   return found;
+}
+
+/** Every shard of a split GGUF ("…-00001-of-00003.gguf"), or just the file. */
+export function shardFiles(file: string): string[] {
+  const m = /^(.*)-00001-of-(\d{5})\.gguf$/.exec(file);
+  if (!m) return [file];
+  const count = Number(m[2]);
+  return Array.from({ length: count }, (_, i) => `${m[1]}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
 }
 
 export interface LocatedModel {
@@ -84,7 +93,7 @@ export function locateModel(candidates: ModelSpec[], roots: string[]): LocatedMo
   for (const spec of candidates) {
     const model = findFile(spec.file, roots);
     if (!model) continue;
-    // A split model loads only with every shard beside the first (a download may be part-way).
+    // A split model is only usable with every shard beside the first.
     if (shardFiles(spec.file).some((f) => !fs.existsSync(path.join(path.dirname(model), f)))) continue;
     let mmproj: string | null = null;
     if (spec.mmproj) {
@@ -143,7 +152,7 @@ export function llamaBuildNumber(binary: string): number {
 export function findLlamaServer(resourcesDir: string | null): string | null {
   const found: { bin: string; build: number; preferred: boolean }[] = [];
   for (const [i, dir] of llamaRuntimeCandidates(resourcesDir).entries()) {
-    const bin = path.join(dir, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server');
+    const bin = path.join(dir, 'llama-server');
     try {
       fs.accessSync(bin, fs.constants.X_OK);
     } catch {
@@ -156,12 +165,4 @@ export function findLlamaServer(resourcesDir: string | null): string | null {
   }
   found.sort((a, b) => b.build - a.build);
   return found[0]?.bin ?? null;
-}
-
-/** All shards of a split GGUF named like `name-00001-of-00003.gguf`; otherwise just the file. */
-export function shardFiles(file: string): string[] {
-  const m = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/.exec(file);
-  if (!m) return [file];
-  const total = Number(m[3]);
-  return Array.from({ length: total }, (_, i) => `${m[1]}-${String(i + 1).padStart(5, '0')}-of-${m[3]}.gguf`);
 }

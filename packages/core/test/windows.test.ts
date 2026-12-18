@@ -13,7 +13,7 @@ import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.t
 import { MOCK_SCRIPTS } from '@kelpie/driver-client';
 import { matchFastPath } from '../src/agent/fastpath.ts';
 import { resolveApp } from '../src/agent/apps.ts';
-import { adjustForMachine, detectTier, loadProfile, qwen4ForPC } from '../src/models/profiles.ts';
+import { detectTier, fitsMachine, loadProfile } from '../src/models/profiles.ts';
 import { shardFiles } from '../src/models/locate.ts';
 import { LlamaServer } from '../src/models/llama.ts';
 
@@ -201,36 +201,29 @@ test('deny list entries match Windows exe names and full ids', () => {
 });
 
 test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
-  const GB = 2 ** 30;
-  const pc = (vram: number, ram: number) => ({ memBytes: ram * GB, gpus: [{ name: 'GPU', vramBytes: vram * GB, sharedBytes: 0, vendorId: 0x10de }] });
-  assert.equal(qwen4ForPC(pc(8, 16)), null, 'too little RAM');
-  assert.equal(qwen4ForPC(pc(4, 64)), null, 'GPU too small');
-  assert.equal(qwen4ForPC({ memBytes: 64 * GB, gpus: [] }), null, 'no GPU');
-  assert.equal(qwen4ForPC(pc(12, 16)), null, '16 GB of RAM keeps the 9B');
-  assert.equal(qwen4ForPC(pc(6, 32))?.quant, 'UD-Q3_K_XL');
-  assert.equal(qwen4ForPC(pc(8, 32))?.quant, 'UD-IQ4_XS');
-  assert.equal(qwen4ForPC(pc(8, 24))?.quant, 'UD-Q2_K_XL');
-  assert.equal(qwen4ForPC(pc(12, 32))?.quant, 'UD-Q4_K_XL');
-  assert.equal(qwen4ForPC(pc(16, 32))?.quant, 'UD-Q4_K_XL');
-  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-Q4_K_XL');
-  const spec = qwen4ForPC(pc(16, 32))!;
-  assert.equal(spec.dir, 'UD-Q4_K_XL');
-  assert.equal(spec.file, 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf');
-  assert.equal(spec.license, 'apache-2.0');
-
-  // Standard, Pro and Max put that Qwen4 first; Compact stays the 9B on the GPU.
-  for (const tier of ['standard', 'pro', 'max'] as const) {
-    const p = adjustForMachine(loadProfile(tier), pc(16, 32), 'win32');
-    assert.equal(p.pilot.candidates[0]!.quant, 'UD-Q4_K_XL', tier);
-    assert.equal(p.pilot.candidates.filter((c) => c.name === 'Qwen4-35B-A3B').length, 1, tier);
-    assert.equal(p.pilot.candidates.at(-1)!.name, 'Qwen3.5-9B', `${tier} keeps the 9B to fall back on`);
-  }
-  assert.deepEqual(adjustForMachine(loadProfile('compact'), pc(16, 32), 'win32').pilot.candidates.map((c) => c.name), ['Qwen3.5-9B']);
-  // Where Qwen4 doesn't fit, the profile keeps only what does.
-  const small = adjustForMachine(loadProfile('pro'), pc(8, 16), 'win32');
-  assert.deepEqual(small.pilot.candidates.map((c) => c.name), ['Qwen3.5-9B']);
-  // macOS profiles are untouched.
-  assert.deepEqual(adjustForMachine(loadProfile('pro'), { memBytes: 64 * GB }, 'darwin').pilot.candidates, loadProfile('pro').pilot.candidates);
+  const GiB = 2 ** 30;
+  const gpus = (vram: number) => (vram ? [{ name: 'GPU', vramBytes: vram * GiB, sharedBytes: 0, vendorId: 0x10de }] : []);
+  // The model the manager picks: the first candidate of the profile that fits.
+  const pick = (vram: number, ram: number, tier: 'compact' | 'standard' | 'pro' | 'max' = 'pro') => {
+    const c = loadProfile(tier).pilot.candidates.find((m) => fitsMachine(m, ram * GiB, gpus(vram), 'win32'));
+    return c ? `${c.name} ${c.quant}` : null;
+  };
+  assert.equal(pick(8, 16), 'Qwen3.5-9B Q4_K_M', '16 GB of RAM keeps the 9B');
+  assert.equal(pick(12, 16), 'Qwen3.5-9B Q4_K_M');
+  assert.equal(pick(4, 64), 'Qwen3.5-9B Q4_K_M', 'GPU too small for Qwen4; the 9B spills to RAM');
+  assert.equal(pick(0, 32), 'Qwen3.5-9B Q4_K_M', 'no GPU: the 9B on the CPU');
+  assert.equal(pick(8, 24), 'Qwen4-35B-A3B UD-IQ3_XXS');
+  assert.equal(pick(6, 32), 'Qwen4-35B-A3B UD-IQ4_XS');
+  assert.equal(pick(8, 32), 'Qwen4-35B-A3B UD-IQ4_XS');
+  assert.equal(pick(12, 32), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick(16, 32), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick(8, 32, 'compact'), 'Qwen4-35B-A3B UD-IQ4_XS', 'every profile runs Qwen4 where it fits, as on the Mac');
+  assert.equal(pick(32, 64, 'max'), 'Qwen4-35B-A3B UD-Q6_K_XL');
+  // macOS is unchanged: 75% of RAM.
+  const mac = (ram: number, tier: 'compact' | 'pro' = 'pro') => loadProfile(tier).pilot.candidates.find((m) => fitsMachine(m, ram * GiB, undefined, 'darwin'))?.quant;
+  assert.equal(mac(64), 'UD-Q4_K_XL');
+  assert.equal(mac(24, 'compact'), 'UD-IQ3_XXS');
+  assert.equal(mac(16, 'compact'), 'Q4_K_M');
 });
 
 test('split models download and load as a set', () => {

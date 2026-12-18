@@ -220,12 +220,12 @@ export class Kelpie {
     }
     this.detectedTier = detected.tier;
     const tier: TierId = override ?? detected.tier ?? 'compact';
-    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes, gpus: this.system?.gpus });
+    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes });
     if (this.profile?.id === profile.id && this.models) return;
     const switching = !!this.profile;
     this.profile = profile;
     if (this.models) this.models.setProfile(profile);
-    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, settings: () => this.settings.get(), emit: this.opts.emit, log: this.log });
+    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, gpus: this.system?.gpus, settings: () => this.settings.get(), emit: this.opts.emit, log: this.log });
     this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
     this.emitStatus();
     // The user picked this profile: get its model (download if needed) and warm it.

@@ -24,8 +24,9 @@ concurrency:
 env:
   NODE_VERSION: '24'
   # llama.cpp runtime bundled into the app (llama-server and the dylibs it links).
-  # Tag b13435 of ggml-org/llama.cpp, pinned by commit (b12980 or later loads Qwen4).
-  LLAMA_CPP_REF: 0c93da0d76cbbb62489684e048407cfeff73bd31
+  # Tag b13465 of ggml-org/llama.cpp, pinned by commit. b12966 (in 0.1.0)
+  # failed to load the Qwen4-35B-A3B UD quants; Qwen4 fixes landed in b13323+.
+  LLAMA_CPP_REF: 42d85ab2dbb15e92b62028d8a2857da30c64ce54
 
 jobs:
   release:

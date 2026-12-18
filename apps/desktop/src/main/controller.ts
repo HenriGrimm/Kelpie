@@ -1248,6 +1248,8 @@ export class Controller {
       credits: [
         `Everything runs on ${thisComputer()}. No account, no telemetry.`,
         '',
+        'Kelpie is licensed under the Apache License 2.0.',
+        '',
         'Speech recognition: NVIDIA Parakeet TDT 0.6B v2 (and 110M), CC-BY-4.0, via sherpa-onnx.',
         'Language models: Qwen, Apache-2.0.',
         'Inference: llama.cpp, MIT. Speech runtime: sherpa-onnx, Apache-2.0.',
