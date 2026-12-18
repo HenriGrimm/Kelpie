@@ -115,7 +115,7 @@ const QWEN4_QUANTS: [quant: string, residentGB: number][] = [
   ['UD-IQ4_XS', 20.52],
   ['UD-Q3_K_XL', 19.36],
   ['UD-IQ3_XXS', 17.21],
-  ['UD-Q2_K_XL', 16.16],
+  // Nothing below Q3: a 2-bit Qwen4 is not worth running.
 ];
 const QWEN4_SECOND_SHARD_GB = 11.52;
 /** KV cache, compute buffers and the vision projector. */
@@ -150,20 +150,23 @@ export function pcModelBudgetGB(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): { 
 
 /**
  * The best Qwen4 this PC runs, or null. Needs a GPU with 6 GB or more (the shared
- * weights, KV cache and compute stay there) and 24 GB of RAM or more. The best quant
- * that fits wholly in graphics memory wins: expert layers left in RAM cut decoding
- * to a fraction (a 24 GB RTX 4090 ran UD-Q4_K_XL split at ~25 tok/s, against well
- * over 100 on the GPU alone). Only when no quant fits the GPU does the best one that
- * fits across GPU and RAM run split.
+ * weights, KV cache and compute stay there). The best quant that fits wholly in
+ * graphics memory wins: expert layers left in RAM cut decoding to a fraction (a 24 GB
+ * RTX 4090 ran UD-Q4_K_XL split at ~25 tok/s, against well over 100 on the GPU alone).
+ * Only when no quant fits the GPU does Qwen4 run split across GPU and RAM, and then in
+ * the smallest quant (still Q3 or better), so the least spills to RAM; that needs 24 GB
+ * of RAM or more, since Windows and its apps need the rest.
  */
 export function qwen4ForPC(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): ModelSpec | null {
   const gpu = [...(info.gpus ?? [])].sort((a, b) => b.vramBytes - a.vramBytes)[0];
   if (!gpu || gpu.vramBytes / GB < 6) return null;
+  const { vramGB, totalGB } = pcModelBudgetGB(info);
+  const onGPU = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= vramGB);
+  if (onGPU) return qwen4Spec(onGPU[0], onGPU[1]);
   // A 16 GB PC can't spare RAM for experts beside Windows and its apps: it keeps the 9B.
   if (info.memBytes / GB < 23) return null;
-  const { vramGB, totalGB } = pcModelBudgetGB(info);
-  const fit = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= vramGB) ?? QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= totalGB);
-  return fit ? qwen4Spec(fit[0], fit[1]) : null;
+  const smallest = QWEN4_QUANTS.at(-1)!;
+  return smallest[1] + OVERHEAD_GB <= totalGB ? qwen4Spec(smallest[0], smallest[1]) : null;
 }
 
 /**
