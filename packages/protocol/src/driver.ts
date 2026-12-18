@@ -162,10 +162,15 @@ export interface DriverMethods {
     result: { nodes: AXNode[]; elapsedMs: number };
   };
   'ax.elementAt': { params: Point; result: { node: AXNode | null; app: AppInfo | null } };
-  /** Re-validates fp. Falls back to an occlusion-checked click at frame center when the AX action has no effect. */
+  /**
+   * Re-validates fp. Falls back to an occlusion-checked click at frame center when the AX action
+   * is refused. `click: true` skips the AX action and only clicks (Press only): core asks for it
+   * when an AX press reported success but changed nothing. `blocked` means the app stopped
+   * answering after the action (usually it opened a modal), so the effect cannot be read yet.
+   */
   'ax.perform': {
-    params: { id: number; fp?: string; action?: string /* default Press */ };
-    result: { ok: true; method: 'ax' | 'click' };
+    params: { id: number; fp?: string; action?: string /* default Press */; click?: boolean };
+    result: { ok: true; method: 'ax' | 'click'; blocked?: boolean };
   };
   /** Verifies the value stuck; falls back to focus + select-all + paste. */
   'ax.setValue': { params: { id: number; fp?: string; value: string }; result: { ok: true; method: 'ax' | 'paste' } };
