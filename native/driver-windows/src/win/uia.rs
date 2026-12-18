@@ -591,7 +591,8 @@ impl Uia {
             top: h.0 as isize,
             buttons: Vec::new(),
             focused: None,
-            skip_menubar: scope != "menubar",
+            // A snapshot of the window leaves its menu bar out (as on macOS, where it is not in the window); find searches it.
+            skip_menubar: scope == "window",
         };
         let mut ancestors = Vec::new();
         if scope == "menubar" {
@@ -680,7 +681,12 @@ impl Uia {
             window.insert("defaultButton".into(), json!(id));
         }
         if modal {
-            if let Some((id, _, _)) = w.buttons.iter().find(|(_, a, _)| a == "2") {
+            // IDCANCEL in Win32 dialogs; task dialogs only name it.
+            let by_label = |id: &u32| {
+                w.nodes.iter().any(|n| n.get("id").and_then(Value::as_u64) == Some(*id as u64)
+                    && n.get("label").and_then(Value::as_str).is_some_and(|l| matches!(l.trim().to_lowercase().as_str(), "cancel" | "abbrechen" | "annuler" | "cancelar" | "annulla" | "annuleren")))
+            };
+            if let Some((id, _, _)) = w.buttons.iter().find(|(_, a, _)| a == "2").or_else(|| w.buttons.iter().find(|(id, _, _)| by_label(id))) {
                 window.insert("cancelButton".into(), json!(id));
             }
         }
@@ -706,7 +712,7 @@ impl Uia {
         let role = p.opt_str("role");
         let max = p.opt_i64("maxResults").unwrap_or(8).clamp(1, 50) as usize;
         let h = Self::target_window(p.opt_i64("pid").map(|v| v as u32))?;
-        let (w, _) = self.walk_window(h, 2500, false, 60, "window")?;
+        let (w, _) = self.walk_window(h, 2500, false, 60, "find")?;
         let screen_h = window_rect(h);
         let mut scored: Vec<(f64, Map<String, Value>)> = Vec::new();
         for n in w.nodes {
