@@ -34,6 +34,7 @@ import { adjustForMachine, detectTier, loadProfile, type Profile } from './model
 import { AuditLog, MemoryStore, SettingsStore } from './store.ts';
 import { VoiceListener, type CommandInfo, type ListenEventIn } from './voice/listener.ts';
 import { continuation, controlWord, strayWord } from './voice/wake.ts';
+import { Voiceprint } from './voice/voiceprint.ts';
 
 const run = promisify(execFile);
 
@@ -97,12 +98,13 @@ interface VoiceEngineLike {
   warm(): Promise<void>;
   listen(opts: { onEvent: (e: ListenEventIn) => void; hotwords?: string[] }): {
     accept(pcm: Int16Array): void;
-    setPartials?(mode: 'all' | 'head'): void;
+    setPartials?(mode: 'all' | 'head' | 'tail'): void;
     stop(): Promise<string>;
     cancel(): void;
   };
   speak(text: string): Promise<void>;
   stopSpeaking(): void;
+  setSpeakerModel?(path: string): void;
   dispose(): Promise<void>;
 }
 
@@ -153,6 +155,8 @@ export class Kelpie {
   private shuttingDown = false;
   /** Biases recognition toward names on this Mac (sherpa-onnx hotwords, PLAN §5.5). */
   private hotwords = new Set<string>(['Kelpie']);
+  /** The user's voice, learned from their commands (voice match). */
+  private voiceprint: Voiceprint;
 
   constructor(opts: KelpieOptions) {
     this.opts = opts;
@@ -166,6 +170,7 @@ export class Kelpie {
     this.settings = new SettingsStore(opts.dataDir);
     this.audit = new AuditLog(opts.dataDir, () => this.settings.get().auditRetentionDays);
     this.memory = new MemoryStore(opts.dataDir);
+    this.voiceprint = new Voiceprint({ file: path.join(opts.dataDir, 'voiceprint.json'), log: (m) => this.log('info', m) });
     const logDir = logDirFor();
     try {
       fs.mkdirSync(logDir, { recursive: true });
@@ -208,6 +213,8 @@ export class Kelpie {
         this.log('info', `voice: now answering to “${s.wakeWord}”`);
         this.listener?.refreshName();
       }
+      // Turning voice match off forgets the learned voice.
+      if (s.voiceMatch === false && this.voiceprint.size) this.forgetVoice();
       this.selectProfile();
       void this.registerHotkeys();
     });
@@ -419,7 +426,10 @@ export class Kelpie {
     try {
       const mod: any = await import('@kelpie/voice');
       const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
-      const models = resolved?.models ?? (resolved?.dictationDir ? resolved : null);
+      const found = resolved?.models ?? (resolved?.dictationDir ? resolved : null);
+      const speakerPath: string | null = mod.resolveSpeakerModel?.(this.opts.dataDir) ?? null;
+      const models = found && speakerPath ? { ...found, speakerPath } : found;
+      if (!speakerPath && mod.installSpeakerModel) void this.installVoiceMatch(mod);
       if (resolved?.upgrade || (resolved?.status === 'missing' && resolved.missing?.includes('dictation'))) void this.installSpeechModel(mod);
       if (!models) {
         this.voiceState = 'absent';
@@ -446,6 +456,23 @@ export class Kelpie {
 
   private audioFrames = 0;
   private speechInstall: Promise<void> | null = null;
+  private speakerInstall: Promise<void> | null = null;
+
+  /** Download the speaker model for voice match (40 MB, a model download), then hand it to the engine. */
+  private installVoiceMatch(mod: any): Promise<void> {
+    this.speakerInstall ??= (async () => {
+      try {
+        const file: string = await mod.installSpeakerModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal });
+        this.voice?.setSpeakerModel?.(file);
+        this.log('info', 'voice: voice match model ready');
+      } catch (error) {
+        this.log('warn', `voice: voice match model download: ${(error as Error).message}`);
+      } finally {
+        this.speakerInstall = null;
+      }
+    })();
+    return this.speakerInstall;
+  }
 
   /**
    * Download the preferred dictation model (a model download, the one network
@@ -459,7 +486,8 @@ export class Kelpie {
         await mod.installDictationModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal });
         const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
         if (resolved?.status !== 'ready' || resolved.upgrade) return;
-        const next = mod.createVoiceEngine({ models: resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
+        const speakerPath: string | null = mod.resolveSpeakerModel?.(this.opts.dataDir) ?? null;
+        const next = mod.createVoiceEngine({ models: speakerPath ? { ...resolved.models, speakerPath } : resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
         await next.warm();
         while (this.task || this.listener?.state === 'addressed') {
           if (this.shuttingDown) return void next.dispose();
@@ -554,6 +582,11 @@ export class Kelpie {
       decisive: (text, final) => this.isDecisive(text, final),
       taskRunning: () => !!this.task && !this.task.awaitingAnswer && !this.pending,
       onCommand: (text, info) => this.onSpokenCommand(text, info),
+      onStop: () => this.onSpokenStop(),
+      voiceOf: (v) => (this.settings.get().voiceMatch === false ? 'unknown' : this.voiceprint.verdict(v)),
+      enroll: (vs, strong) => {
+        if (this.settings.get().voiceMatch !== false) this.voiceprint.enroll(vs, strong);
+      },
       log: (level, message) => this.log(level, message),
     });
     return this.listener;
@@ -564,6 +597,22 @@ export class Kelpie {
     if (!listener) return;
     if (ambient) listener.startAmbient();
     else listener.startSession();
+  }
+
+  /** "Stop" heard while busy (often from the live words, before the user finished saying it). */
+  private onSpokenStop(): void {
+    this.log('info', 'heard: stop');
+    this.opts.emit({ type: 'voice.final', text: 'Stop' });
+    if (this.holdSpoken && !this.task && !this.pending) return;
+    this.stopTask();
+    this.voice?.stopSpeaking();
+    this.speakingUntil = 0;
+  }
+
+  /** Forget the learned voice (Settings › Voice). */
+  forgetVoice(): void {
+    this.voiceprint.reset();
+    this.log('info', 'voice: voiceprint forgotten');
   }
 
   private onSpokenCommand(spoken: string, info: CommandInfo): void {
@@ -740,6 +789,7 @@ export class Kelpie {
     this.taskSource = source;
     const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp() });
     this.task = session;
+    this.listener?.syncPartials();
     this.log('info', `task (${source}): ${text}`);
     await this.setStopHotkey(true);
     this.emitStatus();
@@ -754,6 +804,7 @@ export class Kelpie {
       this.task = null;
       this.taskPromise = null;
       this.taskSource = null;
+      this.listener?.syncPartials();
       this.listener?.keepConversation();
       await this.setStopHotkey(false);
       this.emitStatus();
@@ -788,6 +839,7 @@ export class Kelpie {
     this.voice.stopSpeaking();
     this.opts.emit({ type: 'speak', text });
     this.speakingUntil = performance.now() + 60_000;
+    this.listener?.syncPartials();
     const seq = ++this.saySeq;
     void this.voice
       .speak(text)

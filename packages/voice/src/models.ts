@@ -105,6 +105,52 @@ export const DICTATION_EN: DictationModel = DICTATION_EN_06B;
 /** Every English dictation model resolve accepts, most preferred first. */
 export const DICTATION_MODELS: readonly DictationModel[] = Object.freeze([DICTATION_EN_06B, DICTATION_EN_110M]);
 
+/**
+ * Speaker voiceprints: NVIDIA TitaNet small (Apache-2.0, the NeMo toolkit's license), ONNX export by
+ * sherpa-onnx. 40 MB on disk, ~25 ms per utterance on one CPU core. Lets
+ * Kelpie tell the user's voice from other people's in a conversation.
+ */
+export const SPEAKER_MODEL = Object.freeze({
+  id: 'speaker-en',
+  label: 'Voice match',
+  license: 'Apache-2.0',
+  attribution: 'NVIDIA TitaNet small (Apache-2.0), ONNX export by k2-fsa sherpa-onnx',
+  file: 'nemo_en_titanet_small.onnx',
+  urls: [`${SHERPA_RELEASES}/speaker-recongition-models/nemo_en_titanet_small.onnx`],
+  sha256: 'ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e',
+  bytes: 40_257_283,
+});
+
+/** `<dataDir>/models/speech/speaker-en/nemo_en_titanet_small.onnx`. */
+export function speakerModelPath(dataDir: string): string {
+  return path.join(dataDir, 'models', 'speech', SPEAKER_MODEL.id, SPEAKER_MODEL.file);
+}
+
+/** The speaker model's path when it is installed (right size), else null. */
+export function resolveSpeakerModel(dataDir: string): string | null {
+  const file = speakerModelPath(dataDir);
+  try {
+    return fs.statSync(file).size === SPEAKER_MODEL.bytes ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Download the speaker model (a model download); resumes, checks its SHA-256. Resolves with its path. */
+export async function installSpeakerModel(options: { dataDir: string; signal?: AbortSignal }): Promise<string> {
+  const dest = speakerModelPath(options.dataDir);
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  await downloadFile({
+    urls: [...SPEAKER_MODEL.urls],
+    dest,
+    bytes: SPEAKER_MODEL.bytes,
+    sha256: SPEAKER_MODEL.sha256,
+    signal: options.signal ?? new AbortController().signal,
+    onBytes: () => {},
+  });
+  return dest;
+}
+
 export const VAD_FILE = 'silero_vad.onnx';
 export const VAD_SHA256 = '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6';
 const MARKER = '.installed.json';

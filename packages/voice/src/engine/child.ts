@@ -32,8 +32,18 @@ interface SherpaRecognizer {
   createStream(hotwords?: string): SherpaStream;
   decodeAsync(stream: SherpaStream): Promise<DecodeResult>;
 }
+interface SherpaEmbeddingStream {
+  acceptWaveform(wave: { samples: Float32Array; sampleRate: number }): void;
+  inputFinished(): void;
+}
+interface SherpaEmbedder {
+  createStream(): SherpaEmbeddingStream;
+  isReady(stream: SherpaEmbeddingStream): boolean;
+  compute(stream: SherpaEmbeddingStream, enableExternalBuffer?: boolean): Float32Array;
+}
 interface SherpaModule {
   OfflineRecognizer: { createAsync(config: unknown): Promise<SherpaRecognizer> };
+  SpeakerEmbeddingExtractor: new (config: unknown) => SherpaEmbedder;
   Vad: new (config: unknown, bufferSeconds: number) => VadLike;
 }
 
@@ -43,6 +53,9 @@ let dictationDir = '';
 let vadPath = '';
 let hotwordsScore = 1.5;
 let maxActivePaths = 4;
+let speakerModel = '';
+let embedder: SherpaEmbedder | null = null;
+let embedderFailed = false;
 
 let recognizer: Promise<SherpaRecognizer> | null = null;
 let vocabulary: Map<string, number> | null = null;
@@ -56,7 +69,7 @@ interface ListenEntry {
   backlog: Float32Array[];
   closed: boolean;
   stopRequested: boolean;
-  partials?: 'all' | 'head';
+  partials?: 'all' | 'head' | 'tail';
 }
 const listens = new Map<string, ListenEntry>();
 
@@ -146,6 +159,38 @@ function decoderFor(rec: SherpaRecognizer, hotwords: string) {
   };
 }
 
+// ── Speaker voiceprints ─────────────────────────────────────────────────────
+
+/** Shorter speech says too little about who is talking. */
+const MIN_VOICE_SAMPLES = Math.round(0.8 * SAMPLE_RATE);
+/** The last this-many seconds of a long utterance are enough, and keep the cost flat. */
+const MAX_VOICE_SAMPLES = 8 * SAMPLE_RATE;
+
+function getEmbedder(): SherpaEmbedder | null {
+  if (embedder || embedderFailed || !speakerModel) return embedder;
+  try {
+    if (!fs.existsSync(speakerModel)) return null;
+    const { SpeakerEmbeddingExtractor } = loadSherpa();
+    embedder = new SpeakerEmbeddingExtractor({ model: speakerModel, numThreads: 1, provider: 'cpu', debug: 0 });
+  } catch (error) {
+    embedderFailed = true;
+    send({ ev: 'log', level: 'warn', message: `speaker model: ${messageOf(error)}` });
+  }
+  return embedder;
+}
+
+/** The speaker's voiceprint for one utterance (TitaNet small: 192 numbers, ~25 ms for 4 s on one core). */
+async function embed(samples: Float32Array): Promise<Float32Array | null> {
+  if (samples.length < MIN_VOICE_SAMPLES) return null;
+  const ex = getEmbedder();
+  if (!ex) return null;
+  const stream = ex.createStream();
+  stream.acceptWaveform({ samples: samples.length > MAX_VOICE_SAMPLES ? samples.subarray(samples.length - MAX_VOICE_SAMPLES) : samples, sampleRate: SAMPLE_RATE });
+  stream.inputFinished();
+  if (!ex.isReady(stream)) return null;
+  return Float32Array.from(ex.compute(stream, false));
+}
+
 function createVad(): VadLike {
   const { Vad } = loadSherpa();
   return new Vad(
@@ -177,6 +222,7 @@ async function openListen(msg: Extract<HostMessage, { op: 'listen.open' }>): Pro
     const session: ListenSession = new ListenSession({
       vad: createVad(),
       decode,
+      embed,
       partialEveryMs: msg.partialEveryMs,
       emit: (event) => {
         if (entry.closed) return;
@@ -185,10 +231,10 @@ async function openListen(msg: Extract<HostMessage, { op: 'listen.open' }>): Pro
             send({ ev: 'listen.speech', sid: msg.sid, utterance: event.utterance, t0: event.t0 });
             return;
           case 'partial':
-            send({ ev: 'listen.partial', sid: msg.sid, utterance: event.utterance, text: event.text });
+            send(event.tail ? { ev: 'listen.partial', sid: msg.sid, utterance: event.utterance, text: event.text, tail: true } : { ev: 'listen.partial', sid: msg.sid, utterance: event.utterance, text: event.text });
             return;
           case 'final':
-            send({ ev: 'listen.final', sid: msg.sid, utterance: event.utterance, text: event.text, t0: event.t0, t1: event.t1 });
+            send({ ev: 'listen.final', sid: msg.sid, utterance: event.utterance, text: event.text, t0: event.t0, t1: event.t1, ...(event.voice ? { voice: event.voice } : {}) });
             return;
           case 'done':
             listens.delete(msg.sid);
@@ -279,6 +325,7 @@ async function handle(msg: HostMessage): Promise<void> {
       vadPath = String(msg.vadPath ?? '');
       hotwordsScore = Number.isFinite(msg.hotwordsScore) ? msg.hotwordsScore : 1.5;
       maxActivePaths = Math.max(1, Math.min(16, Number(msg.maxActivePaths) || 4));
+      speakerModel = String(msg.speakerModel ?? '');
       try {
         loadSherpa();
       } catch (error) {
@@ -297,6 +344,13 @@ async function handle(msg: HostMessage): Promise<void> {
       return listenAudio(msg);
     case 'listen.mode':
       return listenMode(msg);
+    case 'speaker.model':
+      if (msg.path !== speakerModel) {
+        speakerModel = String(msg.path ?? '');
+        embedder = null;
+        embedderFailed = false;
+      }
+      return;
     case 'listen.stop':
       return stopListen(msg);
     case 'listen.cancel':

@@ -12,6 +12,17 @@
  *              (counted from when Kelpie is done working and talking)
  *   off        no stream (always-listening is off and no hotkey session)
  *
+ * Who is talking: with a speaker model, each final carries a voiceprint. The
+ * user's own voice is learned from commands they give by name or hotkey; in a
+ * conversation or an answer (no name needed), an utterance in someone else's
+ * voice is dropped, so people talking nearby don't steer or approve anything.
+ * The name and the hotkey work for anyone, and so does "stop".
+ *
+ * "Stop" while Kelpie is busy acts on the live words, not the final: the
+ * final can wait for someone else to stop talking (one VAD utterance lasts up
+ * to 20 s). While busy, partials keep decoding the latest moments of long
+ * utterances ('tail'), so "stop, stop" said over a TV is still heard at once.
+ *
  * A pause is the VAD closing an utterance (~0.45 s of silence) plus
  * `endpointMs` more without new speech; longer when the command so far
  * sounds unfinished ("email Dana that"). New speech during the wait cancels
@@ -23,22 +34,24 @@
  * fakes and mock timers.
  */
 
-import { clearlyNotWake, controlWord, matchWake, soundsUnfinished } from './wake.ts';
+import { clearlyNotWake, controlWord, liveStop, matchWake, soundsUnfinished, trailingStop } from './wake.ts';
 
 export type ListenEventIn =
   | { type: 'speech'; utterance: number; t0: number }
-  | { type: 'partial'; utterance: number; text: string }
-  | { type: 'final'; utterance: number; text: string; t0: number; t1: number }
+  | { type: 'partial'; utterance: number; text: string; tail?: boolean }
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; voice?: Float32Array }
   | { type: 'level'; rms: number }
   | { type: 'error'; message: string };
 
 export interface ListenHandleLike {
   accept(pcm: Int16Array): void;
-  setPartials?(mode: 'all' | 'head'): void;
+  setPartials?(mode: PartialMode): void;
   stop(): Promise<string>;
   cancel(): void;
 }
 
+export type PartialMode = 'all' | 'head' | 'tail';
+export type VoiceVerdict = 'user' | 'other' | 'unknown';
 export type Via = 'wake' | 'hotkey' | 'answer' | 'conversation';
 export type ListenerState = 'off' | 'ambient' | 'conversation' | 'addressed';
 
@@ -77,6 +90,12 @@ export interface ListenerDeps {
   /** Speech resumed after a pause: speculation on the old text is stale. */
   onResume(): void;
   onCommand(text: string, info: CommandInfo): void;
+  /** "Stop" heard while busy: stop the task, the confirm and the voice now. Without it, "stop" goes to onCommand. */
+  onStop?(): void;
+  /** Whose voice is this voiceprint: the user's, someone else's, or can't tell. */
+  voiceOf?(voice: Float32Array): VoiceVerdict;
+  /** Voiceprints of a command the user gave; `strong` when it came by hotkey or name. */
+  enroll?(voices: Float32Array[], strong: boolean): void;
   log(level: 'debug' | 'info' | 'warn', message: string): void;
 }
 
@@ -119,6 +138,11 @@ export class VoiceListener {
   /** Utterances over Kelpie's voice taken as an answer from their live words; their final is checked again. */
   private readonly earlyBarge = new Set<number>();
   private notWake = new Set<number>();
+  /** Utterances already acted on as "stop" (from their live words): their final does nothing more. */
+  private stopped = new Set<number>();
+  /** Voiceprints of recent utterances, by utterance. */
+  private voices = new Map<number, Float32Array>();
+  private partialMode: PartialMode | null = null;
   private openUtt: number | null = null;
   private lastUtt = -1;
   private openedAt = 0;
@@ -147,10 +171,8 @@ export class VoiceListener {
     if (this.mode === 'ambient') return;
     if (this.mode === 'off') this.openHandle();
     this.mode = 'ambient';
-    if (!this.addressed) {
-      this.handle?.setPartials?.('head');
-      this.deps.onState('ambient');
-    }
+    this.syncPartials();
+    if (!this.addressed) this.deps.onState('ambient');
   }
 
   /** One command from a hotkey press with always-listening off. */
@@ -178,7 +200,7 @@ export class VoiceListener {
   address(via: Via): void {
     if (this.addressed || this.mode === 'off') return;
     this.addressed = { via, at: performance.now(), fromUtt: this.openUtt ?? this.lastUtt + 1, wakeUtt: null, parts: new Map() };
-    this.handle?.setPartials?.('all');
+    this.syncPartials();
     this.deps.onState('addressed', via);
     this.deps.onWarm();
     if (via !== 'answer') this.armQuiet(via === 'hotkey' ? TIMING.hotkeyQuietMs : TIMING.wakeOnlyMs);
@@ -201,6 +223,7 @@ export class VoiceListener {
       this.deps.log('info', 'voice: stop listening; waiting for the name again');
       this.conversing = false;
     } else if (text) {
+      this.enrollFrom(a);
       this.deps.onCommand(text, { via: a.via, addressedAt: a.at });
       if (this.mode === 'ambient') this.conversing = true;
     } else this.deps.log('debug', 'voice: addressed but nothing said');
@@ -229,9 +252,21 @@ export class VoiceListener {
     this.conversing = false;
     this.clear('conv');
     if (!this.addressed && this.mode === 'ambient') {
-      this.handle?.setPartials?.('head');
+      this.syncPartials();
       this.deps.onState('ambient');
     }
+  }
+
+  /**
+   * Kelpie started or stopped working or talking: while busy, partials follow
+   * long utterances to their latest words, so "stop" is heard in them.
+   */
+  syncPartials(): void {
+    if (!this.handle) return;
+    const mode: PartialMode = this.addressed ? 'all' : this.deps.busy() ? 'tail' : 'head';
+    if (mode === this.partialMode) return;
+    this.partialMode = mode;
+    this.handle.setPartials?.(mode);
   }
 
   /** The mic is going away: send what was said, then close. */
@@ -265,12 +300,15 @@ export class VoiceListener {
     this.notWake.clear();
     this.overSelf.clear();
     this.earlyBarge.clear();
+    this.stopped.clear();
+    this.voices.clear();
+    this.partialMode = null;
   }
 
   private rotate(): void {
     const old = this.handle;
     this.openHandle();
-    this.handle?.setPartials?.('head');
+    this.syncPartials();
     old?.cancel();
   }
 
@@ -293,8 +331,9 @@ export class VoiceListener {
       return;
     }
     if (this.mode === 'ambient') {
-      this.handle?.setPartials?.('head');
+      this.syncPartials();
       if (this.openUtt !== null) this.ignored.add(this.openUtt);
+      for (const u of this.voices.keys()) if (u < this.lastUtt - 8) this.voices.delete(u);
       if (this.conversing) {
         this.deps.onState('conversation');
         this.armConversation();
@@ -341,6 +380,7 @@ export class VoiceListener {
         return;
       case 'speech':
         this.lastUtt = Math.max(this.lastUtt, e.utterance);
+        this.syncPartials();
         if (this.deps.selfSpeaking()) {
           // Maybe Kelpie's own voice, maybe the user talking over it: the final decides.
           if (this.deps.isEcho) this.overSelf.add(e.utterance);
@@ -367,9 +407,11 @@ export class VoiceListener {
         }
         return;
       case 'partial':
+        if (this.liveStopHeard(e.utterance, e.text, !!e.tail) || e.tail) return;
         this.onPartialEvent(e.utterance, e.text);
         return;
       case 'final':
+        if (e.voice) this.voices.set(e.utterance, e.voice);
         this.onFinalEvent(e.utterance, e.text);
         return;
       default:
@@ -431,6 +473,14 @@ export class VoiceListener {
   private onFinalEvent(u: number, text: string): void {
     this.lastUtt = Math.max(this.lastUtt, u);
     if (this.openUtt === u) this.openUtt = null;
+    if (this.stopped.delete(u)) {
+      // Already stopped on its live words.
+      this.ignored.delete(u);
+      this.notWake.delete(u);
+      this.overSelf.delete(u);
+      this.earlyBarge.delete(u);
+      return;
+    }
     if (this.earlyBarge.delete(u) && this.addressed?.fromUtt === u && (!text.trim() || this.deps.isEcho?.(text))) {
       // It was Kelpie's own voice after all: drop it.
       this.deps.log('debug', 'voice: heard Kelpie\'s own voice; dropped');
@@ -454,12 +504,13 @@ export class VoiceListener {
       }
     }
     // "Stop" works any time Kelpie is busy (working, asking, talking): no name,
-    // even over Kelpie's own voice. Stopping is always the safe direction.
-    if (!this.addressed && this.mode !== 'off' && this.deps.busy() && controlWord(text, this.deps.wakeWord()) === 'stop') {
+    // even over Kelpie's own voice, from anyone, and even when it is one
+    // utterance of a longer command. Stopping is always the safe direction.
+    if (this.mode !== 'off' && this.deps.busy() && (controlWord(text, this.deps.wakeWord()) === 'stop' || trailingStop(text, this.deps.wakeWord())) && !(this.deps.expectingAnswer() && !/\bstop\b/i.test(text))) {
       this.ignored.delete(u);
       this.notWake.delete(u);
-      this.deps.log('info', 'voice: stop');
-      this.deps.onCommand(text, { via: 'wake', addressedAt: performance.now() });
+      this.stopNow(u, text);
+      this.stopped.delete(u);
       return;
     }
     if (this.ignored.delete(u)) return;
@@ -491,7 +542,15 @@ export class VoiceListener {
     } else {
       const a = this.addressed;
       if (u < a.fromUtt) return;
-      if (u === a.wakeUtt) {
+      if (this.someoneElse(u, a, text)) {
+        // Not the user's voice, and no name: someone nearby talking, not a command.
+        a.parts.delete(u);
+        this.deps.log('info', 'voice: someone else\'s voice; not for Kelpie');
+        if (!this.commandText()) {
+          this.endAddressed();
+          return;
+        }
+      } else if (u === a.wakeUtt) {
         const m = matchWake(text, this.deps.wakeWord());
         // The final decode can lose the name the partial heard; keep what we had then.
         if (m) a.parts.set(u, m.rest);
@@ -523,6 +582,57 @@ export class VoiceListener {
       this.endpointTimer = null;
       if (this.openUtt === null) this.send();
     }, this.endpointFor(command));
+  }
+
+  /**
+   * "Stop" in the live words of an utterance while Kelpie is busy: act now,
+   * without waiting for the final. Only the plain word counts here ("stop",
+   * "stop stop", "Kelpie stop"), not the mishearings the final allows.
+   */
+  private liveStopHeard(u: number, text: string, tail: boolean): boolean {
+    if (this.mode === 'off' || this.stopped.has(u) || !this.deps.busy()) return false;
+    // Waiting on an answer, "cancel" answers no; only "stop" stops the task.
+    if (this.deps.expectingAnswer() && !/\bstop\b/i.test(text)) return false;
+    const name = this.deps.wakeWord();
+    if (!(tail ? trailingStop(text, name) : liveStop(text, name) || trailingStop(text, name))) return false;
+    // Kelpie saying "Stopped." is not the user saying stop.
+    if (this.overSelf.has(u) && this.deps.isEcho?.(text)) return false;
+    this.stopNow(u, text);
+    return true;
+  }
+
+  private stopNow(u: number, text: string): void {
+    this.stopped.add(u);
+    this.deps.log('info', 'voice: stop');
+    if (this.addressed) {
+      // Whatever came before "stop" in this command is dropped with it: sent
+      // after the stop, it would start a new task.
+      this.addressed = null;
+      this.endAddressed();
+    }
+    if (this.deps.onStop) this.deps.onStop();
+    else this.deps.onCommand(text, { via: 'wake', addressedAt: performance.now() });
+  }
+
+  /** Utterance `u`, in a command that needed no name, is in a voice that isn't the user's. */
+  private someoneElse(u: number, a: Addressed, text: string): boolean {
+    if (a.via !== 'conversation' && a.via !== 'answer') return false;
+    const voice = this.voices.get(u);
+    if (!voice || !this.deps.voiceOf) return false;
+    // Saying the name addresses Kelpie whoever says it.
+    if (matchWake(text, this.deps.wakeWord())) return false;
+    return this.deps.voiceOf(voice) === 'other';
+  }
+
+  /** Learn the user's voice from a command they gave. */
+  private enrollFrom(a: Addressed): void {
+    if (!this.deps.enroll) return;
+    const voices: Float32Array[] = [];
+    for (const u of a.parts.keys()) {
+      const v = this.voices.get(u);
+      if (v) voices.push(v);
+    }
+    if (voices.length) this.deps.enroll(voices, a.via === 'hotkey' || a.via === 'wake');
   }
 
   /**

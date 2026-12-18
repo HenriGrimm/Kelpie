@@ -229,6 +229,12 @@ export class VoiceEngineHost implements VoiceEngine {
     this.speaker.stop();
   }
 
+  setSpeakerModel(path: string): void {
+    if (this.models.speakerPath === path) return;
+    this.models.speakerPath = path;
+    if (this.running) this.post({ op: 'speaker.model', path });
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
@@ -363,6 +369,7 @@ export class VoiceEngineHost implements VoiceEngine {
         vadPath: this.models.vadPath,
         hotwordsScore: this.hotwordsScore,
         maxActivePaths: this.maxActivePaths,
+        ...(this.models.speakerPath ? { speakerModel: this.models.speakerPath } : {}),
       });
     });
   }
@@ -389,6 +396,9 @@ export class VoiceEngineHost implements VoiceEngine {
       }
       case 'fatal':
         this.log('error', `voice-engine: ${message.message}`);
+        return;
+      case 'log':
+        this.log(message.level, `voice-engine: ${message.message}`);
         return;
       default: {
         const handler = 'sid' in message ? this.routes.get(message.sid) : undefined;
@@ -605,13 +615,13 @@ class HostListen {
         this.emit({ type: 'speech', utterance: message.utterance, t0: message.t0 });
         return;
       case 'listen.partial':
-        this.emit({ type: 'partial', utterance: message.utterance, text: this.correct(message.text) });
+        this.emit(message.tail ? { type: 'partial', utterance: message.utterance, text: this.correct(message.text), tail: true } : { type: 'partial', utterance: message.utterance, text: this.correct(message.text) });
         return;
       case 'listen.final': {
         const text = this.correct(message.text);
         if (text) this.finals.set(message.utterance, { text, t1: message.t1 });
         // Empty finals too: the listener needs to know the utterance closed.
-        this.emit({ type: 'final', utterance: message.utterance, text, t0: message.t0, t1: message.t1 });
+        this.emit(message.voice ? { type: 'final', utterance: message.utterance, text, t0: message.t0, t1: message.t1, voice: message.voice } : { type: 'final', utterance: message.utterance, text, t0: message.t0, t1: message.t1 });
         return;
       }
       case 'listen.error':

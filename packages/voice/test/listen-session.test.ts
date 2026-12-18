@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ListenSession, SAMPLE_RATE, VAD_WINDOW, int16ToFloat32, wordsFromResult } from '../src/engine/listen-session.ts';
+import { ListenSession, SAMPLE_RATE, TAIL_PARTIAL_SAMPLES, VAD_WINDOW, int16ToFloat32, wordsFromResult } from '../src/engine/listen-session.ts';
 import type { DecodeResult, ListenSessionOptions, SessionEvent, SpeechSegment, VadLike } from '../src/engine/listen-session.ts';
 
 /** Speech is any window louder than 0.1; three quiet windows end it. */
@@ -234,6 +234,35 @@ test('head mode stops partials early in an utterance; all mode resumes them', as
   assert.ok(events.filter((e) => e.type === 'partial').length > headPartials);
   await listen.stop();
   assert.equal(events.filter((e) => e.type === 'speech').length, 1);
+});
+
+test('tail mode: after the head, partials decode only the latest moments, and say so', async () => {
+  const sizes: number[] = [];
+  const sized = async (samples: Float32Array) => {
+    sizes.push(samples.length);
+    return decode(samples);
+  };
+  const { listen, events } = session({ decode: sized });
+  listen.setPartialMode('tail');
+  await play(listen, loud(6000));
+  const partials = events.filter((e) => e.type === 'partial');
+  const tails = partials.filter((e) => e.type === 'partial' && e.tail);
+  assert.ok(partials.some((e) => e.type === 'partial' && !e.tail), 'whole-utterance partials at the head');
+  assert.ok(tails.length >= 1, `tail partials: ${tails.length}`);
+  // (The fake decoder says the same words for the same length, so repeats are not re-sent; count decodes.)
+  assert.ok(sizes.filter((n) => n === TAIL_PARTIAL_SAMPLES).length >= 3, 'tail partials keep coming');
+  assert.ok(Math.max(...sizes) <= TAIL_PARTIAL_SAMPLES + 2 * VAD_WINDOW, 'never more than the tail is decoded live');
+  await listen.stop();
+});
+
+test('finals carry a voiceprint when an embedder is given', async () => {
+  const voice = Float32Array.from([0.1, 0.2]);
+  const { listen, events } = session({ embed: async () => voice });
+  await play(listen, loud(500));
+  await play(listen, quiet(200));
+  await listen.stop();
+  const f = events.find((e) => e.type === 'final');
+  assert.ok(f && f.type === 'final' && f.voice === voice);
 });
 
 test('a final hears a little audio from before the VAD segment, padded with silence, but nothing of the utterance before', async () => {
