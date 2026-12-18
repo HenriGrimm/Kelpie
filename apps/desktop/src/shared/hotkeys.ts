@@ -5,7 +5,13 @@
  * The driver registers push-to-talk and stop with Carbon, which on macOS 15+
  * rejects combos whose only modifiers are Option and/or Shift, so validation
  * refuses those here too.
+ *
+ * On Windows the same stored combos show as "Ctrl+Alt+Space" rather than
+ * glyphs, `cmd` is the Windows key (Electron's "Super"), and the reserved list
+ * is Windows'. Everything else is shared.
  */
+
+import { isWindows } from './platform.ts';
 
 export type Modifier = 'ctrl' | 'alt' | 'shift' | 'cmd';
 
@@ -29,6 +35,9 @@ const MOD_ALIASES: Record<string, Modifier> = {
 };
 const MOD_GLYPH: Record<Modifier, string> = { ctrl: '⌃', alt: '⌥', shift: '⇧', cmd: '⌘' };
 const MOD_ACCEL: Record<Modifier, string> = { ctrl: 'Control', alt: 'Alt', shift: 'Shift', cmd: 'Command' };
+/** Windows: words, not glyphs; `cmd` is the Windows key. */
+const MOD_WORD_WIN: Record<Modifier, string> = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', cmd: 'Win' };
+const MOD_ACCEL_WIN: Record<Modifier, string> = { ctrl: 'Control', alt: 'Alt', shift: 'Shift', cmd: 'Super' };
 
 const KEY_ALIASES: Record<string, string> = {
   enter: 'return',
@@ -76,8 +85,26 @@ const KEY_ACCEL: Record<string, string> = {
   pagedown: 'PageDown',
 };
 
+const KEY_WORD_WIN: Record<string, string> = {
+  space: 'Space',
+  return: 'Enter',
+  escape: 'Esc',
+  delete: 'Backspace',
+  forwarddelete: 'Delete',
+  tab: 'Tab',
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PgUp',
+  pagedown: 'PgDn',
+};
+
 /** Spoken names for VoiceOver ("Control Option Space"). */
 const MOD_SPOKEN: Record<Modifier, string> = { ctrl: 'Control', alt: 'Option', shift: 'Shift', cmd: 'Command' };
+const MOD_SPOKEN_WIN: Record<Modifier, string> = { ctrl: 'Control', alt: 'Alt', shift: 'Shift', cmd: 'Windows' };
 
 export function parseCombo(text: string): Combo | null {
   const parts = text
@@ -101,10 +128,16 @@ export function serializeCombo(combo: Combo): string {
   return [...MOD_ORDER.filter((m) => combo.mods.includes(m)), combo.key].join('+');
 }
 
-/** "⌃⌥Space" */
+/** "⌃⌥Space" (Windows: "Ctrl+Alt+Space") */
 export function formatCombo(text: string): string {
   const combo = parseCombo(text);
   if (!combo) return text;
+  if (isWindows()) {
+    const word = KEY_WORD_WIN[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : capitalize(combo.key));
+    // Windows writes the Windows key first ("Win+Shift+S").
+    const mods = [...combo.mods.filter((m) => m === 'cmd'), ...combo.mods.filter((m) => m !== 'cmd')];
+    return [...mods.map((m) => MOD_WORD_WIN[m]), word].join('+');
+  }
   const key = KEY_GLYPH[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : capitalize(combo.key));
   return combo.mods.map((m) => MOD_GLYPH[m]).join('') + key;
 }
@@ -114,7 +147,8 @@ export function speakCombo(text: string): string {
   const combo = parseCombo(text);
   if (!combo) return text;
   const key = combo.key.length === 1 ? combo.key.toUpperCase() : capitalize(combo.key);
-  return [...combo.mods.map((m) => MOD_SPOKEN[m]), key].join(' ');
+  const spoken = isWindows() ? MOD_SPOKEN_WIN : MOD_SPOKEN;
+  return [...combo.mods.map((m) => spoken[m]), key].join(' ');
 }
 
 /** Electron accelerator ("Control+Alt+Space"). */
@@ -122,7 +156,8 @@ export function toAccelerator(text: string): string | null {
   const combo = parseCombo(text);
   if (!combo) return null;
   const key = KEY_ACCEL[combo.key] ?? (combo.key.length === 1 ? combo.key.toUpperCase() : capitalize(combo.key));
-  return [...combo.mods.map((m) => MOD_ACCEL[m]), key].join('+');
+  const accel = isWindows() ? MOD_ACCEL_WIN : MOD_ACCEL;
+  return [...combo.mods.map((m) => accel[m]), key].join('+');
 }
 
 const RESERVED: Record<string, string> = {
@@ -142,9 +177,41 @@ const RESERVED: Record<string, string> = {
   'cmd+alt+escape': 'macOS uses this for Force Quit.',
 };
 
+const RESERVED_WIN: Record<string, string> = {
+  'ctrl+escape': 'Windows uses Ctrl+Esc to open Start.',
+  'ctrl+shift+escape': 'Windows uses Ctrl+Shift+Esc for Task Manager.',
+  'ctrl+alt+delete': 'Windows reserves Ctrl+Alt+Delete.',
+  'ctrl+alt+forwarddelete': 'Windows reserves Ctrl+Alt+Delete.',
+  'ctrl+c': 'Ctrl+C is Copy.',
+  'ctrl+v': 'Ctrl+V is Paste.',
+  'ctrl+x': 'Ctrl+X is Cut.',
+  'ctrl+z': 'Ctrl+Z is Undo.',
+  'ctrl+y': 'Ctrl+Y is Redo.',
+  'ctrl+a': 'Ctrl+A is Select All.',
+  'ctrl+s': 'Ctrl+S is Save.',
+  'ctrl+w': 'Ctrl+W closes windows and tabs.',
+  'cmd+l': 'Windows uses Win+L to lock the PC.',
+  'cmd+d': 'Windows uses Win+D to show the desktop.',
+  'cmd+e': 'Windows uses Win+E to open File Explorer.',
+  'cmd+r': 'Windows uses Win+R for Run.',
+  'cmd+tab': 'Windows uses Win+Tab for Task View.',
+  'cmd+space': 'Windows uses Win+Space to switch keyboard layouts.',
+  'cmd+shift+s': 'Windows uses Win+Shift+S for screenshots.',
+};
+
+/** Windows: global shortcuts need Ctrl or the Windows key, so they can't fire while you type. */
+function validateComboWindows(combo: Combo): string | null {
+  if (combo.mods.length === 0) return 'Add Ctrl so the shortcut can’t fire while you type.';
+  if (!combo.mods.includes('ctrl') && !combo.mods.includes('cmd')) return 'Add Ctrl so the shortcut can’t fire while you type.';
+  if (MOD_ALIASES[combo.key]) return 'Finish with a key that isn’t a modifier.';
+  return RESERVED_WIN[serializeCombo(combo)] ?? null;
+}
+
 /** null when usable, else a short reason. */
 export function validateCombo(text: string): string | null {
   const combo = parseCombo(text);
+  if (combo && isWindows()) return validateComboWindows(combo);
+  if (!combo && isWindows()) return 'Press a key together with Ctrl.';
   if (!combo) return 'Press a key together with ⌃ or ⌘.';
   if (combo.mods.length === 0) return 'Add ⌃ or ⌘ so the shortcut can’t fire while you type.';
   if (!combo.mods.includes('ctrl') && !combo.mods.includes('cmd')) {
@@ -203,8 +270,12 @@ export function comboFromEvent(e: { code: string; ctrlKey: boolean; altKey: bool
   return serializeCombo({ mods, key });
 }
 
-/** Live modifier glyphs while recording ("⌃⌥…"). */
+/** Live modifier glyphs while recording ("⌃⌥…"; Windows: "Ctrl+Alt+…"). */
 export function modifierGlyphs(e: { ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }): string {
+  if (isWindows()) {
+    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter(Boolean);
+    return mods.length ? `${mods.join('+')}+` : '';
+  }
   return (e.ctrlKey ? '⌃' : '') + (e.altKey ? '⌥' : '') + (e.shiftKey ? '⇧' : '') + (e.metaKey ? '⌘' : '');
 }
 

@@ -10,6 +10,14 @@ declare global {
 
 export const kelpie: KelpieBridge = window.kelpie;
 
+// CSS keys off this: Windows has no vibrancy behind the translucent surfaces (base.css).
+document.documentElement.classList.add(`platform-${kelpie?.platform ?? 'darwin'}`);
+
+/** Close-window shortcut: ⌘W on macOS, Ctrl+W on Windows. */
+export function isCloseShortcut(e: KeyboardEvent): boolean {
+  return e.key === 'w' && (kelpie?.platform === 'win32' ? e.ctrlKey : e.metaKey);
+}
+
 export function $(selector: string, root: ParentNode = document): HTMLElement {
   const el = root.querySelector<HTMLElement>(selector);
   if (!el) throw new Error(`missing ${selector}`);

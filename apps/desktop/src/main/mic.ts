@@ -8,7 +8,7 @@
  * off.
  */
 
-import { BrowserWindow, session, systemPreferences } from 'electron';
+import { BrowserWindow, session, shell, systemPreferences } from 'electron';
 
 import { scoped } from './log.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
@@ -16,6 +16,8 @@ import { createWindow, push, whenLoaded } from './windows.ts';
 const log = scoped('mic');
 const WARM_MS = 30_000;
 const STOP_FLUSH_MS = 400;
+/** Windows' microphone privacy page (the "Let desktop apps access your microphone" switch). */
+export const WINDOWS_MIC_SETTINGS = 'ms-settings:privacy-microphone';
 
 export type MicAccess = 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown';
 
@@ -37,6 +39,17 @@ export class Mic {
   }
 
   static async request(): Promise<boolean> {
+    if (process.platform === 'win32') {
+      // Windows has no prompt to raise (askForMediaAccess is macOS-only): the switch
+      // lives in Settings › Privacy & security › Microphone, so open that page.
+      if (Mic.access() === 'granted') return true;
+      try {
+        await shell.openExternal(WINDOWS_MIC_SETTINGS);
+      } catch (error) {
+        log.warn('could not open the microphone settings', error);
+      }
+      return false;
+    }
     try {
       return await systemPreferences.askForMediaAccess('microphone');
     } catch (error) {

@@ -10,8 +10,9 @@ import './onboarding.css';
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
 import { TIERS } from '../../shared/ipc.ts';
-import { type PracticeView, practicePhrase } from '../../shared/practice.ts';
-import { $, announce, h, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
+import { isWindows, thisComputer } from '../../shared/platform.ts';
+import { PRACTICE_APP, type PracticeView, practicePhrase } from '../../shared/practice.ts';
+import { $, announce, h, isCloseShortcut, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
 import { driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
@@ -50,7 +51,7 @@ function hk(s: AppState) {
 
 // ── Steps ───────────────────────────────────────────────────────────────────
 
-const STEPS: Step[] = [
+const ALL_STEPS: Step[] = [
   {
     title: 'Welcome',
     build: () => ({
@@ -63,7 +64,7 @@ const STEPS: Step[] = [
         h(
           'ul.promises',
           null,
-          h('li', null, h('span.ic', { html: ICON.local }), h('div', null, h('b', null, 'Everything stays on this Mac'), h('span', null, 'Speech, screens and models run locally. Nothing is uploaded unless you add a computer of your own.'))),
+          h('li', null, h('span.ic', { html: ICON.local }), h('div', null, h('b', null, `Everything stays on ${thisComputer()}`), h('span', null, 'Speech, screens and models run locally. Nothing is uploaded unless you add a computer of your own.'))),
           h('li', null, h('span.ic', { html: ICON.account }), h('div', null, h('b', null, 'No account, no telemetry'), h('span', null, 'There’s nothing to sign up for, and Kelpie doesn’t phone home.'))),
           h('li', null, h('span.ic', { html: ICON.control }), h('div', null, h('b', null, 'It asks before anything you can’t undo'), h('span', null, 'Sending, deleting and paying always wait for your OK, with the details on a card.'))),
           h('li', null, h('span.ic', { html: ICON.stop }), h('div', null, h('b', null, 'You can always take over'), h('span', null, 'Touch the mouse or keyboard and Kelpie pauses. A shortcut stops it at once.'))),
@@ -73,14 +74,14 @@ const STEPS: Step[] = [
     }),
   },
   {
-    title: 'This Mac',
+    title: isWindows() ? 'This PC' : 'This Mac',
     build: () => {
       const box = h('div.box');
       const calib = h('div.hint', { style: 'margin-top:10px' });
       const el = h(
         'div',
         null,
-        h('h1.title', null, 'Here’s what this Mac gets'),
+        h('h1.title', null, `Here’s what ${thisComputer()} gets`),
         h('p.lede', null, 'Kelpie picks models that fit your memory and still leave room for your browser, chat and editor.'),
         box,
         h('div.button-row', { style: 'display:flex;gap:8px;margin-top:14px;align-items:center' }, h('button.btn', { type: 'button', onclick: () => { calib.textContent = 'Measuring… about 20 seconds.'; kelpie.send({ type: 'calibrate' }); } }, 'Run a Speed Test'), calib),
@@ -127,7 +128,7 @@ const STEPS: Step[] = [
         update: (s) => {
           const models = s.status?.models ?? [];
           if (!models.length) {
-            list.replaceChildren(h('div.model', null, h('div', null, h('div.name', null, 'Waiting for Kelpie’s engine…'), h('div.role', null, s.core.detail ?? 'It reports which models this Mac needs.')), pill('Waiting', 'busy')));
+            list.replaceChildren(h('div.model', null, h('div', null, h('div.name', null, 'Waiting for Kelpie’s engine…'), h('div.role', null, s.core.detail ?? `It reports which models ${thisComputer()} needs.`)), pill('Waiting', 'busy')));
             btn.disabled = true;
             return;
           }
@@ -168,8 +169,8 @@ const STEPS: Step[] = [
         'div',
         null,
         h('h1.title', null, 'Let Kelpie hear you'),
-        h('p.lede', null, 'Kelpie keeps the microphone on and answers to its name, like a speaker you can talk to. Speech is transcribed on this Mac and never saved; anything not addressed to Kelpie is dropped. You can turn this off in Settings and use a shortcut instead.'),
-        h('div.box', null, h('div.perm', { id: 'micperm' }, h('div', null, h('h3', null, 'Microphone'), h('p', null, 'macOS asks once. Choose Allow.')), status, acts)),
+        h('p.lede', null, `Kelpie keeps the microphone on and answers to its name, like a speaker you can talk to. Speech is transcribed on ${thisComputer()} and never saved; anything not addressed to Kelpie is dropped. You can turn this off in Settings and use a shortcut instead.`),
+        h('div.box', null, h('div.perm', { id: 'micperm' }, h('div', null, h('h3', null, 'Microphone'), h('p', null, isWindows() ? 'Windows has one switch for desktop apps, in Settings › Privacy & security › Microphone. It needs to be on.' : 'macOS asks once. Choose Allow.')), status, acts)),
       );
       return {
         el,
@@ -261,7 +262,7 @@ const STEPS: Step[] = [
         'div',
         null,
         h('h1.title', null, 'Try it: ask Kelpie'),
-        h('p.lede', null, 'Say the line below the way you’ll talk to Kelpie from now on. It opens TextEdit, starts a new document and types a line. Nothing is saved or sent.'),
+        h('p.lede', null, `Say the line below the way you’ll talk to Kelpie from now on. It opens ${PRACTICE_APP}, ${isWindows() ? 'opens a new tab' : 'starts a new document'} and types a line. Nothing is saved or sent.`),
         h('div.box', null, h('div.practice', null, h('p.say', { style: 'margin-top:0' }, sayLabel, phrase), listen, typed)),
         note,
       );
@@ -280,7 +281,7 @@ const STEPS: Step[] = [
           let hearing = false;
           if (pv?.phase === 'running') {
             hearing = pv.mic !== 'off';
-            line = { text: 'Kelpie heard you and is on it. Watch for its orange cursor in TextEdit.', say: 'Kelpie heard you and is starting the practice task.' };
+            line = { text: `Kelpie heard you and is on it. Watch for its orange cursor in ${PRACTICE_APP}.`, say: 'Kelpie heard you and is starting the practice task.' };
           } else if (pv?.addressed) {
             hearing = true;
             line = { text: 'Listening…', say: 'Kelpie is listening.' };
@@ -359,6 +360,9 @@ const STEPS: Step[] = [
   },
 ];
 
+/** Windows has no Accessibility or Screen Recording grants to give (core starts the driver), so no Permissions step. */
+const STEPS = isWindows() ? ALL_STEPS.filter((s) => s.title !== 'Permissions') : ALL_STEPS;
+
 // ── Practice helpers ────────────────────────────────────────────────────────
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
@@ -366,7 +370,7 @@ const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…`
 /** Why Kelpie can't hear the practice line right now, with what to do about it. */
 function micBlocker(s: AppState): { text: string; acts: HTMLElement[] } | null {
   if (s.microphone === 'denied' || s.microphone === 'restricted') {
-    return { text: 'Kelpie isn’t allowed to use the microphone, so it can’t hear you. Turn on Kelpie in System Settings, or type the line instead.', acts: [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'open.privacy', pane: 'microphone' }) }, 'Open Microphone Settings')] };
+    return { text: isWindows() ? 'Kelpie isn’t allowed to use the microphone, so it can’t hear you. Turn on microphone access for desktop apps in Settings, or type the line instead.' : 'Kelpie isn’t allowed to use the microphone, so it can’t hear you. Turn on Kelpie in System Settings, or type the line instead.', acts: [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'open.privacy', pane: 'microphone' }) }, 'Open Microphone Settings')] };
   }
   if (s.microphone !== 'granted') {
     return { text: 'Kelpie needs the microphone to hear you. Allow it, or type the line instead.', acts: [h('button.btn.primary', { type: 'button', onclick: () => kelpie.send({ type: 'mic.request' }) }, 'Allow Microphone')] };
@@ -380,7 +384,9 @@ function micBlocker(s: AppState): { text: string; acts: HTMLElement[] } | null {
 function actBlocker(s: AppState): string | null {
   const st = s.status;
   if (!st) return null;
-  if (st.driver !== 'connected' || !st.permissions?.accessibility || !st.permissions?.screenRecording) return 'KelpieDriver doesn’t have its permissions yet, so Kelpie can’t use TextEdit. Go back to Permissions, or skip this for now.';
+  // Windows has no Accessibility or Screen Recording grants: the driver only has to be running.
+  if (isWindows() && st.driver !== 'connected') return 'KelpieDriver isn’t running yet, so Kelpie can’t use Notepad. Check Settings › Status, or skip this for now.';
+  if (!isWindows() && (st.driver !== 'connected' || !st.permissions?.accessibility || !st.permissions?.screenRecording)) return 'KelpieDriver doesn’t have its permissions yet, so Kelpie can’t use TextEdit. Go back to Permissions, or skip this for now.';
   if (st.models.some((m) => m.state === 'downloading' || m.state === 'absent' || m.state === 'error')) return 'The models are still getting ready; the practice runs once they are.';
   return null;
 }
@@ -538,7 +544,7 @@ function go(i: number): void {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'w' && e.metaKey) kelpie.send({ type: 'window.close' });
+  if (isCloseShortcut(e)) kelpie.send({ type: 'window.close' });
 });
 
 void kelpie.invoke({ type: 'state.get' }).then((s) => {

@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type {
   ConfirmRequest,
@@ -23,6 +24,7 @@ import type {
 } from '@kelpie/protocol';
 import { ProcessDriver, type Driver } from '@kelpie/driver-client';
 import { warmAppIndex } from './agent/apps.ts';
+import { currentOS } from './platform.ts';
 import { matchFastPath } from './agent/fastpath.ts';
 import { Speculator } from './agent/speculate.ts';
 import { systemPrompt } from './agent/prompt.ts';
@@ -51,6 +53,27 @@ export interface KelpieOptions {
   prewarm?: boolean;
   /** Register push-to-talk / stop hotkeys (only the desktop app should). */
   hotkeys?: boolean;
+  /** Windows: kelpie-driver.exe. Found next to the resources (packaged) or in the repo (development) when omitted. */
+  driverPath?: string | null;
+}
+
+/** Windows: where kelpie-driver.exe is, packaged or in a development checkout. */
+export function findWindowsDriver(resourcesDir: string | null): string | null {
+  const repoBuild = (root: string) => path.join(root, 'native', 'driver-windows', 'target', 'release', 'kelpie-driver.exe');
+  const candidates = [
+    resourcesDir ? path.join(resourcesDir, 'driver', 'kelpie-driver.exe') : '',
+    // apps/desktop/dist/resources → repo root
+    resourcesDir ? repoBuild(path.resolve(resourcesDir, '..', '..', '..', '..')) : '',
+    // packages/core/src → repo root (CLI and MCP run from source)
+    repoBuild(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')),
+  ].filter(Boolean);
+  return candidates.find((c) => fs.existsSync(c)) ?? null;
+}
+
+/** Where core.log goes: ~/Library/Logs/Kelpie on macOS, %LOCALAPPDATA%\Kelpie\Logs on Windows. */
+export function logDirFor(): string {
+  if (currentOS() === 'win32') return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Kelpie', 'Logs');
+  return path.join(os.homedir(), 'Library/Logs/Kelpie');
 }
 
 interface PendingConfirm {
@@ -134,7 +157,7 @@ export class Kelpie {
     this.settings = new SettingsStore(opts.dataDir);
     this.audit = new AuditLog(opts.dataDir, () => this.settings.get().auditRetentionDays);
     this.memory = new MemoryStore(opts.dataDir);
-    const logDir = path.join(os.homedir(), 'Library/Logs/Kelpie');
+    const logDir = logDirFor();
     try {
       fs.mkdirSync(logDir, { recursive: true });
       const file = path.join(logDir, 'core.log');
@@ -152,7 +175,10 @@ export class Kelpie {
   };
 
   get protectedPaths(): string[] {
-    return [this.opts.dataDir, 'Application Support/Kelpie', 'Library/Logs/Kelpie', 'Kelpie.app/Contents', 'com.kelpie.'];
+    const base = [this.opts.dataDir, 'Application Support/Kelpie', 'Library/Logs/Kelpie', 'Kelpie.app/Contents', 'com.kelpie.'];
+    if (currentOS() !== 'win32') return base;
+    // Windows: roaming and local data, logs and the per-user install (classify compares with / and \ alike).
+    return [...base, 'AppData/Roaming/Kelpie', 'AppData/Local/Kelpie', 'Programs/Kelpie', 'kelpie-driver', logDirFor()];
   }
 
   // ── Startup ───────────────────────────────────────────────────────────────
@@ -179,19 +205,22 @@ export class Kelpie {
     if (this.opts.prewarm && this.models?.model) void this.prewarm();
   }
 
+  private detectedTier: TierId | null = null;
+
   private selectProfile(): void {
     const memBytes = this.system?.memBytes ?? os.totalmem();
     const chip = this.system?.chip ?? os.cpus()[0]?.model ?? 'unknown';
-    const detected = detectTier({ memBytes, chip });
+    const detected = detectTier({ memBytes, chip, gpus: this.system?.gpus });
     const order: TierId[] = ['compact', 'standard', 'pro', 'max'];
     let override = this.settings.get().tierOverride;
     // A profile can be lowered, never raised past what this machine runs.
     if (override && detected.tier && order.indexOf(override) > order.indexOf(detected.tier)) {
-      this.log('warn', `profile ${override} needs more memory than this Mac has; using ${detected.tier}`);
+      this.log('warn', `profile ${override} needs more memory than this ${currentOS() === 'win32' ? 'PC' : 'Mac'} has; using ${detected.tier}`);
       override = null;
     }
+    this.detectedTier = detected.tier;
     const tier: TierId = override ?? detected.tier ?? 'compact';
-    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes });
+    const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes, gpus: this.system?.gpus });
     if (this.profile?.id === profile.id && this.models) return;
     const switching = !!this.profile;
     this.profile = profile;
@@ -244,8 +273,12 @@ export class Kelpie {
       this.onHello(hello);
       return;
     }
-    const stdioDriver = process.env.KELPIE_DRIVER_STDIO;
+    const stdioDriver = process.env.KELPIE_DRIVER_STDIO || (currentOS() === 'win32' ? (this.opts.driverPath ?? findWindowsDriver(this.opts.resourcesDir)) : null);
     let driver: ProcessDriver;
+    if (currentOS() === 'win32' && !stdioDriver) {
+      this.setDriverState('missing', 'kelpie-driver.exe not found');
+      return;
+    }
     if (stdioDriver) {
       driver = new ProcessDriver({ command: stdioDriver, args: ['--stdio'], log: this.log });
     } else {
@@ -326,13 +359,19 @@ export class Kelpie {
     this.reconnectDelay = Math.min(30_000, this.reconnectDelay * 2);
   }
 
-  private async registerHotkeys(): Promise<void> {
+  private async registerHotkeys(attempt = 0): Promise<void> {
     if (!this.driver || this.opts.hotkeys === false) return;
     const s = this.settings.get();
     try {
       await this.driver.call('hotkeys.unregister', { id: 'ptt' }).catch(() => undefined);
       await this.driver.call('hotkeys.register', { id: 'ptt', combo: s.pushToTalk });
     } catch (error) {
+      // Windows lets only one process hold a hotkey, and the app holds its fallback for
+      // this one until it sees the driver connected: try again once it has let go.
+      if (currentOS() === 'win32' && attempt < 5) {
+        setTimeout(() => void this.registerHotkeys(attempt + 1), 1000);
+        return;
+      }
       this.log('warn', `push-to-talk hotkey ${s.pushToTalk}: ${(error as Error).message}`);
     }
   }
@@ -379,7 +418,7 @@ export class Kelpie {
         this.emitStatus();
         return;
       }
-      this.voice = mod.createVoiceEngine({ models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log }) as VoiceEngineLike;
+      this.voice = mod.createVoiceEngine({ models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
       await this.voice.warm();
       this.voiceState = 'ready';
     } catch (error) {
@@ -387,6 +426,13 @@ export class Kelpie {
       this.log('error', `voice: ${(error as Error).message}`);
     }
     this.emitStatus();
+  }
+
+  /** Windows has no `say`: the driver speaks (`kelpie-driver.exe --say … -- text`). macOS: the defaults. */
+  private speechOptions(): { sayPath: string; sayPrefix: string[] } | undefined {
+    if (currentOS() !== 'win32') return undefined;
+    const exe = process.env.KELPIE_DRIVER_STDIO || this.opts.driverPath || findWindowsDriver(this.opts.resourcesDir);
+    return exe ? { sayPath: exe, sayPrefix: ['--say'] } : undefined;
   }
 
   private audioFrames = 0;
@@ -404,7 +450,7 @@ export class Kelpie {
         await mod.installDictationModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal });
         const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
         if (resolved?.status !== 'ready' || resolved.upgrade) return;
-        const next = mod.createVoiceEngine({ models: resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log }) as VoiceEngineLike;
+        const next = mod.createVoiceEngine({ models: resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
         await next.warm();
         while (this.task || this.listener?.state === 'addressed') {
           if (this.shuttingDown) return void next.dispose();
@@ -750,6 +796,7 @@ export class Kelpie {
       driverDetail: this.driverDetail,
       permissions: this.permissions,
       tier: this.profile?.id ?? null,
+      detectedTier: this.detectedTier,
       profile: this.profile?.label ?? null,
       models: this.models?.status() ?? [],
       voice: this.voiceState,

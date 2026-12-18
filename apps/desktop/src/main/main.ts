@@ -23,7 +23,7 @@ import { Controller } from './controller.ts';
 import { CoreHost } from './core-host.ts';
 import type { CoreLink } from './core-link.ts';
 import { refreshDriverAfterUpdate } from './driver-refresh.ts';
-import { scoped, setLogEcho } from './log.ts';
+import { LOG_DIR, scoped, setLogEcho } from './log.ts';
 import { Mic } from './mic.ts';
 import { MockCore } from './mock-core.ts';
 import { bridgePath, CORE_ENTRY, resourcesDir, VOICE_CHILD } from './paths.ts';
@@ -34,6 +34,12 @@ const log = scoped('main');
 
 app.setName('Kelpie');
 app.setPath('userData', path.join(app.getPath('appData'), 'Kelpie'));
+if (process.platform === 'win32') {
+  // Same id as electron-builder's appId, so the taskbar and notifications group with the installed shortcut.
+  app.setAppUserModelId('com.kelpie.app');
+  // Logs are non-roaming on Windows (%LOCALAPPDATA%\Kelpie\Logs), never under roaming AppData.
+  app.setAppLogsPath(LOG_DIR);
+}
 setLogEcho(!app.isPackaged || !!process.env.KELPIE_LOG_STDERR);
 
 const snapshotDir = process.env.KELPIE_SNAPSHOT_DIR || null;
@@ -72,6 +78,11 @@ function buildLink(): CoreLink {
 }
 
 function installAppMenu(): void {
+  if (process.platform !== 'darwin') {
+    // No app menu on Windows: text fields handle Ctrl+C/V/A themselves, and windows show no menu bar.
+    Menu.setApplicationMenu(null);
+    return;
+  }
   // Hidden (menu-bar app), but its key equivalents make ⌘C/⌘V/⌘A/⌘W work in text fields.
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
@@ -130,7 +141,7 @@ async function main(): Promise<void> {
   Mic.installPermissionHandlers();
 
   const prefs = new PrefsStore(app.getPath('userData'));
-  if (app.isPackaged && !mock) {
+  if (app.isPackaged && !mock && process.platform === 'darwin') {
     // First launch after an update: make the new bundle's KelpieDriver the running one before core connects.
     try {
       await refreshDriverAfterUpdate({

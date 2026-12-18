@@ -17,6 +17,8 @@ const MAX_TEXT_CHARS = 20_000;
 
 export interface SpeakerOptions {
   sayPath?: string;
+  /** Arguments before `say`'s own (Windows: ["--say"] with kelpie-driver.exe as sayPath). */
+  sayPrefix?: string[];
   /** `say -v` voice name; the system default when omitted. */
   voice?: string;
   /** `say -r` words per minute. */
@@ -55,6 +57,7 @@ export function sayArgs(text: string, options: { voice?: string; rate?: number }
 
 export class SystemSpeaker {
   readonly sayPath: string;
+  readonly sayPrefix: string[];
   voice: string | undefined;
   rate: number | undefined;
   private readonly spawnProcess: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -63,6 +66,7 @@ export class SystemSpeaker {
 
   constructor(options: SpeakerOptions = {}) {
     this.sayPath = options.sayPath ?? SAY_PATH;
+    this.sayPrefix = options.sayPrefix ?? [];
     this.voice = options.voice;
     this.rate = options.rate;
     this.spawnProcess = options.spawn ?? spawn;
@@ -101,7 +105,7 @@ export class SystemSpeaker {
     if (!job) return;
     let child: ChildProcess;
     try {
-      child = this.spawnProcess(this.sayPath, sayArgs(job.text, { voice: this.voice, rate: this.rate }), {
+      child = this.spawnProcess(this.sayPath, [...this.sayPrefix, ...sayArgs(job.text, { voice: this.voice, rate: this.rate })], {
         stdio: ['ignore', 'ignore', 'pipe'],
         shell: false,
       });

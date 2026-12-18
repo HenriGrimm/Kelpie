@@ -20,13 +20,18 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import type { ConfirmRequest, CoreEvent } from '@kelpie/protocol';
-import { Kelpie } from './kelpie.ts';
+import { Kelpie, logDirFor } from './kelpie.ts';
+import { currentOS } from './platform.ts';
 import { compactObservation } from './observe/observe.ts';
 
-const DATA_DIR = process.env.KELPIE_DATA_DIR ?? path.join(os.homedir(), 'Library/Application Support/Kelpie');
+const WINDOWS = currentOS() === 'win32';
+const DATA_DIR =
+  process.env.KELPIE_DATA_DIR ??
+  (WINDOWS ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Kelpie') : path.join(os.homedir(), 'Library/Application Support/Kelpie'));
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 function findBridge(): string | null {
+  if (WINDOWS) return null;
   const candidates = [
     process.env.KELPIE_BRIDGE,
     '/Applications/Kelpie.app/Contents/MacOS/kelpie-bridge',
@@ -37,6 +42,10 @@ function findBridge(): string | null {
 }
 
 function findResources(): string | null {
+  if (WINDOWS) {
+    const dir = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Kelpie', 'resources');
+    return fs.existsSync(path.join(dir, 'profiles')) ? dir : null;
+  }
   for (const dir of ['/Applications/Kelpie.app/Contents/Resources', path.join(os.homedir(), 'Applications/Kelpie.app/Contents/Resources')]) {
     if (fs.existsSync(path.join(dir, 'profiles'))) return dir;
   }
@@ -145,9 +154,9 @@ async function cmdDoctor(): Promise<number> {
   const ok = (b: boolean | undefined) => (b ? c.green('yes') : c.red('no'));
   console.log(c.bold('Kelpie doctor'));
   console.log(`  data         ${DATA_DIR}`);
-  console.log(`  bridge       ${findBridge() ?? c.red('not found')}`);
+  if (!WINDOWS) console.log(`  bridge       ${findBridge() ?? c.red('not found')}`);
   console.log(`  driver       ${s.driver === 'connected' ? c.green(s.driver) : c.red(s.driver)} ${c.dim(s.driverDetail ?? '')}`);
-  if (s.permissions) {
+  if (s.permissions && !WINDOWS) {
     console.log(`  accessibility ${ok(s.permissions.accessibility)}   screen recording ${ok(s.permissions.screenRecording)}`);
   }
   console.log(`  machine      ${kelpie.system?.chip ?? os.cpus()[0]?.model} · ${Math.round((kelpie.system?.memBytes ?? os.totalmem()) / 2 ** 30)} GB`);
@@ -241,6 +250,7 @@ async function cmdAudit(args: string[]): Promise<number> {
 }
 
 function du(p: string): string {
+  if (WINDOWS) return '';
   try {
     return execFileSync('/usr/bin/du', ['-sh', p], { encoding: 'utf8' }).split('\t')[0];
   } catch {
@@ -250,6 +260,21 @@ function du(p: string): string {
 
 async function cmdUninstall(args: string[]): Promise<number> {
   const yes = args.includes('--yes');
+  if (WINDOWS) {
+    console.log(c.bold('This removes:'));
+    console.log(`  ${DATA_DIR} (settings, memory, audit log, downloaded models)`);
+    console.log(`  ${logDirFor()}`);
+    if (!yes) {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      const a = await rl.question('Type "uninstall" to continue: ');
+      rl.close();
+      if (a.trim() !== 'uninstall') return 1;
+    }
+    fs.rmSync(DATA_DIR, { recursive: true, force: true });
+    fs.rmSync(logDirFor(), { recursive: true, force: true });
+    console.log(c.green('Removed. Uninstall Kelpie from Settings › Apps to finish.'));
+    return 0;
+  }
   const bridge = findBridge();
   console.log(c.bold('This removes:'));
   console.log(`  KelpieDriver login item (launchd agent)`);

@@ -9,8 +9,9 @@ import type { Settings, TierId } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
+import { isWindows, thisComputer } from '../../shared/platform.ts';
 import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
-import { $, h, kelpie } from '../shared/bridge.ts';
+import { $, h, isCloseShortcut, kelpie } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
 import { coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES, updateStatus } from '../shared/status.ts';
@@ -71,7 +72,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
   });
   const listen = toggle({
     label: 'Always listening',
-    hint: 'The microphone stays on and Kelpie answers to its name. Speech is transcribed on this Mac and never saved; anything not addressed to Kelpie is dropped.',
+    hint: `The microphone stays on and Kelpie answers to its name. Speech is transcribed on ${thisComputer()} and never saved; anything not addressed to Kelpie is dropped.`,
     checked: s.settings.alwaysListening,
     onChange: (on) => set({ alwaysListening: on }),
   });
@@ -102,7 +103,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
   const login = toggle({ label: 'Open at login', checked: s.openAtLogin, onChange: (on) => kelpie.send({ type: 'login.set', on }) });
   const autoUpdate = toggle({
     label: 'Check for updates automatically',
-    hint: 'Kelpie asks GitHub for new releases when it starts and every few hours, and sends nothing about you or this Mac. Updates download in the background and install when Kelpie restarts. Turn this off and Kelpie only checks when you ask.',
+    hint: `Kelpie asks GitHub for new releases when it starts and every few hours, and sends nothing about you or ${thisComputer()}. Updates download in the background and install when Kelpie restarts. Turn this off and Kelpie only checks when you ask.`,
     checked: s.prefs.autoUpdate,
     onChange: (on) => kelpie.send({ type: 'prefs.set', patch: { autoUpdate: on } }),
   });
@@ -124,7 +125,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     'div',
     null,
     h('h1.title', null, 'General'),
-    h('p.lede', null, 'Kelpie works in your apps the way you would, on this Mac only. These choices change how often it checks with you.'),
+    h('p.lede', null, `Kelpie works in your apps the way you would, on ${thisComputer()} only. These choices change how often it checks with you.`),
     ...group('Autonomy', autonomy.el),
     ...group('Voice', listen.el, wake),
     ...group('Behavior', speed.el, speak.el, cursor.el, login.el),
@@ -167,7 +168,7 @@ function shortcuts(): { el: HTMLElement; update: (s: AppState) => void } {
     'div',
     null,
     h('h1.title', null, 'Shortcuts'),
-    h('p.lede', null, 'Global shortcuts work from any app. macOS doesn’t allow shortcuts that use only Option or Shift, so each needs ⌃ or ⌘.'),
+    h('p.lede', null, isWindows() ? 'Global shortcuts work from any app. Each needs Ctrl (or the Windows key), so it can’t fire while you type.' : 'Global shortcuts work from any app. macOS doesn’t allow shortcuts that use only Option or Shift, so each needs ⌃ or ⌘.'),
     errs,
     ...group('Voice and text', ptt.el, entry.el),
     ...group('While Kelpie works', stop.el, approve.el),
@@ -244,7 +245,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
   const s = state!;
   const deny = denyList({ value: s.settings.denyApps, onChange: (ids) => set({ denyApps: ids }) });
   const schemes = schemeEditor(s.settings.allowedUrlSchemes, (v) => set({ allowedUrlSchemes: v }));
-  const memory = toggle({ label: 'Remember how I work', hint: 'People, folders and preferences, stored on this Mac with local embeddings.', checked: s.settings.memoryEnabled, onChange: (on) => set({ memoryEnabled: on }) });
+  const memory = toggle({ label: 'Remember how I work', hint: `People, folders and preferences, stored on ${thisComputer()} with local embeddings.`, checked: s.settings.memoryEnabled, onChange: (on) => set({ memoryEnabled: on }) });
   const days = h('input.input.num', { type: 'number', min: '1', max: '365', step: '1', id: 'audit-days', 'aria-describedby': 'audit-hint' }) as HTMLInputElement;
   days.value = String(s.settings.auditRetentionDays);
   days.addEventListener('change', () => {
@@ -252,12 +253,12 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
     days.value = String(n);
     set({ auditRetentionDays: n });
   });
-  const audit = h('div.row', null, h('div.row-text', null, h('label', { for: 'audit-days' }, 'Keep the activity log for'), h('div.hint', { id: 'audit-hint' }, 'Encrypted on this Mac. It never contains passwords or screenshots.')), h('div', { style: 'display:flex;align-items:center;gap:8px' }, days, h('span.hint', { style: 'margin:0' }, 'days')));
+  const audit = h('div.row', null, h('div.row-text', null, h('label', { for: 'audit-days' }, 'Keep the activity log for'), h('div.hint', { id: 'audit-hint' }, `Encrypted on ${thisComputer()}. It never contains passwords or screenshots.`)), h('div', { style: 'display:flex;align-items:center;gap:8px' }, days, h('span.hint', { style: 'margin:0' }, 'days')));
   const el = h(
     'div',
     null,
     h('h1.title', null, 'Privacy & Safety'),
-    h('p.lede', null, 'Nothing leaves this Mac unless you set up a model on another computer. Kelpie’s safety checks are rules, not model guesses.'),
+    h('p.lede', null, `Nothing leaves ${thisComputer()} unless you set up a model on another computer. Kelpie’s safety checks are rules, not model guesses.`),
     h('h2.group', null, 'Always off limits'),
     h(
       'div.box',
@@ -266,7 +267,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
         'div.floor',
         null,
         h('span', { html: ICONS.privacy }),
-        h('div', null, 'Password managers and Keychain, password fields, macOS security and privacy prompts, Login Items, and Kelpie’s own files. Kelpie refuses these even if asked, and so does KelpieDriver.'),
+        h('div', null, isWindows() ? 'Password managers and Credential Manager, password fields, UAC and sign-in prompts, Windows Security, and Kelpie’s own files. Kelpie refuses these even if asked, and so does KelpieDriver.' : 'Password managers and Keychain, password fields, macOS security and privacy prompts, Login Items, and Kelpie’s own files. Kelpie refuses these even if asked, and so does KelpieDriver.'),
       ),
     ),
     h('h2.group', null, 'Apps Kelpie won’t touch'),
@@ -296,7 +297,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     tierFor = best;
     const ok = new Set(tiersUpTo(best));
     tierSel.replaceChildren(
-      h('option', { value: '' }, `Automatic: ${TIERS[best].name}, the best for this Mac`),
+      h('option', { value: '' }, `Automatic: ${TIERS[best].name}, the best for ${thisComputer()}`),
       ...TIER_ORDER.map((t) =>
         h('option', ok.has(t) ? { value: t } : { value: t, disabled: 'true' }, ok.has(t) ? `${TIERS[t].name}: ${TIERS[t].download} download${t === best ? '' : ', lighter'}` : `${TIERS[t].name}: needs ${TIERS[t].ram}`),
       ),
@@ -317,7 +318,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   });
   const url = h('input.input.wide', { type: 'url', id: 'ep-url', placeholder: 'http://studio.local:1234/v1', spellcheck: 'false', value: ep?.url ?? '' }) as HTMLInputElement;
   const model = h('input.input.wide', { type: 'text', id: 'ep-model', placeholder: 'qwen3.6-35b-a3b', spellcheck: 'false', value: ep?.model ?? '' }) as HTMLInputElement;
-  const keyRef = h('input.input.wide', { type: 'text', id: 'ep-key', placeholder: 'Keychain item name (optional)', spellcheck: 'false', value: ep?.apiKeyRef ?? '' }) as HTMLInputElement;
+  const keyRef = h('input.input.wide', { type: 'text', id: 'ep-key', placeholder: isWindows() ? 'Credential name (optional)' : 'Keychain item name (optional)', spellcheck: 'false', value: ep?.apiKeyRef ?? '' }) as HTMLInputElement;
   const role = h('select.input', { id: 'ep-role' }, h('option', { value: 'escalation' }, 'When the local model is stuck'), h('option', { value: 'primary' }, 'For everything')) as HTMLSelectElement;
   role.value = ep?.role ?? 'escalation';
   const epErr = h('div.field-error', { role: 'alert' });
@@ -359,10 +360,10 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     'div',
     null,
     h('h1.title', null, 'Models'),
-    h('p.lede', null, 'Kelpie picks models that fit this Mac’s memory and leaves room for your apps.'),
-    h('h2.group', null, 'This Mac'),
+    h('p.lede', null, `Kelpie picks models that fit ${thisComputer()}’s memory and leaves room for your apps.`),
+    h('h2.group', null, isWindows() ? 'This PC' : 'This Mac'),
     tierBox,
-    h('div.box', { style: 'margin-top:10px' }, h('div.row', null, h('div.row-text', null, h('label', { for: 'tier' }, 'Profile'), h('div.hint', null, 'Automatic picks the most capable profile this Mac runs well. A lighter one leaves more memory for your other apps and answers a little less cleverly. If its model isn’t on this Mac yet, it downloads when you pick it.')), tierSel)),
+    h('div.box', { style: 'margin-top:10px' }, h('div.row', null, h('div.row-text', null, h('label', { for: 'tier' }, 'Profile'), h('div.hint', null, `Automatic picks the most capable profile ${thisComputer()} runs well. A lighter one leaves more memory for your other apps and answers a little less cleverly. If its model isn’t on ${thisComputer()} yet, it downloads when you pick it.`)), tierSel)),
     h('h2.group', null, 'Models'),
     modelBox,
     h('div.button-row', null, h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'models.prepare' }) }, 'Download & Prepare'), h('button.btn', { type: 'button', onclick: () => { calib.textContent = 'Measuring… about 20 seconds.'; kelpie.send({ type: 'calibrate' }); } }, 'Run Speed Test'), calib),
@@ -419,7 +420,7 @@ function status(): { el: HTMLElement; update: (s: AppState) => void } {
     'div',
     null,
     h('h1.title', null, 'Status'),
-    h('p.lede', null, 'KelpieDriver is the small helper that uses Accessibility and Screen Recording. System Settings lists it under “Kelpie”, so that’s the switch to turn on.'),
+    h('p.lede', null, isWindows() ? 'KelpieDriver is the small helper that reads and uses your apps’ controls. Kelpie’s engine starts it; there are no permissions to give.' : 'KelpieDriver is the small helper that uses Accessibility and Screen Recording. System Settings lists it under “Kelpie”, so that’s the switch to turn on.'),
     box,
     h(
       'div.button-row',
@@ -459,8 +460,13 @@ function status(): { el: HTMLElement; update: (s: AppState) => void } {
       box.replaceChildren(
         row('Kelpie’s engine', st.core.detail ?? `Version ${st.version}`, pill(core.text, core.tone), st.core.state === 'failed' ? btn('Restart', () => kelpie.send({ type: 'core.restart' })) : null),
         row('KelpieDriver', drv.detail, pill(drv.text, drv.tone), s && s.driver !== 'connected' && s.driver !== 'connecting' ? btn('Set Up', () => kelpie.send({ type: 'driver.install' })) : null),
-        row('Accessibility', 'Lets KelpieDriver read and press controls.', pill(ax.text, ax.tone), s?.permissions && !s.permissions.accessibility ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'accessibility' })) : null),
-        row('Screen Recording', 'Lets KelpieDriver see the window it’s working in.', pill(sr.text, sr.tone), s?.permissions && !s.permissions.screenRecording ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'screenRecording' })) : null),
+        // Windows has no Accessibility or Screen Recording grants.
+        ...(isWindows()
+          ? []
+          : [
+              row('Accessibility', 'Lets KelpieDriver read and press controls.', pill(ax.text, ax.tone), s?.permissions && !s.permissions.accessibility ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'accessibility' })) : null),
+              row('Screen Recording', 'Lets KelpieDriver see the window it’s working in.', pill(sr.text, sr.tone), s?.permissions && !s.permissions.screenRecording ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'screenRecording' })) : null),
+            ]),
         row('Microphone', 'Always on while “Always listening” is on; otherwise only after you press the talk shortcut.', pill(mic.text, mic.tone), st.microphone === 'not-determined' ? btn('Allow…', () => kelpie.send({ type: 'mic.request' })) : st.microphone === 'denied' ? btn('Open Settings', () => kelpie.send({ type: 'open.privacy', pane: 'microphone' })) : null),
         row('Speech recognition', '', pill(voice.text, voice.tone)),
         row('Profile', `${st.memGB} GB memory`, pill(TIERS[tier].name, 'idle')),
@@ -511,7 +517,7 @@ function buildSide(): void {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'w' && e.metaKey) kelpie.send({ type: 'window.close' });
+  if (isCloseShortcut(e)) kelpie.send({ type: 'window.close' });
 });
 
 buildSide();
