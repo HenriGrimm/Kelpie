@@ -3,6 +3,8 @@
 mod apps;
 mod events;
 mod input;
+mod say;
+pub use say::run as say;
 mod screen;
 mod system;
 mod uia;
@@ -139,6 +141,7 @@ impl Driver {
             "system.info" => Ok(system::info()),
 
             "apps.list" => Ok(Value::Array(apps::list())),
+            "apps.installed" => apps::installed().map(Value::Array),
             "apps.frontmost" => Ok(apps::frontmost().unwrap_or(Value::Null)),
             "apps.activate" => apps::activate_app(p.opt_str("bundleId"), p.opt_i64("pid").map(|v| v as u32)).map(|_| ok()),
             "apps.open" => apps::open(p.str("bundleId")?, p.opt_i64("timeoutMs").unwrap_or(15_000).clamp(500, 60_000) as u64),

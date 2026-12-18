@@ -14,7 +14,13 @@ mod win;
 
 fn main() {
     #[cfg(windows)]
-    win::run();
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().map(String::as_str) == Some("--say") {
+            std::process::exit(win::say(&args[1..]));
+        }
+        win::run();
+    }
     #[cfg(not(windows))]
     {
         eprintln!("kelpie-driver runs on Windows; on macOS, Kelpie uses KelpieDriver (native/driver-macos).");

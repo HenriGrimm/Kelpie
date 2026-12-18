@@ -74,6 +74,7 @@ pub fn vk_of(k: Key) -> Option<(VIRTUAL_KEY, bool, bool)> {
         Key::Insert => x(VK_INSERT),
         Key::CapsLock => v(VK_CAPITAL),
         Key::Menu => x(VK_APPS),
+        Key::PrintScreen => x(VK_SNAPSHOT),
         Key::WinAlone => x(VK_LWIN),
         Key::F(n) => v(VIRTUAL_KEY(VK_F1.0 + (n as u16 - 1))),
         Key::Char(c) => {

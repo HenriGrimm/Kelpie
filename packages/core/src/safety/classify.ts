@@ -114,8 +114,9 @@ function floorForApp(app: AppInfo | null, ctx: SafetyContext): Classification | 
 }
 
 function mentionsProtectedPath(text: string, ctx: SafetyContext): boolean {
-  const lower = text.toLowerCase();
-  return ctx.protectedPaths.some((p) => p && lower.includes(p.toLowerCase()));
+  // Windows paths may use either separator; compare with forward slashes.
+  const lower = text.toLowerCase().replace(/\\/g, '/');
+  return ctx.protectedPaths.some((p) => p && lower.includes(p.toLowerCase().replace(/\\/g, '/')));
 }
 
 function isTextEntry(node: AXNode | undefined): boolean {

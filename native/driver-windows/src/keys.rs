@@ -25,6 +25,7 @@ pub enum Key {
     Insert,
     CapsLock,
     Menu,
+    PrintScreen,
     F(u8),
     /// The Windows key on its own (Start).
     WinAlone,
@@ -64,6 +65,7 @@ fn key_named(name: &str) -> Option<Key> {
         "insert" | "ins" => Key::Insert,
         "capslock" => Key::CapsLock,
         "menu" | "apps" | "contextmenu" => Key::Menu,
+        "printscreen" | "prtsc" | "snapshot" => Key::PrintScreen,
         "plus" => Key::Char('+'),
         "minus" => Key::Char('-'),
         "comma" => Key::Char(','),

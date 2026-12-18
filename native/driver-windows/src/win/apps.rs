@@ -216,7 +216,9 @@ pub fn open(id: &str, timeout_ms: u64) -> DResult<Value> {
     }
     let before = unsafe { GetForegroundWindow() };
     let before_windows = top_windows();
-    if id.contains('!') && !id.contains('\\') {
+    if let Some(shell_id) = id.strip_prefix("appsfolder:") {
+        shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{shell_id}")))?;
+    } else if id.contains('!') && !id.contains('\\') {
         shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{id}")))?;
     } else {
         shell_open(id, None)?;
@@ -248,4 +250,84 @@ pub fn open(id: &str, timeout_ms: u64) -> DResult<Value> {
 pub fn open_url(url: &str, allowed: &[String]) -> DResult<()> {
     floor::url_verdict(url, allowed).map_err(|why| err("floor", why))?;
     shell_open(url, None)
+}
+
+/// Installed apps as the Start menu lists them (the shell's Applications folder): packaged
+/// apps by AppUserModelID, desktop apps by the full path of their executable. Entries that
+/// are neither (documents, web links, uninstallers) are left out; apps whose only id is a
+/// shell id (some Chromium and Office installs) come back as "appsfolder:<id>", which
+/// `apps.open` launches through the shell.
+pub fn installed() -> DResult<Vec<Value>> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::*;
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut batch: [Option<IShellItem>; 32] = Default::default();
+            let mut fetched = 0u32;
+            if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            for item in batch.iter().take(fetched as usize).flatten() {
+                let take = |sigdn: SIGDN| -> Option<String> {
+                    let p = item.GetDisplayName(sigdn).ok()?;
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                };
+                let (Some(name), Some(parsing)) = (take(SIGDN_NORMALDISPLAY), take(SIGDN_DESKTOPABSOLUTEPARSING)) else { continue };
+                let Some(id) = app_id_from_parsing(&parsing) else { continue };
+                let lower = name.to_lowercase();
+                if lower.contains("uninstall") || lower.starts_with("readme") || lower.contains("release notes") {
+                    continue;
+                }
+                if seen.insert(id.to_lowercase()) {
+                    out.push(json!({ "name": name, "id": id }));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Maps an Applications-folder parsing name to an app id `open` understands.
+fn app_id_from_parsing(parsing: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // Absolute parsing names start with the Applications folder: "::{4234D49B-…}\<app id>".
+    let parsing = match parsing.strip_prefix("::{").and_then(|r| r.split_once("}\\")) {
+        Some((_, tail)) => tail,
+        None => parsing,
+    };
+    let lower = parsing.to_lowercase();
+    if lower.starts_with("http:") || lower.starts_with("https:") || lower.contains("://") {
+        return None;
+    }
+    // Desktop apps: "{KNOWNFOLDERID}\Vendor\app.exe" or a plain path.
+    let path = if let Some(rest) = parsing.strip_prefix('{') {
+        let (guid, tail) = rest.split_once('}')?;
+        let id = windows::core::GUID::try_from(guid).ok()?;
+        let base = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) }.ok()?;
+        let base_s = unsafe { base.to_string() }.ok();
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(base.0 as *const _)) };
+        Some(format!("{}{}", base_s?, tail))
+    } else if parsing.len() > 2 && parsing.as_bytes()[1] == b':' {
+        Some(parsing.to_string())
+    } else {
+        None
+    };
+    if let Some(p) = path {
+        let pl = p.to_lowercase();
+        return (pl.ends_with(".exe") && std::path::Path::new(&p).exists()).then_some(p);
+    }
+    if parsing.contains('!') {
+        return Some(parsing.to_string());
+    }
+    // Shell ids with no package or path ("Chrome", "Microsoft.Windows.Explorer").
+    if !lower.contains('.') || lower.starts_with("microsoft.") || lower.split('.').count() <= 3 {
+        return Some(format!("appsfolder:{parsing}"));
+    }
+    None
 }

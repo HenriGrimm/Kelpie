@@ -365,7 +365,7 @@ export class TaskSession {
     }
     if (action.kind === 'open_app') {
       const running = await d.call('apps.list', {}).catch(() => [] as AppInfo[]);
-      const resolved = await resolveApp(action.app, running);
+      const resolved = await resolveApp(action.app, running, () => d.call('apps.installed', {}));
       if (!resolved) return { extra: {}, error: `no app called "${action.app}" is installed` };
       return { extra: { resolvedBundleId: resolved.bundleId }, bundleId: resolved.bundleId };
     }

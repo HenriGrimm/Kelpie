@@ -6,6 +6,7 @@
 // checks the safety floor refuses what it must, then closes Notepad without saving.
 // Writes a screenshot and the snapshots to --out (default: .\smoke-out) for review.
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DriverError, ProcessDriver } from '../packages/driver-client/src/index.ts';
@@ -64,6 +65,10 @@ try {
 
   const apps = await driver.call('apps.list', {});
   check('apps.list', Array.isArray(apps), `${apps.length} apps: ${apps.map((a) => a.name).slice(0, 8).join(', ')}`);
+
+  const installed = await driver.call('apps.installed', {}, { timeoutMs: 15000 });
+  writeFileSync(join(outDir, 'installed.json'), JSON.stringify(installed, null, 2));
+  check('apps.installed', installed.length > 3, `${installed.length} apps, e.g. ${installed.slice(0, 6).map((a) => `${a.name} → ${a.id}`).join('; ')}`);
 
   const opened = await driver.call('apps.open', { bundleId: 'notepad.exe', timeoutMs: 15000 }, { timeoutMs: 20000 });
   notepadPid = opened.pid;
@@ -158,6 +163,12 @@ try {
     if (!still) notepadPid = null;
   }
   console.log('events:', events.join('; ') || '(none)');
+
+  // Speech: `kelpie-driver.exe --say -- text`, as packages/voice/src/speak.ts runs it.
+  // A runner may have no audio device, so a failure here is reported, not counted.
+  const say = spawnSync(exe, ['--say', '-r', '200', '--', 'Kelpie smoke test.'], { encoding: 'utf8', timeout: 20000 });
+  console.log(`say: exit ${say.status}${say.stderr ? ` (${say.stderr.trim()})` : ''}`);
+  results.push(`INFO  --say exit ${say.status}`);
 } catch (e) {
   check('unexpected error', false, e instanceof Error ? `${e.name}: ${e.message}` : String(e));
 } finally {

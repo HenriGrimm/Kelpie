@@ -138,6 +138,8 @@ export interface DriverMethods {
   'system.info': { params: Record<string, never>; result: SystemInfo };
 
   'apps.list': { params: Record<string, never>; result: AppInfo[] };
+  /** Windows only: installed apps as the Start menu lists them; id is what apps.open takes. */
+  'apps.installed': { params: Record<string, never>; result: { name: string; id: string }[] };
   'apps.frontmost': { params: Record<string, never>; result: AppInfo | null };
   'apps.activate': { params: { bundleId?: string; pid?: number }; result: { ok: true } };
   /** Launches (or activates) by bundle id; waits until it is frontmost or timeoutMs. */

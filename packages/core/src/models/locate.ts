@@ -141,7 +141,7 @@ export function llamaBuildNumber(binary: string): number {
 export function findLlamaServer(resourcesDir: string | null): string | null {
   const found: { bin: string; build: number; preferred: boolean }[] = [];
   for (const [i, dir] of llamaRuntimeCandidates(resourcesDir).entries()) {
-    const bin = path.join(dir, 'llama-server');
+    const bin = path.join(dir, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server');
     try {
       fs.accessSync(bin, fs.constants.X_OK);
     } catch {

@@ -11,6 +11,8 @@ import { systemPrompt } from '../src/agent/prompt.ts';
 import { AppSet, appKeys, windowsCombo } from '../src/platform.ts';
 import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.ts';
 import { MOCK_SCRIPTS } from '@kelpie/driver-client';
+import { matchFastPath } from '../src/agent/fastpath.ts';
+import { resolveApp } from '../src/agent/apps.ts';
 
 const app = (bundleId: string, name: string): AppInfo => ({ pid: 10, bundleId, name, active: true, hidden: false });
 const node = (id: number, role: string, label?: string, extra: Partial<AXNode> = {}): AXNode => ({
@@ -145,4 +147,25 @@ test('the shortcut table is the Windows one', () => {
   assert.equal(risk('key win+l', ctx(NOTEPAD, [])), 'notable');
   assert.equal(risk('key cmd+c', ctx(EXPLORER, [])), 'local');
   assert.equal(risk('key ctrl+shift+delete', ctx(app('C:\\x\\msedge.exe', 'Microsoft Edge'), [])), 'irreversible');
+});
+
+test('fast paths on Windows: no macOS scripts, screenshot with the Windows key', () => {
+  assert.deepEqual(matchFastPath('take a screenshot')?.actions, [{ kind: 'key', combo: 'win+printscreen', repeat: 1 }]);
+  assert.equal(matchFastPath('set volume to 30'), null);
+  assert.equal(matchFastPath('dark mode on'), null);
+  assert.equal(matchFastPath('open notepad')?.actions[0]?.kind, 'open_app');
+});
+
+test('app names resolve through running apps, the Start menu and aliases', async () => {
+  const running = [app('C:\\Windows\\System32\\notepad.exe', 'Notepad')];
+  const installed = async () => [
+    { name: 'Visual Studio Code', id: 'C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe' },
+    { name: 'Calculator', id: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App' },
+  ];
+  assert.equal((await resolveApp('Notepad', running, installed))?.bundleId, 'C:\\Windows\\System32\\notepad.exe');
+  assert.equal((await resolveApp('visual studio', running, installed))?.bundleId, 'C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe');
+  assert.equal((await resolveApp('calculator', running, installed))?.bundleId, 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App');
+  assert.equal((await resolveApp('chrome', running, installed))?.bundleId, 'chrome.exe');
+  assert.equal((await resolveApp('mspaint', running, installed))?.bundleId, 'mspaint.exe');
+  assert.equal((await resolveApp('Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', running))?.bundleId, 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App');
 });
