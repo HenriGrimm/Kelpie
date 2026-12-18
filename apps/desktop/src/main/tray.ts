@@ -73,9 +73,12 @@ function tint(img: NativeImage, level: number): NativeImage {
   try {
     const out = nativeImage.createEmpty();
     for (const scaleFactor of img.getScaleFactors()) {
-      const { width, height } = img.getSize(scaleFactor);
+      // getSize is in points; the bitmap is in pixels (points × scale factor).
+      const size = img.getSize(scaleFactor);
       const px = Buffer.from(img.toBitmap({ scaleFactor }));
-      if (px.length < width * height * 4) continue;
+      const width = Math.round(size.width * scaleFactor);
+      const height = Math.round(size.height * scaleFactor);
+      if (px.length !== width * height * 4) continue;
       for (let i = 0; i < px.length; i += 4) {
         const v = Math.round((level * px[i + 3]!) / 255);
         px[i] = v;

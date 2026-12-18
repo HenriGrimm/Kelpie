@@ -356,13 +356,19 @@ export class Kelpie {
     this.reconnectDelay = Math.min(30_000, this.reconnectDelay * 2);
   }
 
-  private async registerHotkeys(): Promise<void> {
+  private async registerHotkeys(attempt = 0): Promise<void> {
     if (!this.driver || this.opts.hotkeys === false) return;
     const s = this.settings.get();
     try {
       await this.driver.call('hotkeys.unregister', { id: 'ptt' }).catch(() => undefined);
       await this.driver.call('hotkeys.register', { id: 'ptt', combo: s.pushToTalk });
     } catch (error) {
+      // Windows lets only one process hold a hotkey, and the app holds its fallback for
+      // this one until it sees the driver connected: try again once it has let go.
+      if (currentOS() === 'win32' && attempt < 5) {
+        setTimeout(() => void this.registerHotkeys(attempt + 1), 1000);
+        return;
+      }
       this.log('warn', `push-to-talk hotkey ${s.pushToTalk}: ${(error as Error).message}`);
     }
   }

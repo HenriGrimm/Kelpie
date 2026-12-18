@@ -39,6 +39,11 @@ for (let i = 0; i < 60 && !connected; i++) {
 check('Kelpie.exe is running', running);
 check('core connected to kelpie-driver.exe', connected);
 check('kelpie-driver.exe is running', /"kelpie-driver\.exe"/i.test(tasks()));
+await sleep(8000);
+const coreLog = existsSync(join(logDir, 'core.log')) ? readFileSync(join(logDir, 'core.log'), 'utf8') : '';
+check('push-to-talk hotkey registered', !/push-to-talk hotkey/.test(coreLog));
+const appLog = existsSync(join(logDir, 'app.log')) ? readFileSync(join(logDir, 'app.log'), 'utf8') : '';
+check('tray icon tinted', !/could not tint/.test(appLog));
 
 // A screenshot of the whole desktop through a second driver instance.
 const driver = new ProcessDriver({ command: driverExe, args: ['--stdio'] });
