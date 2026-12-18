@@ -97,6 +97,8 @@ function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string 
       return { text: v.ok ? 'Done' : 'Couldn’t finish', count: v.meta || undefined };
     case 'error':
       return { text: 'Something’s wrong' };
+    case 'update':
+      return { text: v.update?.phase === 'ready' ? 'Update ready' : 'Updating' };
     default:
       return { text: '' };
   }
@@ -174,6 +176,10 @@ function renderSub(v: HudView): void {
     case 'error':
       sub.textContent = v.detail;
       return;
+    case 'update':
+      // What changed, if the release says; otherwise what happens next.
+      sub.textContent = v.update?.notes || v.detail;
+      return;
     default:
   }
 }
@@ -204,6 +210,11 @@ function renderTrail(v: HudView): void {
   } else if (v.mode === 'error' && v.action) {
     const id = v.action.id;
     trail.append(h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id }) }, v.action.label));
+  } else if (v.mode === 'update' && v.update?.phase === 'ready') {
+    trail.append(
+      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-later' }) }, 'Later'),
+      h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-restart' }) }, 'Restart'),
+    );
   }
 }
 
@@ -252,6 +263,11 @@ function renderFooter(v: HudView): void {
       h('span', null, kbd('↩', 'Return'), 'Answer'),
       v.ambient || v.hearing ? h('span', null, 'or just say it') : h('span', null, 'or press', kbd(v.hotkeys.ptt), 'and say it'),
     );
+  } else if (v.mode === 'update' && v.update) {
+    footer.append(
+      h('button.linkish', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-notes' }) }, 'What’s new'),
+      h('span', null, v.update.phase === 'ready' ? 'Or it installs when Kelpie quits' : 'Downloading in the background'),
+    );
   }
 }
 
@@ -286,6 +302,8 @@ function accessibleSummary(v: HudView): { text: string; assertive: boolean } {
       return { text: `${v.ok ? 'Done' : 'Couldn’t finish'}: ${v.headline}`, assertive: false };
     case 'error':
       return { text: `${v.headline}. ${v.detail}`, assertive: true };
+    case 'update':
+      return { text: v.update?.phase === 'ready' ? `${v.headline}. Restart now, or it installs when Kelpie quits.` : v.headline, assertive: false };
     default:
       return { text: '', assertive: false };
   }

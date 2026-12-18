@@ -5,7 +5,7 @@ Two GitHub Actions workflows build Kelpie, both on GitHub's Apple Silicon runner
 | Workflow | Runs on | Produces | Secrets |
 |---|---|---|---|
 | [CI](../.github/workflows/ci.yml) | every push to a branch, every pull request, manual | checks + an ad-hoc signed app zip (workflow artifact) | none |
-| [Release](../.github/workflows/release.yml) | a pushed `v*` tag, manual | a Developer ID signed, notarized and stapled zip and DMG, attached to a **draft** release | the five below |
+| [Release](../.github/workflows/release.yml) | a pushed `v*` tag, manual | a Developer ID signed, notarized and stapled zip and DMG plus the update feed file `latest-mac.yml`, attached to a **draft** release | the five below |
 
 ## What CI does on each push
 
@@ -97,12 +97,12 @@ git push origin v0.2.0
    3. Imports the certificate into a temporary keychain and checks the Team ID.
    4. Builds `llama-server` from llama.cpp at the commit pinned in `LLAMA_CPP_REF` in `release.yml`. The build is portable: baseline Apple Silicon CPU flags, Metal shaders embedded, macOS 14 minimum.
    5. Builds and signs KelpieDriver with a secure timestamp. `swift test` runs as part of `build.sh`.
-   6. Builds and signs Kelpie.app inside-out, notarizes it with `notarytool` (the API key), staples it and zips it (`scripts/build-app.mjs`).
+   6. Builds and signs Kelpie.app inside-out, notarizes it with `notarytool` (the API key), staples it and zips it (`scripts/build-app.mjs`). Next to the zip it writes `latest-mac.yml` (version, zip name, size and sha512), which the workflow checks against the zip.
    7. Packs the stapled app into a DMG with an Applications link, then signs, notarizes and staples the DMG.
    8. Writes `SHA256SUMS.txt`.
-   9. Creates a **draft** release for the tag with the DMG, the zip and the checksums, plus generated notes. A re-run replaces the files on the existing draft.
+   9. Creates a **draft** release for the tag with the DMG, the zip, `latest-mac.yml` and the checksums, plus generated notes. A re-run replaces the files on the existing draft.
    10. Deletes the keychain and the key file.
-5. Review the draft on GitHub (Releases), edit the notes and publish it.
+5. Review the draft on GitHub (Releases), edit the notes and publish it. **Publishing is what ships the update:** every installed copy with automatic checks on finds it within about 4 hours (at its next launch, or its next 4-hourly check) and downloads it. The notes you publish are what the update prompt shows, so lead with what users notice. Leave **Set as a pre-release** off: pre-releases are never offered as updates.
 
 Notarization usually takes a few minutes per submission, and there are two: the app and the DMG. The job times out after 90 minutes.
 
@@ -116,9 +116,43 @@ git ls-remote https://github.com/ggml-org/llama.cpp refs/tags/bNNNN
 
 Check that the new build still serves the tier models (Qwen4 needs a recent build).
 
+## Updates
+
+Kelpie.app updates itself from this repository's **published** releases (`apps/desktop/src/main/updater.ts`; the approach is Minnow's).
+
+**What the app does**
+
+1. 20 s after launch, then every 4 hours (an hour after a failure), it reads `https://github.com/HenriGrimm/Kelpie/releases.atom` and GitHub's latest-release redirect, then the newest release's `latest-mac.yml`. Drafts are not in the feed; pre-releases are skipped.
+2. If that version is newer than its own, it downloads the zip named in `latest-mac.yml` in the background (from github.com, which redirects to GitHub's release download host), checks it against the sha512, and hands it to Squirrel.Mac. Squirrel.Mac checks that the new app's signature satisfies the running app's designated requirement (Developer ID, team `9JX6P6RFB6`, bundle id `com.kelpie.app`), so only our signed builds can install.
+3. Once Kelpie is idle (no task, card, question, or the user talking), the HUD shows "Kelpie x.y.z is ready to install" with an excerpt of the notes, **What's new**, **Later** and **Restart**. Restart quits, swaps the app and relaunches it. If the user ignores it, the update installs when Kelpie quits. Restart to Update from the tray during a task waits for the task to end.
+4. On the first launch of the new version the app restarts KelpieDriver from the new bundle (`launchctl kickstart -k gui/<uid>/com.kelpie.driver`), or re-registers it if `com.kelpie.driver.plist` changed, before core connects. Accessibility and Screen Recording grants carry over because the bundle id, Team ID and signing identity never change. **Don't change them**, or every user has to grant the permissions again.
+
+Users control it in **Settings › General › Updates** ("Check for updates automatically", on by default; turning it off stops all automatic checks) and from the tray (**Check for Updates…**, **Restart to Update**, **What's New**, the version). Requests carry nothing beyond a plain HTTP request: no cookies, and electron-updater's per-install `x-user-staging-id` is never created or sent.
+
+Copies that can't update say why (Settings › General › Updates and the tray): development runs, ad-hoc signed CI builds (Squirrel.Mac would refuse them), and copies run from the DMG or a translocated folder ("Move Kelpie to the Applications folder").
+
+**Rules for releases**
+
+- The version must go up (semver); the app ignores a release that isn't newer.
+- `latest-mac.yml` belongs to the zip it was written with. Never replace the zip on a release by hand; re-run the workflow, which uploads both.
+- Deleting or unpublishing a release stops new downloads of it; copies that already downloaded it still install it on quit.
+- Builds from before the updater (0.1.0 and earlier) can't update themselves. Their users install the first release with the updater from the DMG once; from then on updates are automatic.
+
+**Testing an update**
+
+There is no private test channel: pre-releases are ignored, so the full path (download, prompt, restart, KelpieDriver restart) can only be seen with a published, signed release.
+
+1. Before publishing, check the draft lists the zip, the DMG and `latest-mac.yml` (the workflow already checked that the yml matches the zip).
+2. Keep a Mac with the previous release installed in /Applications.
+3. Publish, then on that Mac choose **Check for Updates…** in the tray. Watch the HUD prompt, choose **Restart**, and check the new version starts with KelpieDriver connected (Settings › Status). `~/Library/Logs/Kelpie/app.log` shows the `[updater]` and `[driver-refresh]` lines.
+
+Everyone else gets the release within about 4 hours of publishing, so publish when it's ready.
+
+**Troubleshooting:** the app logs every check and failure under `[updater]` in `~/Library/Logs/Kelpie/app.log`. The download waits in `~/Library/Caches/kelpie-updater/`. Squirrel.Mac's own log is at `~/Library/Caches/com.kelpie.app.ShipIt/ShipIt_stderr.log`.
+
 ## Building locally
 
-`npm run build:app` signs with `Developer ID Application: Henri Grimm (9JX6P6RFB6)` from your login keychain by default.
+`npm run build:app` signs with `Developer ID Application: Henri Grimm (9JX6P6RFB6)` from your login keychain by default. It writes `release/Kelpie-<version>-arm64.zip` and `release/latest-mac.yml` for it.
 
 | Variable | Effect |
 |---|---|

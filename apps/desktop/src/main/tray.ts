@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron';
 
 import type { TierId } from '@kelpie/protocol';
-import { TIER_ORDER, TIERS, tiersUpTo, type AppState } from '../shared/ipc.ts';
+import { TIER_ORDER, TIERS, tiersUpTo, type AppState, type UpdateStatus } from '../shared/ipc.ts';
 import { formatCombo } from '../shared/hotkeys.ts';
 import { asset } from './paths.ts';
 import { scoped } from './log.ts';
@@ -32,6 +32,9 @@ export interface TrayActions {
   setProfile(tier: TierId | null): void;
   restartCore(): void;
   openLogs(): void;
+  checkForUpdates(): void;
+  restartToUpdate(): void;
+  openReleaseNotes(): void;
 }
 
 const WORK_FRAMES = 8;
@@ -174,11 +177,38 @@ export class KelpieTray {
       { label: 'Open Logs', click: () => this.actions.openLogs() },
       { type: 'separator' },
       { label: 'About Kelpie', click: () => this.actions.about() },
+      { label: `Version ${state.version}${state.mock ? ' (demo)' : ''}`, enabled: false },
+      ...this.updateItems(state.update),
+      { type: 'separator' },
       { label: 'Quit Kelpie', accelerator: 'Command+Q', click: () => this.actions.quit() },
     ];
     this.tray.setContextMenu(Menu.buildFromTemplate(template));
     const tip = busy ? `Kelpie: ${task!.request || task!.phase}` : 'Kelpie';
     this.tray.setToolTip(tip);
+  }
+
+  /** Check for Updates…, or where an update stands, and Restart to Update once it's ready. */
+  private updateItems(u: UpdateStatus): MenuItemConstructorOptions[] {
+    const check: MenuItemConstructorOptions = { label: 'Check for Updates…', click: () => this.actions.checkForUpdates() };
+    switch (u.state) {
+      case 'unsupported':
+        return [{ ...check, toolTip: 'This copy of Kelpie can’t update itself.' }];
+      case 'checking':
+        return [{ label: 'Checking for Updates…', enabled: false }];
+      case 'downloading':
+        return [{ label: `Downloading Kelpie ${u.version ?? ''}${u.percent ? ` (${u.percent}%)` : '…'}`, enabled: false }];
+      case 'ready':
+        return [
+          u.installQueued
+            ? { label: `Restart to Update When This Task Ends`, type: 'checkbox', checked: true, toolTip: 'Click to cancel.', click: () => this.actions.restartToUpdate() }
+            : { label: `Restart to Update to ${u.version}`, click: () => this.actions.restartToUpdate() },
+          { label: `What’s New in ${u.version}…`, click: () => this.actions.openReleaseNotes() },
+        ];
+      case 'error':
+        return [{ ...check, toolTip: u.error ?? undefined }];
+      default:
+        return [check];
+    }
   }
 
   destroy(): void {

@@ -13,7 +13,7 @@ import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
 import { $, h, kelpie } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
-import { coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
+import { coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES, updateStatus } from '../shared/status.ts';
 
 interface Section {
   id: string;
@@ -100,6 +100,26 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
   const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
   const cursor = toggle({ label: 'Show Kelpie’s cursor', hint: 'Kelpie’s own pointer glides to what it’s about to click. It never moves yours.', checked: s.settings.showAgentCursor, onChange: (on) => set({ showAgentCursor: on }) });
   const login = toggle({ label: 'Open at login', checked: s.openAtLogin, onChange: (on) => kelpie.send({ type: 'login.set', on }) });
+  const autoUpdate = toggle({
+    label: 'Check for updates automatically',
+    hint: 'Kelpie asks GitHub for new releases when it starts and every few hours, and sends nothing about you or this Mac. Updates download in the background and install when Kelpie restarts. Turn this off and Kelpie only checks when you ask.',
+    checked: s.prefs.autoUpdate,
+    onChange: (on) => kelpie.send({ type: 'prefs.set', patch: { autoUpdate: on } }),
+  });
+  const updateRow = h('div.row.status-row');
+  const drawUpdate = (st: AppState): void => {
+    const u = st.update;
+    const info = updateStatus(u);
+    const btn = (text: string, onclick: () => void, disabled = false) => h('button.btn', { type: 'button', onclick, ...(disabled ? { disabled: 'true' } : {}) }, text);
+    const actions: HTMLElement[] = [];
+    if (u.version && (u.state === 'downloading' || u.state === 'ready')) actions.push(btn('What’s New', () => kelpie.send({ type: 'update.notes' })));
+    if (u.state === 'ready') actions.push(btn(u.installQueued ? 'Cancel Restart' : 'Restart to Update', () => kelpie.send({ type: 'update.install' })));
+    else if (u.state !== 'unsupported') actions.push(btn('Check Now', () => kelpie.send({ type: 'update.check' }), u.state === 'checking' || u.state === 'downloading'));
+    updateRow.replaceChildren(
+      h('div.row-text', null, h('div.label', null, `Kelpie ${st.version}`), h('div.hint', { role: 'status' }, info.detail)),
+      h('div.actions', null, ...actions, pill(info.text, info.tone)),
+    );
+  };
   const el = h(
     'div',
     null,
@@ -108,6 +128,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     ...group('Autonomy', autonomy.el),
     ...group('Voice', listen.el, wake),
     ...group('Behavior', speed.el, speak.el, cursor.el, login.el),
+    ...group('Updates', autoUpdate.el, updateRow),
   );
   return {
     el,
@@ -120,6 +141,8 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
       speak.set(st.settings.speakResults);
       cursor.set(st.settings.showAgentCursor);
       login.set(st.openAtLogin);
+      autoUpdate.set(st.prefs.autoUpdate);
+      drawUpdate(st);
     },
   };
 }

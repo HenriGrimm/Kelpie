@@ -22,6 +22,7 @@ import { runningApps } from './apps.ts';
 import { Controller } from './controller.ts';
 import { CoreHost } from './core-host.ts';
 import type { CoreLink } from './core-link.ts';
+import { refreshDriverAfterUpdate } from './driver-refresh.ts';
 import { scoped, setLogEcho } from './log.ts';
 import { Mic } from './mic.ts';
 import { MockCore } from './mock-core.ts';
@@ -129,7 +130,30 @@ async function main(): Promise<void> {
   Mic.installPermissionHandlers();
 
   const prefs = new PrefsStore(app.getPath('userData'));
-  const c = new Controller({ link: buildLink(), prefs, snapshot: !!snapshotDir });
+  if (app.isPackaged && !mock) {
+    // First launch after an update: make the new bundle's KelpieDriver the running one before core connects.
+    try {
+      await refreshDriverAfterUpdate({
+        prefs,
+        version: app.getVersion(),
+        bridge: bridgePath(),
+        plist: path.join(path.dirname(process.resourcesPath), 'Library', 'LaunchAgents', 'com.kelpie.driver.plist'),
+      });
+    } catch (error) {
+      log.warn('driver refresh after update failed', error);
+    }
+  }
+  const c: Controller = new Controller({
+    link: buildLink(),
+    prefs,
+    snapshot: !!snapshotDir,
+    // Restart to Update: shut down as on any quit first, so nothing (core, mic,
+    // a HUD update) reopens a window while Squirrel.Mac waits for them all to close.
+    prepareQuitForUpdate: async () => {
+      quitting = true;
+      await closeDown(c);
+    },
+  });
   controller = c;
   installIpc(c);
   c.start();
@@ -151,22 +175,22 @@ async function main(): Promise<void> {
   }
 }
 
+/** Stop core and the mic, then close every window. */
+async function closeDown(c: Controller): Promise<void> {
+  await c.shutdown().catch((error: unknown) => log.error('shutdown failed', error));
+  c.hud.destroy();
+  c.card.destroy();
+  c.overlay.destroy();
+  c.mic.destroy();
+  c.panels.closeAll();
+}
+
 app.on('before-quit', (event) => {
+  // Already shut down (quitting for an update): let the quit through.
   if (quitting || !controller) return;
   event.preventDefault();
   quitting = true;
-  const c = controller;
-  void c
-    .shutdown()
-    .catch((error: unknown) => log.error('shutdown failed', error))
-    .finally(() => {
-      c.hud.destroy();
-      c.card.destroy();
-      c.overlay.destroy();
-      c.mic.destroy();
-      c.panels.closeAll();
-      app.exit(0);
-    });
+  void closeDown(controller).finally(() => app.exit(0));
 });
 
 void main().catch((error: unknown) => {

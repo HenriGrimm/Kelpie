@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "electron-updater": "^6.8.11",
     "sherpa-onnx-node": "^2.0.4",
     "zod": "^4.6.7"
   },
