@@ -91,3 +91,9 @@ This runs the real pilot, prompt, loop and safety classifier against simulated a
 
 - [docs/PLAN.md](docs/PLAN.md): the product and architecture plan, per-tier model stacks and phases
 - [docs/research/skydive.md](docs/research/skydive.md): notes on OpenAI Skydive, the system Kelpie is measured against
+
+## License
+
+Kelpie is licensed under the [Apache License 2.0](LICENSE). Anyone, including companies, can use, modify and redistribute it, commercially or not, as long as they keep the license and copyright notices.
+
+The models Kelpie downloads have their own licenses. Every default in `profiles/` is Apache-2.0, MIT or CC-BY-4.0, and the app's About window lists them.

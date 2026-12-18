@@ -138,7 +138,7 @@ These apply to every tier, and the small tiers can't ship without them.
 
 **Standalone, with a Minnow bridge.** Kelpie is an always-on menu-bar utility. Users grant Accessibility and Screen Recording to a small, auditable driver, not an IDE. Kelpie exposes an **MCP server**, so Minnow and Claude Code get desktop control. It can also use Minnow, LM Studio or any OpenAI-compatible endpoint as an engine.
 
-**License: Apache‑2.0 (proposed, not yet decided).**
+**License: Apache‑2.0 (decided 2026-12-18).** The repo ships the full text as `LICENSE`, and every `package.json` sets `"license": "Apache-2.0"`. PolyForm Small Business and PolyForm Noncommercial (free for individuals, paid for companies) were considered and rejected in favour of a permissive license.
 - **Relicensing ported Minnow code (AGPL‑3.0):** all commits are Henri's (three aliases), from AI agents, or from Cursor, except one. The outside commit is Bohdan Kikot's #1244, which only touches `server/providers/sanitize-completion-body.js`, `server/tools/builtin-catalog.js` and `src/chat/build-api-messages.ts`. None of those are in the port list.
 - **GPL trap:** Minnow's Kokoro path uses the `phonemizer` npm package. It is labelled Apache‑2.0 but is **eSpeak NG (GPL‑3.0) compiled to WASM**. Kelpie doesn't bundle it. The default TTS is the macOS system voice; Kokoro stays an optional, separately downloaded add-on, until the grapheme-to-phoneme (G2P) step is replaced with a permissively licensed one.
 - **Models:** profile defaults must be Apache‑2.0, MIT or CC‑BY‑4.0 (Parakeet: attribution in About). No CC‑BY‑NC (Holo4‑27B is out). Qwen4's license is checked before adoption. A CI check runs every profile's model against a license allowlist.
