@@ -2,7 +2,7 @@
   "id": "compact",
   "label": "Compact",
   "memGB": [
-    24,
+    16,
     31
   ],
   "budgetGB": 10,

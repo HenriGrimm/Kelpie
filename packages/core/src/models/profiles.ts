@@ -41,15 +41,15 @@ export interface Profile {
   targets: { axStepSec: number; visionStepSec: number; coldFirstActionSec: number; evalPassRate: number };
 }
 
-/**
- * What Kelpie keeps resident besides the pilot's weights (PLAN §3.3, §9):
- * STT (≈ 2 GB), Electron (≈ 0.7 GB), the mmproj, KV cache and compute buffers.
- */
-export const RESIDENT_OVERHEAD_BYTES = 4e9;
+/** What llama-server needs besides the weights: the mmproj, KV cache and compute buffers. */
+export const MODEL_OVERHEAD_BYTES = 1.5e9;
 
-/** Whether a pilot candidate fits the tier's resident budget on this Mac. */
-export function fitsBudget(spec: ModelSpec, profile: Pick<Profile, 'budgetGB'>): boolean {
-  return spec.approxBytes + RESIDENT_OVERHEAD_BYTES <= profile.budgetGB * 1e9;
+/**
+ * Whether a pilot candidate runs on a Mac with `memBytes` of RAM: weights plus
+ * overhead within the ≈ 75% of RAM macOS lets the GPU wire by default.
+ */
+export function fitsMachine(spec: ModelSpec, memBytes: number): boolean {
+  return spec.approxBytes + MODEL_OVERHEAD_BYTES <= 0.75 * memBytes;
 }
 
 export const TIERS: TierId[] = ['compact', 'standard', 'pro', 'max'];
@@ -76,13 +76,14 @@ export type TierDecision =
   | { tier: null; reason: string };
 
 /**
- * RAM → tier per PLAN §3.2. 16/18 GB is unsupported in v1 (LAN endpoint only).
+ * RAM → tier per PLAN §3.2. 16 and 18 GB Macs run Compact (a 9B Q4 fits);
+ * below 16 GB needs a LAN endpoint.
  * 48 GB is Standard+ (Standard with more context); it maps to Standard here and
  * the context bump is applied by `adjustForMachine`.
  */
 export function detectTier(info: Pick<SystemInfo, 'memBytes' | 'chip'>): TierDecision {
   const gb = Math.round(info.memBytes / 2 ** 30);
-  if (gb < 24) return { tier: null, reason: `${gb} GB is below the 24 GB Compact floor; use a LAN endpoint` };
+  if (gb < 16) return { tier: null, reason: `${gb} GB is below the 16 GB Compact floor; use a LAN endpoint` };
   if (gb < 32) return { tier: 'compact', reason: `${gb} GB → Compact` };
   if (gb < 64) return { tier: 'standard', reason: `${gb} GB → Standard${gb >= 48 ? '+' : ''}` };
   if (gb < 96) return { tier: 'pro', reason: `${gb} GB → Pro` };

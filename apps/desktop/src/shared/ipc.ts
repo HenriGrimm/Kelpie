@@ -291,7 +291,7 @@ export const TIERS: Record<TierId, TierFacts> = {
   compact: {
     id: 'compact',
     name: 'Compact',
-    ram: '24 GB',
+    ram: '16–24 GB',
     budget: '≈ 10 GB',
     pilot: 'One 8–9B vision model that plans, acts and grounds',
     grounder: 'The pilot',

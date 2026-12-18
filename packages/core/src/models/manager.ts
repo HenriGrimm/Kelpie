@@ -6,6 +6,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
@@ -13,7 +14,7 @@ import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download, freeBytes, isGguf, remoteFileInfo, sha256File } from './download.ts';
 import { LlamaServer, LoadExitError } from './llama.ts';
 import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
-import { fitsBudget, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
+import { fitsMachine, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 
@@ -21,6 +22,8 @@ export interface ModelManagerOptions {
   dataDir: string;
   resourcesDir: string | null;
   profile: Profile;
+  /** This Mac's RAM; defaults to os.totalmem(). */
+  memBytes?: number;
   settings: () => Settings;
   emit: (event: CoreEvent) => void;
   log: Log;
@@ -74,13 +77,13 @@ export class ModelManager {
   }
 
   /**
-   * The tier's candidates whose weights fit its resident budget (PLAN §3.3).
-   * Weights already on disk that don't fit (say a 34.5 GB model on the 30 GB
-   * Pro budget) are not used.
+   * The tier's candidates whose weights fit this Mac's memory, on disk or to
+   * download; weights that don't fit are never loaded.
    */
   private fitting(): ModelSpec[] {
     const all = this.opts.profile.pilot.candidates;
-    const fit = all.filter((c) => fitsBudget(c, this.opts.profile));
+    const mem = this.opts.memBytes ?? os.totalmem();
+    const fit = all.filter((c) => fitsMachine(c, mem));
     return fit.length ? fit : [all.reduce((a, b) => (b.approxBytes < a.approxBytes ? b : a))];
   }
 

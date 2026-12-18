@@ -7,22 +7,23 @@ import path from 'node:path';
 import { loadFailureReason } from '../src/models/llama.ts';
 import { shardFiles } from '../src/models/locate.ts';
 import { ModelManager } from '../src/models/manager.ts';
-import { defaultProfilesDir, fitsBudget, loadProfile, TIERS, type Profile } from '../src/models/profiles.ts';
+import { defaultProfilesDir, fitsMachine, loadProfile, TIERS, type Profile } from '../src/models/profiles.ts';
 
 test('split GGUFs download every shard', () => {
   assert.deepEqual(shardFiles('Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'), ['Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf']);
   assert.deepEqual(shardFiles('Qwen3.6-35B-A3B-Q4_K_M.gguf'), ['Qwen3.6-35B-A3B-Q4_K_M.gguf']);
 });
 
-test('every tier has a first candidate that fits its memory budget', () => {
+test('every candidate fits the smallest Mac of its tier', () => {
+  const GiB = 2 ** 30;
   for (const tier of TIERS) {
     const p = loadProfile(tier);
-    assert.ok(fitsBudget(p.pilot.candidates[0], p), `${tier}: ${p.pilot.candidates[0].name}`);
+    for (const c of p.pilot.candidates) assert.ok(fitsMachine(c, p.memGB[0] * GiB), `${tier} at ${p.memGB[0]} GB: ${c.name} ${c.quant}`);
   }
-  const pro = loadProfile('pro');
-  const qwen4 = pro.pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
-  assert.equal(fitsBudget(qwen4, pro), false, '34.5 GB of weights do not fit the 30 GB Pro budget');
-  assert.equal(fitsBudget(qwen4, loadProfile('max')), true);
+  const qwen4 = loadProfile('pro').pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
+  assert.equal(fitsMachine(qwen4, 64 * GiB), true, '34.5 GB runs on a 64 GB Mac');
+  assert.equal(fitsMachine(qwen4, 32 * GiB), false);
+  assert.equal(fitsMachine(loadProfile('compact').pilot.candidates[0], 16 * GiB), true, 'a 9B Q4 runs on a 16 GB MacBook Air');
 });
 
 test('load failures name the line of this run that says why', () => {
@@ -38,7 +39,7 @@ test('load failures name the line of this run that says why', () => {
 });
 
 /** A Mac with a fake llama-server that always quits while loading. */
-function setup(tweak: (p: Profile) => Profile = (p) => p) {
+function setup(tweak: (p: Profile) => Profile = (p) => p, memBytes = 64 * 2 ** 30) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-models-'));
   const dataDir = path.join(root, 'data');
   const resourcesDir = path.join(root, 'resources');
@@ -46,7 +47,7 @@ function setup(tweak: (p: Profile) => Profile = (p) => p) {
   fs.cpSync(defaultProfilesDir(), path.join(resourcesDir, 'profiles'), { recursive: true });
   fs.writeFileSync(path.join(resourcesDir, 'llama', 'llama-server'), '#!/bin/sh\necho "llama_model_load: error loading model: tensor data is not within file bounds"\nexit 1\n', { mode: 0o755 });
   const profile = tweak(loadProfile('pro'));
-  const manager = new ModelManager({ dataDir, resourcesDir, profile, settings: () => ({}) as never, emit: () => {}, log: () => {} });
+  const manager = new ModelManager({ dataDir, resourcesDir, profile, memBytes, settings: () => ({}) as never, emit: () => {}, log: () => {} });
   const put = (repo: string, file: string, bytes: Buffer) => {
     const dir = path.join(dataDir, 'models', repo.replace('/', '--'));
     fs.mkdirSync(dir, { recursive: true });
@@ -72,14 +73,22 @@ function fakeHub(files: Record<string, Buffer>): () => void {
 
 const gguf = (size: number, fill = 1) => Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(size - 4, fill)]);
 
-test('weights on disk that exceed the tier budget are not used', () => {
-  const { manager, profile, put } = setup();
+test('weights on disk that do not fit this Mac are not used', () => {
+  const { manager, profile, put } = setup(undefined, 32 * 2 ** 30);
   const qwen4 = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
   for (const f of shardFiles(qwen4.file)) put(qwen4.repo, f, gguf(2 * 2 ** 20));
   manager.relocate();
   assert.equal(manager.model, null);
   const first = profile.pilot.candidates[0];
   assert.equal(manager.status()[0].name, `${first.name} ${first.quant}`);
+});
+
+test('weights on disk that fit this Mac are used', () => {
+  const { manager, profile, put } = setup();
+  const qwen4 = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
+  for (const f of shardFiles(qwen4.file)) put(qwen4.repo, f, gguf(2 * 2 ** 20));
+  manager.relocate();
+  assert.equal(manager.model?.spec.file, qwen4.file);
 });
 
 test('a damaged model file is downloaded again, not swapped for another model', async () => {
