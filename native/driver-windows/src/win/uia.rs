@@ -815,8 +815,8 @@ impl Uia {
     }
 
     /// Invokes on a helper thread: a Win32 button that opens a modal dialog does not
-    /// return from Invoke until the dialog closes.
-    fn invoke(el: &IUIAutomationElement) -> DResult<()> {
+    /// return from Invoke until the dialog closes. Ok(true) means it was still blocked.
+    fn invoke(el: &IUIAutomationElement) -> DResult<bool> {
         let pat: IUIAutomationInvokePattern = unsafe { el.GetCurrentPatternAs(UIA_InvokePatternId)? };
         let agile = AgileReference::new(&pat)?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -828,27 +828,31 @@ impl Uia {
             let _ = tx.send(r.map_err(|e| e.message()));
         });
         match rx.recv_timeout(Duration::from_millis(1500)) {
-            Ok(Ok(())) | Err(_) => Ok(()),
+            Ok(Ok(())) => Ok(false),
+            Err(_) => Ok(true),
             Ok(Err(m)) => Err(failed(m)),
         }
     }
 
-    fn press(&mut self, el: &IUIAutomationElement, entry: &Entry, i: &Info) -> DResult<&'static str> {
+    /// Returns the method used and whether the app was left blocked (a modal opened).
+    fn press(&mut self, el: &IUIAutomationElement, entry: &Entry, i: &Info) -> DResult<(&'static str, bool)> {
         unsafe {
-            if i.has_invoke && Self::invoke(el).is_ok() {
-                return Ok("ax");
+            if i.has_invoke {
+                if let Ok(blocked) = Self::invoke(el) {
+                    return Ok(("ax", blocked));
+                }
             }
             if i.has_toggle {
                 if let Ok(t) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
                     if t.Toggle().is_ok() {
-                        return Ok("ax");
+                        return Ok(("ax", false));
                     }
                 }
             }
             if i.has_select {
                 if let Ok(s) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
                     if s.Select().is_ok() {
-                        return Ok("ax");
+                        return Ok(("ax", false));
                     }
                 }
             }
@@ -856,19 +860,19 @@ impl Uia {
                 if let Ok(e) = el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
                     let r = if i.expanded { e.Collapse() } else { e.Expand() };
                     if r.is_ok() {
-                        return Ok("ax");
+                        return Ok(("ax", false));
                     }
                 }
             }
             if let Ok(l) = el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
                 let has_default = l.CurrentDefaultAction().map(|b| !b.is_empty()).unwrap_or(false);
                 if has_default && l.DoDefaultAction().is_ok() {
-                    return Ok("ax");
+                    return Ok(("ax", false));
                 }
             }
         }
         Self::click_el(entry, i, "left")?;
-        Ok("click")
+        Ok(("click", false))
     }
 
     pub fn perform(&mut self, p: &P) -> DResult<Value> {
@@ -877,8 +881,23 @@ impl Uia {
         if !i.enabled {
             return Err(failed("that control is disabled"));
         }
-        let method = match p.opt_str("action").unwrap_or("Press").trim_start_matches("AX") {
-            "Press" | "Confirm" | "Pick" | "Open" => self.press(&el, &entry, &i)?,
+        let action = p.opt_str("action").unwrap_or("Press").trim_start_matches("AX");
+        if p.opt_bool("click") == Some(true) {
+            // Core asks for this after a pattern press that reported success but changed nothing
+            // (a selection item that selects without opening, web content that ignores Invoke).
+            if action != "Press" {
+                return Err(bad("click is only for Press"));
+            }
+            Self::click_el(&entry, &i, "left")?;
+            return Ok(json!({ "ok": true, "method": "click" }));
+        }
+        let mut blocked = false;
+        let method = match action {
+            "Press" | "Confirm" | "Pick" | "Open" => {
+                let (m, b) = self.press(&el, &entry, &i)?;
+                blocked = b;
+                m
+            }
             "ShowMenu" => {
                 self.show_menu_el(&el, &entry, &i)?;
                 "ax"
@@ -899,6 +918,9 @@ impl Uia {
             }
             other => return Err(bad(format!("unknown action '{other}'"))),
         };
+        if blocked {
+            return Ok(json!({ "ok": true, "method": method, "blocked": true }));
+        }
         Ok(json!({ "ok": true, "method": method }))
     }
 

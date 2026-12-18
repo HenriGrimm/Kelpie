@@ -33,7 +33,7 @@ import { ModelManager } from './models/manager.ts';
 import { adjustForMachine, detectTier, loadProfile, type Profile } from './models/profiles.ts';
 import { AuditLog, MemoryStore, SettingsStore } from './store.ts';
 import { VoiceListener, type CommandInfo, type ListenEventIn } from './voice/listener.ts';
-import { controlWord } from './voice/wake.ts';
+import { continuation, controlWord, strayWord } from './voice/wake.ts';
 
 const run = promisify(execFile);
 
@@ -107,6 +107,8 @@ interface VoiceEngineLike {
 }
 
 const FALLBACK_SCRIPTS: ScriptInfo[] = [];
+/** Speech that carries on a fast-path command ("…and open it") this soon after it finished is the rest of it. */
+const CONTINUE_MS = 6000;
 
 export class Kelpie {
   readonly opts: KelpieOptions;
@@ -132,7 +134,7 @@ export class Kelpie {
   /** The time a spoken command's first turn is built with, fixed when Kelpie is addressed so speculation and the task agree. */
   private commandNow: Date | null = null;
   /** The last task, so a follow-up soon after can refer to it. */
-  private lastTask: { request: string; ok: boolean; summary: string; endedAt: number } | null = null;
+  private lastTask: { request: string; ok: boolean; summary: string; endedAt: number; source: 'voice' | 'text' | 'mcp' | 'cli'; fastPath: boolean } | null = null;
   /** Where the running task came from: spoken tasks get spoken prompts. */
   private taskSource: 'voice' | 'text' | 'mcp' | 'cli' | null = null;
   /** The follow-up context fixed when the current spoken command began. */
@@ -571,6 +573,13 @@ export class Kelpie {
     this.log('info', `heard (${info.via}): ${process.env.KELPIE_DEBUG ? text : `${text.split(/\s+/).length} words`}`);
     this.opts.emit({ type: 'voice.final', text });
     if (this.holdSpoken && !this.task && !this.pending) return;
+    // In a conversation nothing needs the name, so a lone word from noise or the
+    // room ("Listening.", "Okay.") would start a task. Real one-word commands
+    // still work: control words, fast-path ones, or with the name.
+    if (info.via === 'conversation' && !this.task && !this.pending && strayWord(text, (t) => !!matchFastPath(t))) {
+      this.log('info', 'voice: one stray word in a conversation; not a command');
+      return;
+    }
     this.routeUtterance(text, info.addressedAt);
   }
 
@@ -667,8 +676,9 @@ export class Kelpie {
       if (verdict !== null) this.replyConfirm(this.pending.req.confirmId, verdict);
       return;
     }
+    const name = this.settings.get().wakeWord;
     if (this.task) {
-      const control = controlWord(text);
+      const control = controlWord(text, name);
       if (control === 'stop') return this.stopTask();
       if (control === 'pause') return void this.task.pause('Paused: say “resume” or press the hotkey');
       if (control === 'resume') return void this.task.resume();
@@ -676,12 +686,23 @@ export class Kelpie {
       if (!this.task.answer(text)) this.task.steer(text);
       return;
     }
-    if (controlWord(text) === 'stop') {
+    if (controlWord(text, name) === 'stop') {
       this.voice?.stopSpeaking();
       this.speakingUntil = 0;
       return;
     }
-    if (controlWord(text)) return;
+    if (controlWord(text, name)) return;
+    // "Go to Google." … "and open it": the first half ran on the fast path and
+    // finished before the rest arrived, so the rest can't steer it. Run the
+    // whole sentence (a fast-path step is safe to repeat; the task sees it done).
+    const prev = this.lastTask;
+    if (prev && prev.source === 'voice' && prev.fastPath && Date.now() - prev.endedAt < CONTINUE_MS) {
+      const whole = continuation(prev.request, text);
+      if (whole) {
+        this.log('info', 'voice: the rest of the command that just ran; running it whole');
+        text = whole;
+      }
+    }
     void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev }).catch((error) => this.log('warn', (error as Error).message));
   }
 
@@ -725,7 +746,7 @@ export class Kelpie {
     this.taskPromise = session.run();
     try {
       const outcome = await this.taskPromise;
-      this.lastTask = { request: text, ok: outcome.ok, summary: outcome.summary, endedAt: Date.now() };
+      this.lastTask = { request: text, ok: outcome.ok, summary: outcome.summary, endedAt: Date.now(), source, fastPath: !!outcome.fastPath };
       this.log('info', `task ${outcome.ok ? 'done' : 'failed'} in ${outcome.elapsedMs} ms, ${outcome.turns} turns, ${outcome.steps} steps, prompt ${outcome.promptTokens} (evaluated ${outcome.evaluatedTokens}): ${outcome.summary}`);
       if (this.settings.get().speakResults && outcome.summary) this.say(outcome.summary);
       return outcome;

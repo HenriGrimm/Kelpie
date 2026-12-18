@@ -10,10 +10,18 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ModelSpec } from './profiles.ts';
 
+/**
+ * Where to look for weights: Kelpie's own store, then folders other apps share.
+ * KELPIE_MODEL_ROOTS replaces the shared folders (paths joined with the OS path
+ * delimiter; empty for none), as the tests do so models on the machine don't count.
+ */
 export function searchRoots(dataDir: string): string[] {
+  const own = path.join(dataDir, 'models');
+  const env = process.env.KELPIE_MODEL_ROOTS;
+  if (env !== undefined) return [own, ...env.split(path.delimiter).filter(Boolean)];
   const home = os.homedir();
   return [
-    path.join(dataDir, 'models'),
+    own,
     '/Users/Shared/Kelpie/models',
     path.join(home, '.minnow/models/artifacts'),
     path.join(home, '.lmstudio/models'),
@@ -140,7 +148,7 @@ export function llamaRuntimeCandidates(resourcesDir: string | null): string[] {
 
 /** Build number from `llama-server --version` ("version: 1.1.0-dev (build 12966, …)" or "version: 9628 (…)"). */
 export function llamaBuildNumber(binary: string): number {
-  const r = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, DYLD_LIBRARY_PATH: path.dirname(binary) } });
+  const r = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true, env: { ...process.env, DYLD_LIBRARY_PATH: path.dirname(binary) } });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   return Number(/build (\d+)/.exec(out)?.[1] ?? /version: (\d+)/.exec(out)?.[1] ?? 0);
 }

@@ -38,7 +38,17 @@ for (let i = 0; i < 60 && !connected; i++) {
 }
 check('Kelpie.exe is running', running);
 check('core connected to kelpie-driver.exe', connected);
-check('kelpie-driver.exe is running', /"kelpie-driver\.exe"/i.test(tasks()));
+// Core logs "connected" as soon as the driver answers; tasklist can lag a moment behind that,
+// so look for the driver process for a few seconds before calling it missing.
+let driverRunning = false;
+let lastTasks = '';
+for (let i = 0; i < 10 && !driverRunning; i++) {
+  lastTasks = tasks();
+  driverRunning = /"kelpie-driver\.exe"/i.test(lastTasks);
+  if (!driverRunning) await sleep(1000);
+}
+const kelpieTasks = lastTasks.split(/\r?\n/).filter((l) => /kelpie/i.test(l)).map((l) => l.split(',')[0]).join(' ');
+check('kelpie-driver.exe is running', driverRunning, driverRunning ? '' : `kelpie processes: ${kelpieTasks || 'none'}`);
 await sleep(8000);
 const coreLog = existsSync(join(logDir, 'core.log')) ? readFileSync(join(logDir, 'core.log'), 'utf8') : '';
 check('push-to-talk hotkey registered', !/push-to-talk hotkey/.test(coreLog));

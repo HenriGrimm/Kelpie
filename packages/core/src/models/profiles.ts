@@ -50,17 +50,27 @@ export interface Profile {
   targets: { axStepSec: number; visionStepSec: number; coldFirstActionSec: number; evalPassRate: number };
 }
 
-/** What llama-server needs besides the weights: the mmproj, KV cache and compute buffers. */
-export const MODEL_OVERHEAD_BYTES = 1.5e9;
+/**
+ * What llama-server needs besides the weights at context `ctx`: the vision projector
+ * and compute buffers (≈ 1.3 GB) plus a KV cache that grows with the context. Measured
+ * with Qwen4 on an M5 Max (q8_0 KV, after a 6k-token prompt): 1.5 GB at 16k, 1.75 at
+ * 32k, 2.2 at 64k.
+ */
+export function modelOverheadBytes(ctx: number): number {
+  return 1.3e9 + ctx * 15_000;
+}
+
+/** Kelpie's own share of memory beside the model: the speech model (≈ 1.4 GB) and Electron (≈ 0.6 GB). */
+export const APP_RESERVE_BYTES = 2e9;
 
 /**
- * Whether a pilot candidate runs on a Mac with `memBytes` of RAM: resident
- * weights plus overhead within the ≈ 75% of RAM macOS lets the GPU wire by
- * default. The other 25% (4 GB on 16 GB, 16 GB on 64 GB) is left to macOS and
- * the user's apps, so the headroom scales with RAM.
+ * Whether a pilot candidate runs on a Mac with `memBytes` of RAM at context `ctx`:
+ * resident weights, llama-server's overhead and Kelpie's own speech model and app
+ * within the ≈ 75% of RAM macOS lets the GPU wire by default. The other 25% (6 GB on
+ * 24 GB, 16 GB on 64 GB) is left to macOS and the user's apps, so nothing swaps.
  */
-export function fitsMachine(spec: ModelSpec, memBytes: number): boolean {
-  return (spec.residentBytes ?? spec.approxBytes) + MODEL_OVERHEAD_BYTES <= 0.75 * memBytes;
+export function fitsMachine(spec: ModelSpec, memBytes: number, ctx: number): boolean {
+  return (spec.residentBytes ?? spec.approxBytes) + modelOverheadBytes(ctx) + APP_RESERVE_BYTES <= 0.75 * memBytes;
 }
 
 export const TIERS: TierId[] = ['compact', 'standard', 'pro', 'max'];
@@ -115,7 +125,7 @@ const QWEN4_QUANTS: [quant: string, residentGB: number][] = [
   ['UD-IQ4_XS', 20.52],
   ['UD-Q3_K_XL', 19.36],
   ['UD-IQ3_XXS', 17.21],
-  ['UD-Q2_K_XL', 16.16],
+  // Nothing below Q3: a 2-bit Qwen4 acts worse than the 9B, which the tier keeps instead.
 ];
 const QWEN4_SECOND_SHARD_GB = 11.52;
 /** KV cache, compute buffers and the vision projector. */
@@ -150,17 +160,23 @@ export function pcModelBudgetGB(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): { 
 
 /**
  * The best Qwen4 this PC runs, or null. Needs a GPU with 6 GB or more (the shared
- * weights, KV cache and compute stay there), 24 GB of RAM or more, and room for the
- * rest across GPU and RAM.
+ * weights, KV cache and compute stay there). The best quant that fits wholly in
+ * graphics memory wins: expert layers left in RAM cut decoding to a fraction (a 24 GB
+ * RTX 4090 ran UD-Q4_K_XL split at ~25 tok/s, against well over 100 on the GPU alone).
+ * Only when no quant fits the GPU does Qwen4 run split across GPU and RAM, and then in
+ * the smallest quant (still Q3 or better), so the least spills to RAM; that needs 24 GB
+ * of RAM or more, since Windows and its apps need the rest.
  */
 export function qwen4ForPC(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): ModelSpec | null {
   const gpu = [...(info.gpus ?? [])].sort((a, b) => b.vramBytes - a.vramBytes)[0];
   if (!gpu || gpu.vramBytes / GB < 6) return null;
+  const { vramGB, totalGB } = pcModelBudgetGB(info);
+  const onGPU = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= vramGB);
+  if (onGPU) return qwen4Spec(onGPU[0], onGPU[1]);
   // A 16 GB PC can't spare RAM for experts beside Windows and its apps: it keeps the 9B.
   if (info.memBytes / GB < 23) return null;
-  const { totalGB } = pcModelBudgetGB(info);
-  const fit = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= totalGB);
-  return fit ? qwen4Spec(fit[0], fit[1]) : null;
+  const smallest = QWEN4_QUANTS.at(-1)!;
+  return smallest[1] + OVERHEAD_GB <= totalGB ? qwen4Spec(smallest[0], smallest[1]) : null;
 }
 
 /**
@@ -198,7 +214,7 @@ function detectWindowsTier(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): TierDec
 /**
  * Machine-specific tweaks on top of the profile: Standard+ at 48 GB on a Mac. On a
  * Windows PC the profile's Qwen4 quants (sized for a Mac's unified memory) give way to
- * the largest Qwen4 that fits graphics memory plus RAM, first; models that don't fit
+ * the Qwen4 from qwen4ForPC (graphics memory alone first, then graphics memory plus RAM); models that don't fit
  * are dropped, and the 9B stays last on every tier.
  */
 export function adjustForMachine(profile: Profile, info: Pick<SystemInfo, 'memBytes' | 'gpus'>, os: OS = currentOS()): Profile {

@@ -455,7 +455,7 @@ export class VoiceListener {
     }
     // "Stop" works any time Kelpie is busy (working, asking, talking): no name,
     // even over Kelpie's own voice. Stopping is always the safe direction.
-    if (!this.addressed && this.mode !== 'off' && this.deps.busy() && controlWord(text) === 'stop') {
+    if (!this.addressed && this.mode !== 'off' && this.deps.busy() && controlWord(text, this.deps.wakeWord()) === 'stop') {
       this.ignored.delete(u);
       this.notWake.delete(u);
       this.deps.log('info', 'voice: stop');
@@ -467,7 +467,7 @@ export class VoiceListener {
     if (!this.addressed) {
       if (this.mode !== 'ambient') return;
       // During a task in a conversation, "stop", "pause" and "stop listening" work without the name.
-      if (this.conversing && controlWord(text)) {
+      if (this.conversing && controlWord(text, this.deps.wakeWord())) {
         this.address('conversation');
         const c = this.addressed as Addressed | null;
         if (c) {
@@ -513,7 +513,7 @@ export class VoiceListener {
       return;
     }
     this.clear('quiet');
-    if (controlWord(command) || this.deps.decisive?.(command, true)) {
+    if (controlWord(command, this.deps.wakeWord()) || this.deps.decisive?.(command, true)) {
       this.send();
       return;
     }

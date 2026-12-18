@@ -16,6 +16,10 @@ import { resolveApp } from '../src/agent/apps.ts';
 import { adjustForMachine, detectTier, loadProfile, qwen4ForPC } from '../src/models/profiles.ts';
 import { shardFiles } from '../src/models/locate.ts';
 import { LlamaServer } from '../src/models/llama.ts';
+import { ModelManager } from '../src/models/manager.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const app = (bundleId: string, name: string): AppInfo => ({ pid: 10, bundleId, name, active: true, hidden: false });
 const node = (id: number, role: string, label?: string, extra: Partial<AXNode> = {}): AXNode => ({
@@ -200,28 +204,38 @@ test('deny list entries match Windows exe names and full ids', () => {
   assert.equal(risk('press #1', { ...ctx(NOTEPAD, [node(1, 'AXButton', 'OK')]), denyApps: ['notepad.exe'] }), 'floor');
 });
 
-test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
+test('Windows runs Qwen4 wherever it fits: on the GPU alone when a quant fits, else the smallest Q3 split with RAM', () => {
   const GB = 2 ** 30;
   const pc = (vram: number, ram: number) => ({ memBytes: ram * GB, gpus: [{ name: 'GPU', vramBytes: vram * GB, sharedBytes: 0, vendorId: 0x10de }] });
-  assert.equal(qwen4ForPC(pc(8, 16)), null, 'too little RAM');
+  assert.equal(qwen4ForPC(pc(8, 16)), null, 'too little RAM to split');
   assert.equal(qwen4ForPC(pc(4, 64)), null, 'GPU too small');
   assert.equal(qwen4ForPC({ memBytes: 64 * GB, gpus: [] }), null, 'no GPU');
-  assert.equal(qwen4ForPC(pc(12, 16)), null, '16 GB of RAM keeps the 9B');
-  assert.equal(qwen4ForPC(pc(6, 32))?.quant, 'UD-Q3_K_XL');
-  assert.equal(qwen4ForPC(pc(8, 32))?.quant, 'UD-IQ4_XS');
-  assert.equal(qwen4ForPC(pc(8, 24))?.quant, 'UD-Q2_K_XL');
-  assert.equal(qwen4ForPC(pc(12, 32))?.quant, 'UD-Q4_K_XL');
-  assert.equal(qwen4ForPC(pc(16, 32))?.quant, 'UD-Q4_K_XL');
-  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-Q4_K_XL');
+  assert.equal(qwen4ForPC(pc(12, 16)), null, '16 GB of RAM keeps the 9B unless the GPU holds Qwen4');
+  assert.equal(qwen4ForPC(pc(8, 24)), null, 'only a Q2 would fit: the 9B, never below Q3');
+  // Split across GPU and RAM: the smallest quant, so the least goes to RAM.
+  for (const [vram, ram] of [[6, 32], [8, 32], [12, 32], [12, 64], [16, 32], [16, 64]]) {
+    assert.equal(qwen4ForPC(pc(vram!, ram!))?.quant, 'UD-IQ3_XXS', `${vram} GB / ${ram} GB`);
+  }
+  // A quant that fits the GPU alone beats a bigger one split across GPU and RAM, whatever the RAM.
+  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-IQ4_XS', 'RTX 4090');
+  assert.equal(qwen4ForPC(pc(24, 32))?.quant, 'UD-IQ4_XS');
+  assert.equal(qwen4ForPC(pc(24, 16))?.quant, 'UD-IQ4_XS');
+  assert.equal(qwen4ForPC(pc(20, 64))?.quant, 'UD-IQ3_XXS');
+  assert.equal(qwen4ForPC(pc(32, 32))?.quant, 'UD-Q4_K_XL', 'RTX 5090');
+  // Never below Q3, on any PC.
+  for (const vram of [6, 8, 10, 12, 16, 20, 24, 32, 48]) for (const ram of [16, 24, 32, 64, 128]) {
+    const q = qwen4ForPC(pc(vram, ram))?.quant;
+    if (q) assert.doesNotMatch(q, /Q[12]_|IQ[12]_/, `${vram}/${ram}: ${q}`);
+  }
   const spec = qwen4ForPC(pc(16, 32))!;
-  assert.equal(spec.dir, 'UD-Q4_K_XL');
-  assert.equal(spec.file, 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf');
+  assert.equal(spec.dir, 'UD-IQ3_XXS');
+  assert.equal(spec.file, 'Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf');
   assert.equal(spec.license, 'apache-2.0');
 
   // Every tier puts that Qwen4 first (Qwen4 whenever a quant fits) and keeps the 9B last.
   for (const tier of ['compact', 'standard', 'pro', 'max'] as const) {
     const p = adjustForMachine(loadProfile(tier), pc(16, 32), 'win32');
-    assert.equal(p.pilot.candidates[0]!.quant, 'UD-Q4_K_XL', tier);
+    assert.equal(p.pilot.candidates[0]!.quant, 'UD-IQ3_XXS', tier);
     assert.equal(p.pilot.candidates.filter((c) => c.name === 'Qwen4-35B-A3B').length, 1, tier);
     assert.equal(p.pilot.candidates.at(-1)!.name, 'Qwen3.5-9B', `${tier} keeps the 9B to fall back on`);
   }
@@ -230,6 +244,18 @@ test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
   assert.deepEqual(small.pilot.candidates.map((c) => c.name), ['Qwen3.5-9B']);
   // macOS profiles are untouched.
   assert.deepEqual(adjustForMachine(loadProfile('pro'), { memBytes: 64 * GB }, 'darwin').pilot.candidates, loadProfile('pro').pilot.candidates);
+});
+
+test('a PC downloads the Qwen4 its GPU holds, even with less RAM than a Mac would need', () => {
+  const GB = 2 ** 30;
+  for (const [vram, ram, want] of [[24, 32, 'Qwen4-35B-A3B UD-IQ4_XS'], [24, 16, 'Qwen4-35B-A3B UD-IQ4_XS'], [12, 32, 'Qwen4-35B-A3B UD-IQ3_XXS'], [8, 16, 'Qwen3.5-9B Q4_K_M']] as const) {
+    const info = { memBytes: ram * GB, gpus: [{ name: 'GPU', vramBytes: vram * GB, sharedBytes: 0, vendorId: 0x10de }] };
+    const tier = detectTier({ ...info, chip: 'x' }, 'win32').tier ?? 'compact';
+    const profile = adjustForMachine(loadProfile(tier), info, 'win32');
+    const m = new ModelManager({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-pc-')), resourcesDir: null, profile, memBytes: info.memBytes, settings: () => ({}) as never, emit: () => {}, log: () => {} });
+    const spec = m.downloadChoice().spec;
+    assert.equal(`${spec.name} ${spec.quant}`, want, `${vram} GB / ${ram} GB`);
+  }
 });
 
 test('split models download and load as a set', () => {

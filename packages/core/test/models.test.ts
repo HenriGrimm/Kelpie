@@ -1,3 +1,8 @@
+// These tests check the macOS behaviour; they run the same on any OS (see windows.test.ts for Windows).
+process.env.KELPIE_PLATFORM ??= 'darwin';
+// Only the test's own model folder: models already on this machine must not count.
+process.env.KELPIE_MODEL_ROOTS = '';
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -15,7 +20,14 @@ test('split GGUFs download every shard', () => {
   assert.deepEqual(shardFiles('Qwen3.6-35B-A3B-Q4_K_M.gguf'), ['Qwen3.6-35B-A3B-Q4_K_M.gguf']);
 });
 
-test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', () => {
+test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', (t) => {
+  // The Mac's unified-memory rule; on a PC adjustForMachine sizes the list instead (windows.test.ts).
+  const platform = process.env.KELPIE_PLATFORM;
+  process.env.KELPIE_PLATFORM = 'darwin';
+  t.after(() => {
+    if (platform === undefined) delete process.env.KELPIE_PLATFORM;
+    else process.env.KELPIE_PLATFORM = platform;
+  });
   const GiB = 2 ** 30;
   const pick = (tier: TierId, gb: number) => {
     const m = new ModelManager({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-pick-')), resourcesDir: null, profile: loadProfile(tier), memBytes: gb * GiB, settings: () => ({}) as never, emit: () => {}, log: () => {} });
@@ -23,10 +35,14 @@ test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', () => {
   };
   assert.equal(pick('compact', 16), 'Qwen3.5-9B Q4_K_M');
   assert.equal(pick('compact', 18), 'Qwen3.5-9B Q4_K_M');
-  assert.equal(pick('compact', 24), 'Qwen4-35B-A3B UD-IQ3_XXS');
-  assert.equal(pick('standard', 32), 'Qwen4-35B-A3B UD-Q4_K_M');
+  // Headroom for macOS and the user's apps (Henri, 2026-12-18): Qwen4 IQ3_XXS measured
+  // 18.7–19.3 GB of a 19.3 GB budget on 24 GB, so 24 GB keeps the 9B and 32 GB steps down to IQ4_XS.
+  assert.equal(pick('compact', 24), 'Qwen3.5-9B Q4_K_M');
+  assert.equal(pick('standard', 32), 'Qwen4-35B-A3B UD-IQ4_XS');
   assert.equal(pick('standard', 36), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick('standard', 48), 'Qwen4-35B-A3B UD-Q4_K_XL');
   assert.equal(pick('pro', 64), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick('max', 96), 'Qwen4-35B-A3B UD-Q6_K_XL');
   assert.equal(pick('max', 128), 'Qwen4-35B-A3B UD-Q6_K_XL');
   for (const tier of TIERS) {
     const p = loadProfile(tier);
@@ -36,7 +52,7 @@ test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', () => {
     }
   }
   const q4 = loadProfile('pro').pilot.candidates[0];
-  assert.equal(fitsMachine(q4, 64 * GiB), true);
+  assert.equal(fitsMachine(q4, 64 * GiB, 65536), true);
 });
 
 test('load failures name the line of this run that says why', () => {
@@ -147,4 +163,35 @@ test('an intact model llama.cpp cannot load is reported, not re-downloaded or sw
     restore();
     manager.shutdown();
   }
+});
+
+test('a llama-server left behind by a dead core is stopped; one whose owner still runs is not', { skip: process.platform === 'win32' }, async () => {
+  const { reapStaleServers } = await import('../src/models/llama.ts');
+  const { spawn, spawnSync } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-reap-'));
+  // A stand-in named llama-server that just waits. No `exec`: once the shell
+  // replaced itself with sleep, ps showed "sleep 60" and the reaper rightly left it.
+  const bin = path.join(dir, 'llama-server');
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
+  const pids = path.join(dir, 'pids');
+  fs.mkdirSync(pids);
+  const deadOwner = spawnSync('true').pid!;
+  const exited = (c: ReturnType<typeof spawn>) => new Promise<void>((r) => (c.exitCode !== null || c.signalCode !== null ? r() : c.once('exit', () => r())));
+
+  const orphan = spawn(bin, [], { stdio: 'ignore' });
+  const kept = spawn(bin, [], { stdio: 'ignore' });
+  const liveOwner = spawn('sleep', ['60'], { stdio: 'ignore' });
+  const reused = spawn('sleep', ['60'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(pids, `${deadOwner}.pid`), String(orphan.pid));
+  // The app's server while the CLI runs beside it: its owner is alive.
+  fs.writeFileSync(path.join(pids, `${liveOwner.pid}.pid`), String(kept.pid));
+  // A recorded pid now used by something that is not llama-server.
+  fs.writeFileSync(path.join(pids, '999999.pid'), String(reused.pid));
+
+  assert.deepEqual(reapStaleServers(pids), [orphan.pid]);
+  await exited(orphan);
+  assert.equal(kept.exitCode, null);
+  assert.equal(reused.exitCode, null);
+  assert.deepEqual(fs.readdirSync(pids), [`${liveOwner.pid}.pid`]);
+  for (const c of [kept, liveOwner, reused]) c.kill();
 });

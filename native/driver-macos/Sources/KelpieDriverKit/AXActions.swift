@@ -34,6 +34,14 @@ extension Driver {
         let (el, pid, info) = try tree.resolve(id: id, fp: try p.optString("fp"))
         try FloorGuard.check(pid: pid)
         let axName = action.hasPrefix("AX") ? action : "AX" + action
+        if try p.optBool("click") == true {
+            // Core asks for this after an AXPress that reported success but changed nothing
+            // (web content, SwiftUI rows and sidebars often ignore AXPress).
+            guard axName == kAXPressAction else { throw DriverError.badRequest("click is only for Press") }
+            guard info.enabled else { throw DriverError.failed("element is disabled") }
+            try clickCenter(of: el, info: info, button: .left)
+            return ["ok": true, "method": "click"]
+        }
         AXUIElementSetMessagingTimeout(el, AX.actionTimeout)
         let err = AXUIElementPerformAction(el, axName as CFString)
         switch err {
@@ -42,7 +50,7 @@ extension Driver {
         case .cannotComplete:
             // Typical when the action opened a modal: the app blocks in its run loop and never answers.
             // The action was delivered; clicking again would double-fire.
-            return ["ok": true, "method": "ax"]
+            return ["ok": true, "method": "ax", "blocked": true]
         case .invalidUIElement:
             tree.registry.remove(id)
             throw DriverError.stale("element \(id) no longer exists; observe again")

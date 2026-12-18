@@ -24,6 +24,16 @@ const LOOKBACK_SAMPLES = Math.round(0.5 * SAMPLE_RATE);
 export const DEFAULT_PARTIAL_EVERY_MS = 400;
 /** A partial needs at least this much audio to be worth decoding. */
 const MIN_PARTIAL_SAMPLES = SAMPLE_RATE * 0.25;
+/**
+ * Audio from before the VAD's segment that a final decode also gets. The VAD
+ * opens a segment once speech is likely, which can be just after a soft onset:
+ * the "s" of "stop" is cut and the model hears "top". Partials already start
+ * up to LOOKBACK_SAMPLES earlier, so without this a final could hear less than
+ * the partial before it.
+ */
+export const FINAL_PREROLL_SAMPLES = Math.round(0.2 * SAMPLE_RATE);
+/** Silence put around a final decode: Parakeet clips words that start or end at the edge of its input. */
+export const FINAL_PAD_SAMPLES = Math.round(0.25 * SAMPLE_RATE);
 
 export interface SpeechSegment {
   start: number;
@@ -230,6 +240,8 @@ export class ListenSession {
     const utterance = this.utterance;
     this.utterance += 1;
     const end = segment.start + segment.samples.length;
+    // Taken before the buffer is trimmed below, and never from the utterance before.
+    const audio = this.withPreroll(segment, this.lastFinalEnd);
     this.lastFinalEnd = Math.max(this.lastFinalEnd, end);
     this.open = false;
     this.lastPartialText = '';
@@ -242,14 +254,29 @@ export class ListenSession {
         this.emit({ type: 'segment', utterance, t0, t1, samples: segment.samples });
         return;
       }
-      const result = await this.decode(segment.samples);
+      const result = await this.decode(audio.samples);
       const text = String(result?.text ?? '').trim();
       // An empty final still tells listeners the utterance closed (a cough, noise).
       const event: SessionEvent = { type: 'final', utterance, text, t0, t1 };
-      if (this.words && text) event.words = wordsFromResult(result, t0);
+      if (this.words && text) event.words = wordsFromResult(result, toMs(audio.start) - toMs(FINAL_PAD_SAMPLES));
       if (text) this.finals += 1;
       this.emit(event);
     });
+  }
+
+  /**
+   * The segment for a final decode: up to FINAL_PREROLL_SAMPLES of the audio
+   * just before it (not before `notBefore`, the end of the last utterance),
+   * with silence on both sides.
+   */
+  withPreroll(segment: SpeechSegment, notBefore: number): { start: number; samples: Float32Array } {
+    const from = Math.max(segment.start - FINAL_PREROLL_SAMPLES, notBefore, this.bufferStart) - this.bufferStart;
+    const to = Math.min(segment.start - this.bufferStart, this.bufferLength);
+    const lead = from >= 0 && to > from ? this.buffer.subarray(from, to) : new Float32Array(0);
+    const samples = new Float32Array(FINAL_PAD_SAMPLES + lead.length + segment.samples.length + FINAL_PAD_SAMPLES);
+    samples.set(lead, FINAL_PAD_SAMPLES);
+    samples.set(segment.samples, FINAL_PAD_SAMPLES + lead.length);
+    return { start: segment.start - lead.length, samples };
   }
 
   schedulePartial(): void {
