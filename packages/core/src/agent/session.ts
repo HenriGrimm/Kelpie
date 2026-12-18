@@ -140,8 +140,13 @@ export class TaskSession {
    * identical call for its reply to be reused.
    */
   async firstTurn(pilot: Pilot): Promise<{ messages: ChatMessage[]; grammar: string; snapshot: Snapshot }> {
-    const snap = await this.observe();
-    const running = await this.deps.driver.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    // The app list does not depend on the observation: ask for both at once.
+    const runningP = this.deps.driver.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    const snap = await this.observe().catch(async (error: unknown) => {
+      await runningP;
+      throw error;
+    });
+    const running = await runningP;
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt({ vision: pilot.vision, scripts: this.deps.scripts }) },
       {

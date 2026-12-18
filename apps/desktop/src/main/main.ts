@@ -158,6 +158,8 @@ async function main(): Promise<void> {
     link: buildLink(),
     prefs,
     snapshot: !!snapshotDir,
+    // The Windows driver is per-monitor DPI aware: its frames are physical pixels.
+    physicalCoords: process.platform === 'win32' && !mock,
     // Restart to Update: shut down as on any quit first, so nothing (core, mic,
     // a HUD update) reopens a window while Squirrel.Mac waits for them all to close.
     prepareQuitForUpdate: async () => {

@@ -59,6 +59,19 @@ enum Capture {
         }
     }
 
+    private static var cachedContent: (content: SCShareableContent, at: CFAbsoluteTime)?
+
+    /// Shareable content, optionally reused for up to `maxAge` seconds. Asking ScreenCaptureKit for it
+    /// costs tens of milliseconds, which settle's back-to-back thumbnails would otherwise pay each time;
+    /// they only need the displays and Kelpie's own apps, which do not change between two frames.
+    private static func shareableContent(maxAge: CFAbsoluteTime) throws -> SCShareableContent {
+        let now = CFAbsoluteTimeGetCurrent()
+        if maxAge > 0, let c = cachedContent, now - c.at < maxAge { return c.content }
+        let content = try shareableContent()
+        cachedContent = (content, CFAbsoluteTimeGetCurrent())
+        return content
+    }
+
     private static func shareableContent() throws -> SCShareableContent {
         let sem = DispatchSemaphore(value: 0)
         var result: SCShareableContent?
@@ -83,8 +96,8 @@ enum Capture {
     }
 
     /// Captures `rect` (global points) with Kelpie's own windows excluded.
-    static func image(rect: CGRect, maxDimension: Int) throws -> (CGImage, CGRect) {
-        let content = try shareableContent()
+    static func image(rect: CGRect, maxDimension: Int, contentMaxAge: CFAbsoluteTime = 0) throws -> (CGImage, CGRect) {
+        let content = try shareableContent(maxAge: contentMaxAge)
         // Display with the largest overlap.
         var best: SCDisplay?
         var bestArea: CGFloat = 0
@@ -164,7 +177,7 @@ enum Capture {
 
     /// Tiny grayscale thumbnail for frame-change detection.
     static func thumbnail(rect: CGRect) -> [UInt8]? {
-        guard let (img, _) = try? image(rect: rect, maxDimension: 96) else { return nil }
+        guard let (img, _) = try? image(rect: rect, maxDimension: 96, contentMaxAge: 2) else { return nil }
         let w = img.width, h = img.height
         var buf = [UInt8](repeating: 0, count: w * h)
         guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
@@ -186,7 +199,7 @@ enum Capture {
 // MARK: Settle
 
 /// Waits until the frontmost app's AX notifications have been quiet for `quietMs`
-/// (and, with Screen Recording, two low-res frames 150 ms apart match), capped at `timeoutMs`.
+/// (and, with Screen Recording, the two latest low-res frames, ~150 ms apart, match), capped at `timeoutMs`.
 final class SettleWatcher {
     private final class Box {
         var last = CFAbsoluteTimeGetCurrent()
@@ -246,37 +259,43 @@ final class SettleWatcher {
         }
         defer { detach() }
 
+        // Frames are sampled all the time (every ~150 ms), not only once AX has gone quiet, so the
+        // frame check is already answered when the quiet window ends instead of adding two more
+        // captures and a 150 ms gap after it. Settled = AX quiet for `quietMs` and the two latest
+        // frames match. A frame that changed counts as activity, like an AX notification.
         var lastThumb: [UInt8]?
         var lastThumbAt: CFAbsoluteTime = 0
+        var framesStill = !useFrames
         while true {
             let now = CFAbsoluteTimeGetCurrent()
             if now >= deadline || cancelled() { return (false, ms(since: start)) }
             if useAX, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != observedPid {
                 attach(pid)
                 box.last = now // app switched: restart the quiet window
+                framesStill = !useFrames
             }
             if observer != nil {
                 CFRunLoopRunInMode(mode, 0.03, false)
             } else {
                 usleep(30000)
             }
-            let t = CFAbsoluteTimeGetCurrent()
-            if t - box.last < quiet { continue }
-            if !useFrames { return (true, ms(since: start)) }
-            // Frame check: two thumbnails ≥150 ms apart must match.
-            let rect = Screens.frontmostWindowBounds() ?? CGDisplayBounds(CGMainDisplayID())
-            if lastThumb == nil || t - lastThumbAt > 0.6 {
-                lastThumb = Capture.thumbnail(rect: rect)
+            var t = CFAbsoluteTimeGetCurrent()
+            if useFrames, lastThumb == nil || t - lastThumbAt >= 0.15 {
+                let rect = Screens.frontmostWindowBounds() ?? CGDisplayBounds(CGMainDisplayID())
+                guard let next = Capture.thumbnail(rect: rect) else {
+                    // Capture is unavailable: fall back to AX quiet alone.
+                    if t - box.last >= quiet { return (true, ms(since: start)) }
+                    continue
+                }
+                if let prev = lastThumb {
+                    framesStill = Capture.changedFraction(prev, next) <= 0.01
+                    if !framesStill { box.last = CFAbsoluteTimeGetCurrent() }
+                }
+                lastThumb = next
                 lastThumbAt = CFAbsoluteTimeGetCurrent()
-                if lastThumb == nil { return (true, ms(since: start)) }
-                continue
+                t = lastThumbAt
             }
-            if t - lastThumbAt < 0.15 { continue }
-            guard let next = Capture.thumbnail(rect: rect), let prev = lastThumb else { return (true, ms(since: start)) }
-            if Capture.changedFraction(prev, next) <= 0.01 { return (true, ms(since: start)) }
-            lastThumb = next
-            lastThumbAt = CFAbsoluteTimeGetCurrent()
-            box.last = lastThumbAt
+            if t - box.last >= quiet, framesStill { return (true, ms(since: start)) }
         }
     }
 }

@@ -81,6 +81,8 @@ export interface ControllerOptions {
   link: CoreLink;
   prefs: PrefsStore;
   snapshot: boolean;
+  /** Core talks to a real driver whose screen coordinates are physical pixels (Windows), not DIPs. */
+  physicalCoords?: boolean;
   /** Shut everything down before Restart to Update hands over to Squirrel.Mac. */
   prepareQuitForUpdate?: () => Promise<void>;
 }
@@ -176,6 +178,7 @@ export class Controller {
       openReleaseNotes: () => this.openReleaseNotes(),
     });
     for (const target of [this.hud, this.overlay, this.card, this.panels]) target.snapshotMode = opts.snapshot;
+    this.overlay.physicalCoords = !!opts.physicalCoords;
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
