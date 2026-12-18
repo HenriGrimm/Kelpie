@@ -107,6 +107,8 @@ export class Kelpie {
   private taskSource: 'voice' | 'text' | 'mcp' | 'cli' | null = null;
   /** The follow-up context fixed when the current spoken command began. */
   private commandPrev: string | null = null;
+  /** Kelpie.app decides what a spoken command runs (onboarding practice): see `voice.hold`. */
+  private holdSpoken = false;
   private readonly shutdownCtl = new AbortController();
   private get shutdownSignal(): AbortSignal {
     return this.shutdownCtl.signal;
@@ -515,6 +517,7 @@ export class Kelpie {
     this.task?.suppressActivity(1500);
     this.log('info', `heard (${info.via}): ${process.env.KELPIE_DEBUG ? text : `${text.split(/\s+/).length} words`}`);
     this.opts.emit({ type: 'voice.final', text });
+    if (this.holdSpoken && !this.task && !this.pending) return;
     this.routeUtterance(text, info.addressedAt);
   }
 
@@ -799,6 +802,9 @@ export class Kelpie {
           return;
         case 'voice.cancel':
           this.listener?.cancel();
+          return;
+        case 'voice.hold':
+          this.holdSpoken = !!cmd.on;
           return;
         case 'settings.get':
           this.opts.emit({ type: 'settings', settings: this.settings.get() });

@@ -92,6 +92,8 @@ export class MockCore implements CoreLink {
   private voice: { taskId: string; started: number; frames: number; partialTimer: NodeJS.Timeout | null; words: string[]; shown: number; lastLevelAt: number } | null = null;
   private waiters = new Map<string, (value: string | boolean) => void>();
   private paused: (() => void) | null = null;
+  /** Onboarding practice (`voice.hold`): report what was said, run nothing. */
+  private hold = false;
   private readonly area: () => MockArea;
 
   constructor(area: () => MockArea, opts: { onboarded?: boolean } = {}) {
@@ -206,6 +208,9 @@ export class MockCore implements CoreLink {
       case 'voice.cancel':
         this.voiceCancel();
         return;
+      case 'voice.hold':
+        this.hold = cmd.on;
+        return;
       case 'task.start':
         this.startTask(cmd.text);
         return;
@@ -278,7 +283,8 @@ export class MockCore implements CoreLink {
       // Speaking during a task answers an open question, like real core.
     }
     const taskId = this.newTaskId();
-    const words = this.nextPhrase().split(' ');
+    // Practising: say the practice line (KELPIE_MOCK_PHRASE still wins, to try a wrong one).
+    const words = (this.hold && !process.env.KELPIE_MOCK_PHRASE ? 'open TextEdit and type hello from Kelpie' : this.nextPhrase()).split(' ');
     this.voice = { taskId, started: Date.now(), frames: 0, partialTimer: null, words, shown: 0, lastLevelAt: 0 };
     this.phase(taskId, 'listening');
     const v = this.voice;
@@ -316,6 +322,10 @@ export class MockCore implements CoreLink {
       this.emit({ type: 'voice.final', text });
       if (this.waiters.has('ask')) {
         this.resolve('ask', text);
+        return;
+      }
+      if (this.hold && !this.run) {
+        this.phase(v.taskId, 'idle');
         return;
       }
       this.startTask(text, v.taskId);

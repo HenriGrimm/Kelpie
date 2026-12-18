@@ -497,44 +497,79 @@
   margin-bottom: 4px;
 }
 
-.result {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-  min-height: 24px;
-  color: var(--text-2);
-  font-size: 13px;
+.say .phrase {
+  display: block;
 }
 
-.result.ok {
+/* What Kelpie hears: the HUD's waveform, small, and a line of status. */
+.listen {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  min-height: 54px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+
+.listen .meter {
+  flex: none;
+  width: 58px;
+  height: 26px;
+  opacity: 0.3;
+  transition: opacity var(--t-med) var(--ease-out);
+}
+
+.listen.on .meter {
+  opacity: 1;
+}
+
+.listen.addressed {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.listen-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.listen-text {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+
+.listen-text.ok {
   color: var(--ok);
   font-weight: 600;
 }
 
-.howto {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-top: 14px;
+.listen-text.warn {
+  color: var(--warn);
 }
 
-.howto > div {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--fill);
-  font-size: 12.5px;
+.heard {
+  margin-top: 2px;
   color: var(--text-2);
-  line-height: 1.5;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
-.howto b {
-  display: block;
-  color: var(--text);
-  margin-bottom: 4px;
-  font-weight: 600;
+.listen .acts {
+  flex: none;
+  display: flex;
+  gap: 8px;
 }
 
-.howto kbd {
+.practice-alt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.practice-alt kbd {
   margin: 0 2px;
 }

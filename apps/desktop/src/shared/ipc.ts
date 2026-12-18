@@ -20,6 +20,8 @@ import type {
   TierId,
 } from '@kelpie/protocol';
 
+import type { PracticeView } from './practice.ts';
+
 export const CH_PUSH = 'kelpie:push';
 export const CH_SEND = 'kelpie:send';
 export const CH_INVOKE = 'kelpie:invoke';
@@ -204,6 +206,8 @@ export type Push =
   | { kind: 'state'; state: AppState }
   | { kind: 'mic'; command: 'start' | 'stop' | 'release' }
   | { kind: 'sandbox-result'; ok: boolean }
+  /** Onboarding's practice step: what Kelpie hears and whether the practice task runs. */
+  | { kind: 'practice'; view: PracticeView }
   | { kind: 'onboarding-step'; step: number }
   | { kind: 'settings-section'; section: string }
   | { kind: 'snapshot'; on: boolean };
@@ -234,7 +238,8 @@ export type UiCommand =
   | { type: 'open.logs' }
   | { type: 'diagnostics.copy' }
   | { type: 'core.restart' }
-  | { type: 'sandbox.open' }
+  /** Onboarding's practice step: on/off screen, talk (like the talk shortcut), or type it instead. */
+  | { type: 'practice'; action: 'begin' | 'end' | 'talk' | 'type' }
   | { type: 'sandbox.result'; ok: boolean }
   | { type: 'onboarding.finish' }
   | { type: 'onboarding.open' }
