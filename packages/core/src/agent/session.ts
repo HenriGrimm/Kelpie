@@ -390,9 +390,12 @@ export class TaskSession {
         this.stale = true;
         await this.settle();
         await this.observe();
+        const before = node.frame[1];
         node = this.known.get(id);
+        // Not in the new reading (its frame is from an older one), or the scroll did not move it: stop.
+        if (!node || !this.freshFrames.has(id) || node.frame[1] === before) break;
       }
-      if (node && this.inWindow(node)) return null;
+      if (node && this.freshFrames.has(id) && this.inWindow(node)) return null;
     }
     const where = list ? ` in #${list.id} ${list.role.replace(/^AX/, '').toLowerCase()}${list.label ? ` "${list.label}"` : ''}` : '';
     return `#${id} is scrolled out of view${where}; scroll ${list ? `#${list.id}` : 'to it'} first`;
