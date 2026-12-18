@@ -1,11 +1,12 @@
 # Building and releasing Kelpie
 
-Two GitHub Actions workflows build Kelpie, both on GitHub's Apple Silicon runner (`macos-26`):
+Three GitHub Actions workflows build Kelpie, on GitHub's Apple Silicon runner (`macos-26`) and Windows runner (`windows-2025`):
 
 | Workflow | Runs on | Produces | Secrets |
 |---|---|---|---|
-| [CI](../.github/workflows/ci.yml) | every push to a branch, every pull request, manual | checks + an ad-hoc signed app zip (workflow artifact) | none |
-| [Release](../.github/workflows/release.yml) | a pushed `v*` tag, manual | a Developer ID signed, notarized and stapled zip and DMG plus the update feed file `latest-mac.yml`, attached to a **draft** release | the five below |
+| [CI](../.github/workflows/ci.yml) | every push to a branch, every pull request, manual | Mac checks + an ad-hoc signed app zip (workflow artifact) | none |
+| [Windows](../.github/workflows/windows.yml) | pushes that touch the app or driver, every pull request, manual | the Windows driver smoke test, an unsigned installer and zip (workflow artifacts) | none |
+| [Release](../.github/workflows/release.yml) | a version bump pushed to `main`, a pushed `v*` tag, manual | the Mac app (Developer ID signed, notarized and stapled zip and DMG, plus the update feed file `latest-mac.yml`) **and** the Windows installer and portable zip, attached to one release and published | the Mac secrets below |
 
 ## What CI does on each push
 
@@ -87,36 +88,30 @@ Optional hardening: create a `release` environment (Settings › Environments) w
 
 ## Cutting a release
 
-1. Bump the version in `apps/desktop/package.json`, and in the root `package.json` to keep them equal. The workflow fails if the tag doesn't match `apps/desktop/package.json`.
-2. Commit the bump and push it to `main`. Wait for CI to pass.
-3. Tag and push:
+1. Bump the version in `apps/desktop/package.json` and in the root `package.json` (the workflow fails if they differ).
+2. Commit the bump and push it to `main` (directly or by merging a pull request).
 
-```bash
-git tag v0.2.0
-```
+That's it. The **Release** workflow sees that `v<version>` has no tag yet and builds and releases it. A push to `main` that doesn't change the version builds nothing in this workflow. Pushing a `v*` tag yourself still works too; the tag must match the version.
 
-```bash
-git push origin v0.2.0
-```
+The workflow then runs four jobs:
 
-4. The **Release** workflow then:
-   1. Checks the secrets, and that the tag matches the version.
-   2. Runs the typecheck and Node tests.
-   3. Imports the certificate into a temporary keychain and checks the Team ID.
-   4. Builds `llama-server` from llama.cpp at the commit pinned in `LLAMA_CPP_REF` in `release.yml`. The build is portable: baseline Apple Silicon CPU flags, Metal shaders embedded, macOS 14 minimum.
-   5. Builds and signs KelpieDriver with a secure timestamp. `swift test` runs as part of `build.sh`.
-   6. Builds and signs Kelpie.app inside-out, notarizes it with `notarytool` (the API key), staples it and zips it (`scripts/build-app.mjs`). Next to the zip it writes `latest-mac.yml` (version, zip name, size and sha512), which the workflow checks against the zip.
-   7. Packs the stapled app into a DMG with an Applications link, then signs, notarizes and staples the DMG.
-   8. Writes `SHA256SUMS.txt`.
-   9. Creates a **draft** release for the tag with the DMG, the zip, `latest-mac.yml` and the checksums, plus generated notes. A re-run replaces the files on the existing draft.
-   10. Deletes the keychain and the key file.
-5. Review the draft on GitHub (Releases), edit the notes and publish it. **Publishing is what ships the update:** every installed copy with automatic checks on finds it within about 4 hours (at its next launch, or its next 4-hourly check) and downloads it. The notes you publish are what the update prompt shows, so lead with what users notice. Leave **Set as a pre-release** off: pre-releases are never offered as updates.
+1. **version** reads the version, checks both `package.json` files agree, and decides whether to release (a new version on `main`, or a matching tag).
+2. **mac** and **windows** run in parallel.
+   - **mac** checks the secrets, runs the typecheck and Node tests, imports the certificate into a temporary keychain and checks the Team ID, builds `llama-server` from llama.cpp at `LLAMA_CPP_REF` (portable: baseline Apple Silicon CPU flags, Metal shaders embedded, macOS 14 minimum), builds and signs KelpieDriver with a secure timestamp (`swift test` runs inside `build.sh`), builds, signs, notarizes, staples and zips Kelpie.app with `latest-mac.yml` next to the zip (checked against it), then packs the DMG and signs, notarizes and staples it. The keychain and key file are deleted at the end.
+   - **windows** runs `cargo test`, builds `kelpie-driver.exe`, runs the core tests on Windows, downloads the pinned llama.cpp Vulkan build (sha256-checked), builds the NSIS installer and portable zip (`npm run build:app:win`), then installs the app silently, launches it and checks that core reaches the driver. A broken installer stops the release.
+3. **publish** runs only when both succeed. It writes `SHA256SUMS.txt` for every file, creates the release (and, for a version bump on `main`, the `v<version>` tag on that commit) as a draft, attaches the DMG, the Mac zip, `latest-mac.yml`, `Kelpie-Setup-<version>-x64.exe`, `Kelpie-<version>-win-x64.zip` and the checksums with generated notes, then **publishes** it. Files go on a draft first so the Mac updater never sees a release without its zip and `latest-mac.yml`. A release that is already published is never changed.
+
+**Publishing is what ships the update:** every installed Mac copy with automatic checks on finds it within about 4 hours and downloads it. The generated notes are what the update prompt shows; edit them on GitHub right after if they need it. Windows copies don't update themselves yet.
+
+To review a draft before anything ships, set `PUBLISH: 'false'` at the top of `release.yml`. The release then stays a draft (GitHub creates the tag only when you publish it), and a later push to `main` with the same version rebuilds and replaces the draft's files.
+
+**Windows builds are not code-signed yet.** There is no Authenticode certificate, so SmartScreen shows "Windows protected your PC" (More info › Run anyway). See [research/windows-port.md](research/windows-port.md) §2.4.
 
 Notarization usually takes a few minutes per submission, and there are two: the app and the DMG. The job times out after 90 minutes.
 
-**Dry run:** start **Actions › Release › Run workflow** on a branch. It does everything except the release and uploads the signed files as a workflow artifact instead.
+**Dry run:** start **Actions › Release › Run workflow** on a branch. It builds both platforms but releases nothing; the signed Mac files and the Windows installer and zip are workflow artifacts on the run's Summary page.
 
-**Updating llama.cpp:** change `LLAMA_CPP_REF` in `release.yml` to the commit of a newer upstream `bNNNN` tag. To find that commit:
+**Updating llama.cpp:** on the Mac, change `LLAMA_CPP_REF` in the `mac` job of `release.yml` to the commit of a newer upstream `bNNNN` tag. Windows uses upstream's prebuilt Vulkan zip: change `LLAMA_CPP_TAG`, `LLAMA_CPP_REF`, `LLAMA_CPP_ASSET` and both checksums in the `windows` job of `release.yml` and in `windows.yml` together. To find that commit:
 
 ```bash
 git ls-remote https://github.com/ggml-org/llama.cpp refs/tags/bNNNN
