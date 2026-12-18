@@ -23,7 +23,13 @@ import { resolveVoiceModels } from '../src/models.ts';
 import { parseWav } from '../src/pcm.ts';
 
 const resolved = resolveVoiceModels({ dataDir: process.env.KELPIE_DATA_DIR ?? path.join(os.homedir(), 'Library', 'Application Support', 'Kelpie') });
-const skip = resolved.status !== 'ready' ? `speech models not installed: ${resolved.status === 'missing' ? resolved.message : ''}` : false;
+// The test audio is synthesized with macOS `say`, so this suite runs on macOS only.
+const skip =
+  process.platform !== 'darwin'
+    ? 'needs macOS `say` to make the test audio'
+    : resolved.status !== 'ready'
+      ? `speech models not installed: ${resolved.status === 'missing' ? resolved.message : ''}`
+      : false;
 const tmp = fs.mkdtempSync(path.join(process.env.KELPIE_TEST_TMP ?? os.tmpdir(), 'kelpie-voice-e2e-'));
 let engine: VoiceEngineHost;
 const logs: string[] = [];
