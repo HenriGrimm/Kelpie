@@ -165,9 +165,10 @@ test('a llama-server left behind by a dead core is stopped; one whose owner stil
   const { reapStaleServers } = await import('../src/models/llama.ts');
   const { spawn, spawnSync } = await import('node:child_process');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-reap-'));
-  // A stand-in named llama-server that just waits.
+  // A stand-in named llama-server that just waits. No `exec`: once the shell
+  // replaced itself with sleep, ps showed "sleep 60" and the reaper rightly left it.
   const bin = path.join(dir, 'llama-server');
-  fs.writeFileSync(bin, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
   const pids = path.join(dir, 'pids');
   fs.mkdirSync(pids);
   const deadOwner = spawnSync('true').pid!;
