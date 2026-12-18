@@ -9,20 +9,6 @@
   "pilot": {
     "candidates": [
       {
-        "name": "Qwen3.6-35B-A3B",
-        "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
-        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-        "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "optional": true
-        },
-        "license": "apache-2.0",
-        "quant": "Q4_K_M",
-        "approxBytes": 21000000000,
-        "family": "qwen"
-      },
-      {
         "name": "Qwen4-35B-A3B",
         "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         "repo": "unsloth/Qwen4-35B-A3B-GGUF",
@@ -35,9 +21,23 @@
           "optional": true
         },
         "license": "apache-2.0",
-        "licenseNote": "apache-2.0 per GGUF general.license; verify upstream before shipping as a default (PLAN \u00a74)",
+        "licenseNote": "apache-2.0 per GGUF general.license and the Qwen4-35B-A3B release (2026-12-04); default on Pro since 2026-12-18",
         "quant": "UD-Q4_K_XL",
         "approxBytes": 34500000000,
+        "family": "qwen"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+          "optional": true
+        },
+        "license": "apache-2.0",
+        "quant": "Q4_K_M",
+        "approxBytes": 21000000000,
         "family": "qwen"
       },
       {

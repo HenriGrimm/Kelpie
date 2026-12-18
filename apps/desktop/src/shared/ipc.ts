@@ -318,7 +318,7 @@ export const TIERS: Record<TierId, TierFacts> = {
     pilot: 'Qwen 35B-A3B mixture-of-experts',
     grounder: 'The pilot, or an 8B grounder',
     context: '64k',
-    download: '≈ 22–28 GB',
+    download: '≈ 36 GB',
     targets: 'about 1 s per step',
   },
   max: {

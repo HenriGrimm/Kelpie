@@ -79,8 +79,8 @@ test('weights on disk that do not fit this Mac are not used', () => {
   for (const f of shardFiles(qwen4.file)) put(qwen4.repo, f, gguf(2 * 2 ** 20));
   manager.relocate();
   assert.equal(manager.model, null);
-  const first = profile.pilot.candidates[0];
-  assert.equal(manager.status()[0].name, `${first.name} ${first.quant}`);
+  const fits = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen3.6'))!;
+  assert.equal(manager.status()[0].name, `${fits.name} ${fits.quant}`, 'offers the largest model that fits instead');
 });
 
 test('weights on disk that fit this Mac are used', () => {
@@ -94,7 +94,7 @@ test('weights on disk that fit this Mac are used', () => {
 test('a damaged model file is downloaded again, not swapped for another model', async () => {
   const small = (p: Profile): Profile => ({ ...p, pilot: { ...p.pilot, candidates: p.pilot.candidates.map((c) => ({ ...c, approxBytes: 2 ** 20 })) } });
   const { manager, profile, put } = setup(small);
-  const spec = profile.pilot.candidates[0];
+  const spec = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen3.6'))!;
   const good = gguf(2 * 2 ** 20);
   const vision = gguf(2 * 2 ** 20, 2);
   // A cut-off copy: right header, wrong size.
@@ -117,7 +117,7 @@ test('a damaged model file is downloaded again, not swapped for another model', 
 
 test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', async () => {
   const { manager, profile, put } = setup();
-  const spec = profile.pilot.candidates[0];
+  const spec = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen3.6'))!;
   const good = gguf(2 * 2 ** 20);
   put(spec.repo, spec.file, good);
   const restore = fakeHub({ [spec.file]: good });
