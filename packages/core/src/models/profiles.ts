@@ -150,16 +150,19 @@ export function pcModelBudgetGB(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): { 
 
 /**
  * The best Qwen4 this PC runs, or null. Needs a GPU with 6 GB or more (the shared
- * weights, KV cache and compute stay there), 24 GB of RAM or more, and room for the
- * rest across GPU and RAM.
+ * weights, KV cache and compute stay there) and 24 GB of RAM or more. The best quant
+ * that fits wholly in graphics memory wins: expert layers left in RAM cut decoding
+ * to a fraction (a 24 GB RTX 4090 ran UD-Q4_K_XL split at ~25 tok/s, against well
+ * over 100 on the GPU alone). Only when no quant fits the GPU does the best one that
+ * fits across GPU and RAM run split.
  */
 export function qwen4ForPC(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): ModelSpec | null {
   const gpu = [...(info.gpus ?? [])].sort((a, b) => b.vramBytes - a.vramBytes)[0];
   if (!gpu || gpu.vramBytes / GB < 6) return null;
   // A 16 GB PC can't spare RAM for experts beside Windows and its apps: it keeps the 9B.
   if (info.memBytes / GB < 23) return null;
-  const { totalGB } = pcModelBudgetGB(info);
-  const fit = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= totalGB);
+  const { vramGB, totalGB } = pcModelBudgetGB(info);
+  const fit = QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= vramGB) ?? QWEN4_QUANTS.find(([, gb]) => gb + OVERHEAD_GB <= totalGB);
   return fit ? qwen4Spec(fit[0], fit[1]) : null;
 }
 
@@ -198,7 +201,7 @@ function detectWindowsTier(info: Pick<SystemInfo, 'memBytes' | 'gpus'>): TierDec
 /**
  * Machine-specific tweaks on top of the profile: Standard+ at 48 GB on a Mac. On a
  * Windows PC the profile's Qwen4 quants (sized for a Mac's unified memory) give way to
- * the largest Qwen4 that fits graphics memory plus RAM, first; models that don't fit
+ * the Qwen4 from qwen4ForPC (graphics memory alone first, then graphics memory plus RAM); models that don't fit
  * are dropped, and the 9B stays last on every tier.
  */
 export function adjustForMachine(profile: Profile, info: Pick<SystemInfo, 'memBytes' | 'gpus'>, os: OS = currentOS()): Profile {

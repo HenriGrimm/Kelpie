@@ -200,7 +200,7 @@ test('deny list entries match Windows exe names and full ids', () => {
   assert.equal(risk('press #1', { ...ctx(NOTEPAD, [node(1, 'AXButton', 'OK')]), denyApps: ['notepad.exe'] }), 'floor');
 });
 
-test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
+test('Windows runs Qwen4 wherever graphics memory plus RAM holds it, preferring a quant the GPU holds alone', () => {
   const GB = 2 ** 30;
   const pc = (vram: number, ram: number) => ({ memBytes: ram * GB, gpus: [{ name: 'GPU', vramBytes: vram * GB, sharedBytes: 0, vendorId: 0x10de }] });
   assert.equal(qwen4ForPC(pc(8, 16)), null, 'too little RAM');
@@ -212,7 +212,11 @@ test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
   assert.equal(qwen4ForPC(pc(8, 24))?.quant, 'UD-Q2_K_XL');
   assert.equal(qwen4ForPC(pc(12, 32))?.quant, 'UD-Q4_K_XL');
   assert.equal(qwen4ForPC(pc(16, 32))?.quant, 'UD-Q4_K_XL');
-  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-Q4_K_XL');
+  // A quant that fits the GPU alone beats a bigger one split across GPU and RAM.
+  assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-IQ4_XS', 'RTX 4090');
+  assert.equal(qwen4ForPC(pc(24, 32))?.quant, 'UD-IQ4_XS');
+  assert.equal(qwen4ForPC(pc(20, 64))?.quant, 'UD-IQ3_XXS');
+  assert.equal(qwen4ForPC(pc(32, 32))?.quant, 'UD-Q4_K_XL', 'RTX 5090');
   const spec = qwen4ForPC(pc(16, 32))!;
   assert.equal(spec.dir, 'UD-Q4_K_XL');
   assert.equal(spec.file, 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf');

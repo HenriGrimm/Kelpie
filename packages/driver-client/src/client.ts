@@ -80,7 +80,7 @@ export class ProcessDriver implements Driver {
   /** Spawns the process and performs the hello handshake. */
   async connect(): Promise<Result<'hello'>> {
     const { command, args = [], env } = this.opts;
-    const child = spawn(command, args, { env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
     const rl = createInterface({ input: child.stdout });
     rl.on('line', (line) => this.onLine(line));
