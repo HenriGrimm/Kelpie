@@ -51,7 +51,7 @@ test('load failures name the line of this run that says why', () => {
   assert.equal(loadFailureReason(path.join(dir, 'missing.log')), null);
 });
 
-/** A Mac with a fake llama-server that always quits while loading. */
+/** A Mac with a fake llama-server that always quits while loading (a POSIX shell script). */
 function setup(tweak: (p: Profile) => Profile = (p) => p, memBytes = 64 * 2 ** 30) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-models-'));
   const dataDir = path.join(root, 'data');
@@ -84,6 +84,9 @@ function fakeHub(files: Record<string, Buffer>): () => void {
   };
 }
 
+/** The fake llama-server is a shell script, which Windows can't run as llama-server.exe. */
+const needsShellFake = { skip: process.platform === 'win32' ? 'the fake llama-server is a POSIX shell script; macOS CI runs these' : false };
+
 const gguf = (size: number, fill = 1) => Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(size - 4, fill)]);
 
 test('a smaller model on disk is not used when Qwen4 fits', () => {
@@ -104,7 +107,7 @@ test('weights on disk that fit this Mac are used', () => {
   assert.equal(manager.model?.spec.file, qwen4.file);
 });
 
-test('a damaged model file is downloaded again, not swapped for another model', async () => {
+test('a damaged model file is downloaded again, not swapped for another model', needsShellFake, async () => {
   const small = (p: Profile): Profile => ({ ...p, pilot: { ...p.pilot, candidates: p.pilot.candidates.map((c) => ({ ...c, approxBytes: 2 ** 20 })) } });
   const { manager, profile, put } = setup(small, 16 * 2 ** 30);
   const spec = profile.pilot.candidates.find((c) => c.name === 'Qwen3.5-9B')!;
@@ -128,7 +131,7 @@ test('a damaged model file is downloaded again, not swapped for another model', 
   }
 });
 
-test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', async () => {
+test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', needsShellFake, async () => {
   const { manager, profile, put } = setup(undefined, 16 * 2 ** 30);
   const spec = profile.pilot.candidates.find((c) => c.name === 'Qwen3.5-9B')!;
   const good = gguf(2 * 2 ** 20);
