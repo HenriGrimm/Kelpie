@@ -12,7 +12,7 @@ import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download, isGguf, remoteFileInfo, sha256File } from './download.ts';
-import { LlamaServer, LoadExitError } from './llama.ts';
+import { LlamaServer, LoadExitError, reapStaleServers } from './llama.ts';
 import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
 import { currentOS } from '../platform.ts';
 import { fitsMachine, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
@@ -52,7 +52,14 @@ export class ModelManager {
 
   constructor(opts: ModelManagerOptions) {
     this.opts = opts;
+    // A model server a crashed core left running holds the model's memory: stop it now,
+    // not only when the model next loads (it may never, with an endpoint configured).
+    reapStaleServers(this.pidDir(), opts.log);
     this.relocate();
+  }
+
+  private pidDir(): string {
+    return path.join(this.opts.dataDir, 'cache', 'llama');
   }
 
   get profile(): Profile {
@@ -262,6 +269,7 @@ export class ModelManager {
         fitTargetMiB: currentOS() === 'win32' ? 1536 : undefined,
         slotDir: path.join(this.opts.dataDir, 'cache', 'slots'),
         logFile: path.join(this.opts.dataDir, 'logs', 'llama-pilot.log'),
+        pidDir: this.pidDir(),
         alias: 'pilot',
         log: this.opts.log,
       });

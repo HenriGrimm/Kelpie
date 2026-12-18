@@ -209,7 +209,10 @@ test('Windows runs Qwen4 wherever graphics memory plus RAM holds it', () => {
   assert.equal(qwen4ForPC(pc(12, 16)), null, '16 GB of RAM keeps the 9B');
   assert.equal(qwen4ForPC(pc(6, 32))?.quant, 'UD-Q3_K_XL');
   assert.equal(qwen4ForPC(pc(8, 32))?.quant, 'UD-IQ4_XS');
-  assert.equal(qwen4ForPC(pc(8, 24))?.quant, 'UD-Q2_K_XL');
+  // Never below Q3: where only a 2-bit quant would fit, the 9B runs instead.
+  assert.equal(qwen4ForPC(pc(8, 24)), null, 'only Q2 fits 8 GB + 24 GB');
+  assert.equal(qwen4ForPC(pc(19, 32))?.quant, 'UD-Q4_K_XL', 'no Q2 on the GPU alone; Q4 split instead');
+  for (let vram = 6; vram <= 48; vram++) for (const ram of [24, 32, 48, 64]) assert.doesNotMatch(qwen4ForPC(pc(vram, ram))?.quant ?? 'none', /Q2|Q1/);
   assert.equal(qwen4ForPC(pc(12, 32))?.quant, 'UD-Q4_K_XL');
   assert.equal(qwen4ForPC(pc(16, 32))?.quant, 'UD-Q4_K_XL');
   assert.equal(qwen4ForPC(pc(24, 64))?.quant, 'UD-Q4_K_XL');

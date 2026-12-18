@@ -115,7 +115,7 @@ const QWEN4_QUANTS: [quant: string, residentGB: number][] = [
   ['UD-IQ4_XS', 20.52],
   ['UD-Q3_K_XL', 19.36],
   ['UD-IQ3_XXS', 17.21],
-  ['UD-Q2_K_XL', 16.16],
+  // Nothing below Q3: a 2-bit Qwen4 acts worse than the 9B, which the tier keeps instead.
 ];
 const QWEN4_SECOND_SHARD_GB = 11.52;
 /** KV cache, compute buffers and the vision projector. */
