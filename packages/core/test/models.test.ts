@@ -107,7 +107,8 @@ test('weights on disk that fit this Mac are used', () => {
   assert.equal(manager.model?.spec.file, qwen4.file);
 });
 
-test('a damaged model file is downloaded again, not swapped for another model', async () => {
+// The stand-in llama-server is a shell script, which Windows can't run.
+test('a damaged model file is downloaded again, not swapped for another model', { skip: process.platform === 'win32' }, async () => {
   const small = (p: Profile): Profile => ({ ...p, pilot: { ...p.pilot, candidates: p.pilot.candidates.map((c) => ({ ...c, approxBytes: 2 ** 20 })) } });
   const { manager, profile, put } = setup(small, 16 * 2 ** 30);
   const spec = profile.pilot.candidates.find((c) => c.name === 'Qwen3.5-9B')!;
@@ -131,7 +132,8 @@ test('a damaged model file is downloaded again, not swapped for another model', 
   }
 });
 
-test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', async () => {
+// The stand-in llama-server is a shell script, which Windows can't run.
+test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', { skip: process.platform === 'win32' }, async () => {
   const { manager, profile, put } = setup(undefined, 16 * 2 ** 30);
   const spec = profile.pilot.candidates.find((c) => c.name === 'Qwen3.5-9B')!;
   const good = gguf(2 * 2 ** 20);
