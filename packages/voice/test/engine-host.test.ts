@@ -185,10 +185,13 @@ test('hotword correction applies to finals and the transcript', async () => {
 
 test('dispose ends open listens with what they heard', async () => {
   const { e } = engine();
-  const h = e.listen({ onEvent: () => {} });
+  let heard!: () => void;
+  const final = new Promise<void>((resolve) => (heard = resolve));
+  const h = e.listen({ onEvent: (ev) => ev.type === 'final' && heard() });
   h.accept(word(1));
   h.accept(silence());
-  await sleep(100);
+  // Wait for the child to report the word (a fixed sleep flakes on slow CI runners).
+  await Promise.race([final, sleep(5_000)]);
   await e.dispose();
   assert.equal(await h.stop(), 'w1');
   assert.throws(() => e.listen({ onEvent: () => {} }), /disposed/);
