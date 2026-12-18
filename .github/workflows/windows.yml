@@ -186,10 +186,13 @@ jobs:
           "./$setup" //S
           sleep 5
           "$LOCALAPPDATA/Programs/Kelpie/Kelpie.exe" > app-stdout.log 2>&1 &
-          node scripts/smoke-windows-app.ts --out app-out
+          status=0
+          node scripts/smoke-windows-app.ts --out app-out || status=$?
+          # Keep the logs for the uploaded artifact, pass or fail.
           cp "$LOCALAPPDATA/Kelpie/Logs/"*.log app-out/ 2>/dev/null || true
           cp app-stdout.log app-out/ || true
           taskkill //IM Kelpie.exe //F //T || true
+          exit "$status"
 
       - name: Upload app logs and screenshot
         if: always()
