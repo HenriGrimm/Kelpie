@@ -153,7 +153,7 @@ jobs:
             exit 1
           fi
           rm -rf "$dir" && mkdir -p "$dir"
-          unzip -q "$zip" -d "$dir"
+          7z x -y -o"$dir" "$zip" > /dev/null
           server="$(find "$dir" -name llama-server.exe | head -n 1)"
           if [ -z "$server" ]; then
             echo "::error::llama-server.exe not found in $LLAMA_CPP_ASSET"

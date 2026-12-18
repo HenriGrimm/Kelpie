@@ -154,9 +154,9 @@ async function cmdDoctor(): Promise<number> {
   const ok = (b: boolean | undefined) => (b ? c.green('yes') : c.red('no'));
   console.log(c.bold('Kelpie doctor'));
   console.log(`  data         ${DATA_DIR}`);
-  console.log(`  bridge       ${findBridge() ?? c.red('not found')}`);
+  if (!WINDOWS) console.log(`  bridge       ${findBridge() ?? c.red('not found')}`);
   console.log(`  driver       ${s.driver === 'connected' ? c.green(s.driver) : c.red(s.driver)} ${c.dim(s.driverDetail ?? '')}`);
-  if (s.permissions) {
+  if (s.permissions && !WINDOWS) {
     console.log(`  accessibility ${ok(s.permissions.accessibility)}   screen recording ${ok(s.permissions.screenRecording)}`);
   }
   console.log(`  machine      ${kelpie.system?.chip ?? os.cpus()[0]?.model} · ${Math.round((kelpie.system?.memBytes ?? os.totalmem()) / 2 ** 30)} GB`);
