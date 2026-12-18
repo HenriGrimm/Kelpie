@@ -97,7 +97,7 @@ export class ModelManager {
     const mem = this.opts.memBytes ?? os.totalmem();
     // On a PC adjustForMachine already kept only what fits graphics memory (plus RAM);
     // the Mac's unified-memory rule would wrongly drop a Qwen4 the GPU holds.
-    const fit = currentOS() === 'win32' ? all : all.filter((c) => fitsMachine(c, mem));
+    const fit = currentOS() === 'win32' ? all : all.filter((c) => fitsMachine(c, mem, this.opts.profile.pilot.ctx));
     if (!fit.length) return [all.reduce((a, b) => ((b.residentBytes ?? b.approxBytes) < (a.residentBytes ?? a.approxBytes) ? b : a))];
     return fit.filter((c) => c.name === fit[0].name);
   }

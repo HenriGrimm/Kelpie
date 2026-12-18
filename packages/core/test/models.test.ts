@@ -35,10 +35,14 @@ test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', (t) => {
   };
   assert.equal(pick('compact', 16), 'Qwen3.5-9B Q4_K_M');
   assert.equal(pick('compact', 18), 'Qwen3.5-9B Q4_K_M');
-  assert.equal(pick('compact', 24), 'Qwen4-35B-A3B UD-IQ3_XXS');
-  assert.equal(pick('standard', 32), 'Qwen4-35B-A3B UD-Q4_K_M');
+  // Headroom for macOS and the user's apps (Henri, 2026-12-18): Qwen4 IQ3_XXS measured
+  // 18.7–19.3 GB of a 19.3 GB budget on 24 GB, so 24 GB keeps the 9B and 32 GB steps down to IQ4_XS.
+  assert.equal(pick('compact', 24), 'Qwen3.5-9B Q4_K_M');
+  assert.equal(pick('standard', 32), 'Qwen4-35B-A3B UD-IQ4_XS');
   assert.equal(pick('standard', 36), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick('standard', 48), 'Qwen4-35B-A3B UD-Q4_K_XL');
   assert.equal(pick('pro', 64), 'Qwen4-35B-A3B UD-Q4_K_XL');
+  assert.equal(pick('max', 96), 'Qwen4-35B-A3B UD-Q6_K_XL');
   assert.equal(pick('max', 128), 'Qwen4-35B-A3B UD-Q6_K_XL');
   for (const tier of TIERS) {
     const p = loadProfile(tier);
@@ -48,7 +52,7 @@ test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', (t) => {
     }
   }
   const q4 = loadProfile('pro').pilot.candidates[0];
-  assert.equal(fitsMachine(q4, 64 * GiB), true);
+  assert.equal(fitsMachine(q4, 64 * GiB, 65536), true);
 });
 
 test('load failures name the line of this run that says why', () => {
