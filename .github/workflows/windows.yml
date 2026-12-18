@@ -55,7 +55,18 @@ jobs:
         run: cargo build --release
 
       # The smoke test imports the driver client and protocol sources only (Node
-      # built-ins, no npm packages), so no npm install is needed.
+      # built-ins, no npm packages), so instead of an npm install the two workspace
+      # packages are linked where Node resolves @kelpie/*.
+      - name: Link workspace packages
+        run: |
+          node -e "
+            const fs = require('fs'), path = require('path');
+            fs.mkdirSync('node_modules/@kelpie', { recursive: true });
+            for (const p of ['protocol', 'driver-client']) {
+              const link = path.join('node_modules/@kelpie', p);
+              if (!fs.existsSync(link)) fs.symlinkSync(path.resolve('packages', p), link, 'junction');
+            }"
+
       - name: Smoke test (Notepad)
         run: node scripts/smoke-windows-driver.ts native/driver-windows/target/release/kelpie-driver.exe --out smoke-out
 

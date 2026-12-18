@@ -1,0 +1,93 @@
+/**
+ * Which operating system core is driving, and the few things that differ by it
+ * (docs/research/windows-port.md §4.2).
+ *
+ * The macOS behaviour is the default and stays byte-identical: every function
+ * here returns today's macOS text when `os` is 'darwin'. KELPIE_PLATFORM=win32
+ * lets tests and the eval exercise the Windows path on a Mac.
+ */
+
+export type OS = 'darwin' | 'win32';
+
+export function currentOS(): OS {
+  const forced = process.env.KELPIE_PLATFORM;
+  if (forced === 'win32' || forced === 'darwin') return forced;
+  return process.platform === 'win32' ? 'win32' : 'darwin';
+}
+
+/**
+ * Turns a Mac-style combo into what it means on Windows, so the classifier and
+ * the driver see the same keys. Mirrors native/driver-windows/src/keys.rs.
+ * Pilots trained mostly on Mac data write cmd+…; on Windows that is Ctrl, except
+ * for the shortcuts whose Windows equivalent is a different key.
+ *
+ * Input and output are normalized combos (modifiers in the order cmd ctrl alt shift win fn).
+ */
+export function windowsCombo(combo: string): string {
+  const parts = combo.split('+');
+  const key = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+  const has = (m: string) => mods.has(m);
+  if (has('cmd')) {
+    const shift = has('shift') ? ['shift'] : [];
+    if (key === 'q') return 'alt+f4';
+    if (key === 'tab') return order(['alt', ...shift], 'tab');
+    if (key === 'space') return 'win+s';
+    if (key === 'left' || key === 'right') return order(shift, key === 'left' ? 'home' : 'end');
+    if (key === 'up' || key === 'down') return order(['ctrl', ...shift], key === 'up' ? 'home' : 'end');
+    if (key === 'm' && !has('shift') && !has('alt')) return 'win+down';
+    if (key === 'z' && has('shift')) return 'ctrl+y';
+    mods.delete('cmd');
+    mods.add('ctrl');
+  } else if (has('alt') && !has('ctrl') && !has('win') && ['left', 'right', 'delete', 'forwarddelete'].includes(key)) {
+    // Option moves and deletes by word on a Mac; Ctrl does on Windows.
+    mods.delete('alt');
+    mods.add('ctrl');
+  }
+  mods.delete('fn');
+  return order([...mods], key);
+}
+
+const MOD_ORDER = ['cmd', 'ctrl', 'alt', 'shift', 'win', 'fn'];
+function order(mods: string[], key: string): string {
+  const unique = [...new Set(mods)].sort((a, b) => MOD_ORDER.indexOf(a) - MOD_ORDER.indexOf(b));
+  return [...unique, key].join('+');
+}
+
+/**
+ * A stable key for an app id. macOS bundle ids pass through. On Windows the
+ * driver reports an AUMID ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") or an
+ * exe path ("C:\…\OUTLOOK.EXE"); the tables use "pkg:<package name>" and
+ * "exe:<file name>", lower case.
+ */
+export function appKeys(id: string): string[] {
+  const keys = [id];
+  const bang = id.indexOf('!');
+  if (bang > 0 && !/[\\/]/.test(id)) {
+    const family = id.slice(0, bang);
+    keys.push(`pkg:${family.replace(/_[a-z0-9]{13}$/i, '').toLowerCase()}`);
+  } else if (/[\\/]/.test(id) || /\.exe$/i.test(id)) {
+    const file = id.split(/[\\/]/).pop()!.toLowerCase();
+    keys.push(`exe:${file}`);
+  }
+  return keys;
+}
+
+/** A set of app ids matched through appKeys(), so one table serves both systems. */
+export class AppSet {
+  private ids: Set<string>;
+  constructor(...lists: Iterable<string>[]) {
+    this.ids = new Set();
+    for (const list of lists) for (const id of list) this.ids.add(id);
+  }
+  has(id: string | undefined | null): boolean {
+    if (!id) return false;
+    return appKeys(id).some((k) => this.ids.has(k));
+  }
+  [Symbol.iterator](): Iterator<string> {
+    return this.ids[Symbol.iterator]();
+  }
+  get size(): number {
+    return this.ids.size;
+  }
+}

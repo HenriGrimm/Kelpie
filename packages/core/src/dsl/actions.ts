@@ -8,6 +8,8 @@
  *   key cmd+shift+d
  */
 
+import { currentOS, windowsCombo, type OS } from '../platform.ts';
+
 export type Action =
   | { kind: 'press'; id: number }
   | { kind: 'set'; id: number; text: string }
@@ -100,17 +102,19 @@ const KEY_NAMES = new Set([
 const MODIFIERS = new Set(['cmd', 'shift', 'alt', 'option', 'ctrl', 'control', 'fn']);
 
 /** Normalizes "Cmd+Shift+4" → "cmd+shift+4"; throws on nonsense. */
-export function normalizeCombo(combo: string, line = combo): string {
+export function normalizeCombo(combo: string, line = combo, os: OS = currentOS()): string {
   const parts = combo.toLowerCase().split('+').map((p) => p.trim()).filter(Boolean);
   if (!parts.length) throw new ParseError('empty key combo', line);
   const key = parts[parts.length - 1];
   const mods = parts.slice(0, -1).map((m) => (m === 'option' ? 'alt' : m === 'control' ? 'ctrl' : m));
-  for (const m of mods) if (!MODIFIERS.has(m)) throw new ParseError(`unknown modifier "${m}"`, line);
+  for (const m of mods) if (!MODIFIERS.has(m) && !(os === 'win32' && m === 'win')) throw new ParseError(`unknown modifier "${m}"`, line);
   const normalizedKey = key === 'esc' ? 'escape' : key === 'backspace' ? 'delete' : key === 'enter' ? 'return' : key;
   if (!KEY_NAMES.has(normalizedKey) && [...normalizedKey].length !== 1) throw new ParseError(`unknown key "${key}"`, line);
-  const order = ['cmd', 'ctrl', 'alt', 'shift', 'fn'];
+  const order = ['cmd', 'ctrl', 'alt', 'shift', 'win', 'fn'];
   const uniqueMods = [...new Set(mods)].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  return [...uniqueMods, normalizedKey].join('+');
+  const normalized = [...uniqueMods, normalizedKey].join('+');
+  // On Windows the combo is translated here, so the classifier judges the keys that are pressed.
+  return os === 'win32' ? windowsCombo(normalized) : normalized;
 }
 
 // ── Parse ───────────────────────────────────────────────────────────────────
@@ -382,14 +386,19 @@ export function formatTurn(turn: Turn): string {
  * GBNF for llama.cpp. `vision` adds coordinate clicks and `look`, which only
  * make sense when the pilot can see images.
  */
-export function actionGrammar(opts: { vision: boolean; maxActions?: number }): string {
+export function actionGrammar(opts: { vision: boolean; maxActions?: number; os?: OS }): string {
   const max = opts.maxActions ?? MAX_ACTIONS_PER_TURN;
   const visionActions = opts.vision ? ' | clickpt | look' : '';
+  const windows = (opts.os ?? currentOS()) === 'win32';
+  // Windows: a Windows key instead of fn, and no Apple Shortcuts.
+  const shortcutStep = windows ? '' : ' | shortcut';
+  const modRule = windows ? 'mod ::= "cmd" | "shift" | "alt" | "ctrl" | "win"' : 'mod ::= "cmd" | "shift" | "alt" | "ctrl" | "fn"';
+  const shortcutRule = windows ? '' : 'shortcut ::= "shortcut " str\n';
   return String.raw`root ::= note body
 note ::= "> " notechar{1,100} "\n"
 notechar ::= [^\n<>{}]
 body ::= terminal | step ("\n" step){0,${max - 1}}
-step ::= press | set | type | key | menu | select | context | clicktarget | scroll | drag | find | openapp | openurl | script | shortcut | wait${visionActions}
+step ::= press | set | type | key | menu | select | context | clicktarget | scroll | drag | find | openapp | openurl | script${shortcutStep} | wait${visionActions}
 terminal ::= ask | done | fail
 id ::= "#" [0-9]{1,6}
 num ::= [0-9]{1,5}
@@ -400,7 +409,7 @@ set ::= "set " id " " str
 type ::= "type " str
 key ::= "key " combo (" x" [1-9])?
 combo ::= (mod "+"){0,3} keyname
-mod ::= "cmd" | "shift" | "alt" | "ctrl" | "fn"
+${modRule}
 keyname ::= "return" | "tab" | "space" | "escape" | "delete" | "forwarddelete" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "f" [1-9] | "f1" [0-9] | [a-z0-9] | [-=,./;'\[\]\\` + "`" + String.raw`]
 menu ::= "menu " str
 select ::= "select " id " " num ".." num
@@ -414,8 +423,7 @@ find ::= "find " str
 openapp ::= "open_app " str
 openurl ::= "open_url " str
 script ::= "script " str (" " [a-z_]{1,24} "=" str){0,6}
-shortcut ::= "shortcut " str
-wait ::= "wait " [0-9]{1,4}
+${shortcutRule}wait ::= "wait " [0-9]{1,4}
 ask ::= "ask " str
 done ::= "done " str
 fail ::= "fail " str
