@@ -140,6 +140,8 @@ export class LlamaServer {
       cwd: path.dirname(this.opts.binary),
       env: { ...process.env, DYLD_LIBRARY_PATH: path.dirname(this.opts.binary) },
       stdio: ['ignore', out, out],
+      // llama-server.exe is a console program: without this Windows opens an empty console window for it.
+      windowsHide: true,
     });
     fs.closeSync(out);
     this.child = child;

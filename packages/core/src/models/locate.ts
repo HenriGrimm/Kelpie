@@ -148,7 +148,7 @@ export function llamaRuntimeCandidates(resourcesDir: string | null): string[] {
 
 /** Build number from `llama-server --version` ("version: 1.1.0-dev (build 12966, …)" or "version: 9628 (…)"). */
 export function llamaBuildNumber(binary: string): number {
-  const r = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, DYLD_LIBRARY_PATH: path.dirname(binary) } });
+  const r = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true, env: { ...process.env, DYLD_LIBRARY_PATH: path.dirname(binary) } });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   return Number(/build (\d+)/.exec(out)?.[1] ?? /version: (\d+)/.exec(out)?.[1] ?? 0);
 }

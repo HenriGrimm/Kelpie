@@ -20,7 +20,14 @@ test('split GGUFs download every shard', () => {
   assert.deepEqual(shardFiles('Qwen3.6-35B-A3B-Q4_K_M.gguf'), ['Qwen3.6-35B-A3B-Q4_K_M.gguf']);
 });
 
-test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', () => {
+test('Qwen4 wherever a Q3 or better fits; the 9B only when none does', (t) => {
+  // The Mac's unified-memory rule; on a PC adjustForMachine sizes the list instead (windows.test.ts).
+  const platform = process.env.KELPIE_PLATFORM;
+  process.env.KELPIE_PLATFORM = 'darwin';
+  t.after(() => {
+    if (platform === undefined) delete process.env.KELPIE_PLATFORM;
+    else process.env.KELPIE_PLATFORM = platform;
+  });
   const GiB = 2 ** 30;
   const pick = (tier: TierId, gb: number) => {
     const m = new ModelManager({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-pick-')), resourcesDir: null, profile: loadProfile(tier), memBytes: gb * GiB, settings: () => ({}) as never, emit: () => {}, log: () => {} });
