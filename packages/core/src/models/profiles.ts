@@ -41,6 +41,17 @@ export interface Profile {
   targets: { axStepSec: number; visionStepSec: number; coldFirstActionSec: number; evalPassRate: number };
 }
 
+/**
+ * What Kelpie keeps resident besides the pilot's weights (PLAN §3.3, §9):
+ * STT (≈ 2 GB), Electron (≈ 0.7 GB), the mmproj, KV cache and compute buffers.
+ */
+export const RESIDENT_OVERHEAD_BYTES = 4e9;
+
+/** Whether a pilot candidate fits the tier's resident budget on this Mac. */
+export function fitsBudget(spec: ModelSpec, profile: Pick<Profile, 'budgetGB'>): boolean {
+  return spec.approxBytes + RESIDENT_OVERHEAD_BYTES <= profile.budgetGB * 1e9;
+}
+
 export const TIERS: TierId[] = ['compact', 'standard', 'pro', 'max'];
 
 export function defaultProfilesDir(): string {

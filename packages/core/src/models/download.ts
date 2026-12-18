@@ -14,6 +14,8 @@ export interface DownloadOptions {
   minFreeBytes?: number;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number | null) => void;
+  /** Called when the bytes are in and the checksum is being checked. */
+  onVerify?: () => void;
 }
 
 export function freeBytes(dir: string): number {
@@ -21,7 +23,7 @@ export function freeBytes(dir: string): number {
   return Number(stat.bavail) * Number(stat.bsize);
 }
 
-async function sha256File(file: string): Promise<string> {
+export async function sha256File(file: string): Promise<string> {
   const hash = crypto.createHash('sha256');
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
   return hash.digest('hex');
@@ -64,6 +66,7 @@ export async function download(opts: DownloadOptions): Promise<void> {
     }
   }
   if (opts.sha256) {
+    opts.onVerify?.();
     const actual = await sha256File(part);
     if (actual !== opts.sha256) {
       fs.rmSync(part, { force: true });
@@ -71,4 +74,41 @@ export async function download(opts: DownloadOptions): Promise<void> {
     }
   }
   fs.renameSync(part, opts.dest);
+}
+
+export interface RemoteFile {
+  size: number | null;
+  sha256: string | null;
+}
+
+/**
+ * Size and sha256 of a Hugging Face file without downloading it: the resolve
+ * URL answers HEAD with X-Linked-Size and X-Linked-Etag (the LFS sha256).
+ * Null when the host can't be reached.
+ */
+export async function remoteFileInfo(url: string, signal?: AbortSignal): Promise<RemoteFile | null> {
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: signal ?? AbortSignal.timeout(15_000) });
+    if (res.status >= 400) return null;
+    const size = Number(res.headers.get('x-linked-size') ?? (res.ok ? res.headers.get('content-length') : null) ?? Number.NaN);
+    const etag = (res.headers.get('x-linked-etag') ?? '').replace(/^W\//, '').replaceAll('"', '').toLowerCase();
+    return { size: Number.isFinite(size) && size > 0 ? size : null, sha256: /^[0-9a-f]{64}$/.test(etag) ? etag : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `file` starts with the GGUF magic. */
+export function isGguf(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(4);
+      return fs.readSync(fd, buf, 0, 4, 0) === 4 && buf.toString('latin1') === 'GGUF';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
 }

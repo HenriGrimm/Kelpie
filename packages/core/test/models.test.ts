@@ -1,16 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CoreEvent } from '@kelpie/protocol';
 import { loadFailureReason } from '../src/models/llama.ts';
-import { ModelManager, shardFiles } from '../src/models/manager.ts';
-import { loadProfile, defaultProfilesDir } from '../src/models/profiles.ts';
+import { shardFiles } from '../src/models/locate.ts';
+import { ModelManager } from '../src/models/manager.ts';
+import { defaultProfilesDir, fitsBudget, loadProfile, TIERS, type Profile } from '../src/models/profiles.ts';
 
 test('split GGUFs download every shard', () => {
   assert.deepEqual(shardFiles('Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'), ['Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf']);
   assert.deepEqual(shardFiles('Qwen3.6-35B-A3B-Q4_K_M.gguf'), ['Qwen3.6-35B-A3B-Q4_K_M.gguf']);
+});
+
+test('every tier has a first candidate that fits its memory budget', () => {
+  for (const tier of TIERS) {
+    const p = loadProfile(tier);
+    assert.ok(fitsBudget(p.pilot.candidates[0], p), `${tier}: ${p.pilot.candidates[0].name}`);
+  }
+  const pro = loadProfile('pro');
+  const qwen4 = pro.pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
+  assert.equal(fitsBudget(qwen4, pro), false, '34.5 GB of weights do not fit the 30 GB Pro budget');
+  assert.equal(fitsBudget(qwen4, loadProfile('max')), true);
 });
 
 test('load failures name the line of this run that says why', () => {
@@ -25,36 +37,89 @@ test('load failures name the line of this run that says why', () => {
   assert.equal(loadFailureReason(path.join(dir, 'missing.log')), null);
 });
 
-test('a model llama-server cannot load falls back to the next candidate', async () => {
+/** A Mac with a fake llama-server that always quits while loading. */
+function setup(tweak: (p: Profile) => Profile = (p) => p) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-models-'));
   const dataDir = path.join(root, 'data');
   const resourcesDir = path.join(root, 'resources');
   fs.mkdirSync(path.join(resourcesDir, 'llama'), { recursive: true });
   fs.cpSync(defaultProfilesDir(), path.join(resourcesDir, 'profiles'), { recursive: true });
-  const binary = path.join(resourcesDir, 'llama', 'llama-server');
-  fs.writeFileSync(binary, "#!/bin/sh\necho \"llama_model_load: error loading model: unknown model architecture: 'qwen4'\"\nexit 1\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(resourcesDir, 'llama', 'llama-server'), '#!/bin/sh\necho "llama_model_load: error loading model: tensor data is not within file bounds"\nexit 1\n', { mode: 0o755 });
+  const profile = tweak(loadProfile('pro'));
+  const manager = new ModelManager({ dataDir, resourcesDir, profile, settings: () => ({}) as never, emit: () => {}, log: () => {} });
+  const put = (repo: string, file: string, bytes: Buffer) => {
+    const dir = path.join(dataDir, 'models', repo.replace('/', '--'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, file), bytes);
+  };
+  return { manager, profile, put };
+}
 
-  const profile = loadProfile('pro');
-  const [first, qwen4] = profile.pilot.candidates;
-  assert.match(qwen4.name, /Qwen4/);
-  // Only the Qwen4 weights are on disk (as when LM Studio already has them).
-  const store = path.join(dataDir, 'models', qwen4.repo.replace('/', '--'));
-  fs.mkdirSync(store, { recursive: true });
-  for (const f of shardFiles(qwen4.file)) {
-    fs.writeFileSync(path.join(store, f), '');
-    fs.truncateSync(path.join(store, f), 2 * 1024 * 1024);
-  }
+/** Serves `files` (by basename) like the Hugging Face resolve endpoint. */
+function fakeHub(files: Record<string, Buffer>): () => void {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const body = files[path.basename(new URL(String(input)).pathname)];
+    if (!body) return new Response(null, { status: 404 });
+    const sha = crypto.createHash('sha256').update(body).digest('hex');
+    if (init?.method === 'HEAD') return new Response(null, { status: 302, headers: { location: 'https://cdn.example/x', 'x-linked-size': String(body.length), 'x-linked-etag': `"${sha}"` } });
+    return new Response(new Uint8Array(body), { status: 200, headers: { 'content-length': String(body.length) } });
+  }) as typeof fetch;
+  return () => {
+    globalThis.fetch = real;
+  };
+}
 
-  const events: CoreEvent[] = [];
-  const manager = new ModelManager({ dataDir, resourcesDir, profile, settings: () => ({}) as never, emit: (e) => events.push(e), log: () => {} });
-  assert.equal(manager.model?.spec.file, qwen4.file);
+const gguf = (size: number, fill = 1) => Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(size - 4, fill)]);
 
-  await assert.rejects(manager.prewarm('system'), /exited during load: .*unknown model architecture/);
-  const [row] = manager.status();
-  assert.equal(row.state, 'error');
-  assert.match(row.detail ?? '', new RegExp(`Download & Prepare gets ${first.name.replace(/\./g, '\\.')}`));
-  // The next prepare downloads the tier's first candidate instead of retrying Qwen4.
+test('weights on disk that exceed the tier budget are not used', () => {
+  const { manager, profile, put } = setup();
+  const qwen4 = profile.pilot.candidates.find((c) => c.name.startsWith('Qwen4'))!;
+  for (const f of shardFiles(qwen4.file)) put(qwen4.repo, f, gguf(2 * 2 ** 20));
+  manager.relocate();
   assert.equal(manager.model, null);
-  assert.equal(row.name, first.name);
-  manager.shutdown();
+  const first = profile.pilot.candidates[0];
+  assert.equal(manager.status()[0].name, `${first.name} ${first.quant}`);
+});
+
+test('a damaged model file is downloaded again, not swapped for another model', async () => {
+  const small = (p: Profile): Profile => ({ ...p, pilot: { ...p.pilot, candidates: p.pilot.candidates.map((c) => ({ ...c, approxBytes: 2 ** 20 })) } });
+  const { manager, profile, put } = setup(small);
+  const spec = profile.pilot.candidates[0];
+  const good = gguf(2 * 2 ** 20);
+  const vision = gguf(2 * 2 ** 20, 2);
+  // A cut-off copy: right header, wrong size.
+  put(spec.repo, spec.file, good.subarray(0, 1.5 * 2 ** 20));
+  put(spec.mmproj!.repo, spec.mmproj!.file, vision);
+  const restore = fakeHub({ [spec.file]: good, [spec.mmproj!.file]: vision });
+  try {
+    manager.relocate();
+    assert.equal(manager.model?.spec.file, spec.file);
+    await assert.rejects(manager.prewarm('system'), (e: Error) => e.message.startsWith(`${spec.file} is damaged (`));
+    assert.match(manager.status()[0].detail ?? '', /Try Again downloads it again/);
+    await manager.prepare();
+    assert.equal(manager.model?.spec.file, spec.file, 'same model');
+    assert.deepEqual(fs.readFileSync(manager.model!.model), good, 'same file, downloaded again intact');
+  } finally {
+    restore();
+    manager.shutdown();
+  }
+});
+
+test('an intact model llama.cpp cannot load is reported, not re-downloaded or swapped', async () => {
+  const { manager, profile, put } = setup();
+  const spec = profile.pilot.candidates[0];
+  const good = gguf(2 * 2 ** 20);
+  put(spec.repo, spec.file, good);
+  const restore = fakeHub({ [spec.file]: good });
+  try {
+    manager.relocate();
+    await assert.rejects(manager.prewarm('system'), /llama\.cpp could not load .*tensor data is not within file bounds/);
+    assert.equal(manager.model?.spec.file, spec.file);
+    await manager.prepare();
+    assert.deepEqual(fs.readFileSync(manager.model!.model), good, 'left alone');
+  } finally {
+    restore();
+    manager.shutdown();
+  }
 });
