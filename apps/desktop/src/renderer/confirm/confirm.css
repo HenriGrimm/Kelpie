@@ -45,6 +45,28 @@ body.snapshot .card {
   height: 3px;
   background: var(--risk);
   opacity: 0.9;
+  overflow: hidden;
+}
+
+/* Under a countdown the bar is the clock: it fills as the time runs out. */
+.bar i {
+  display: none;
+  height: 100%;
+  background: var(--risk);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.card.counting .bar {
+  background: var(--risk-soft);
+}
+
+.card.counting .bar i {
+  display: block;
+}
+
+.card.counting.held .bar i {
+  opacity: 0.45;
 }
 
 header {
@@ -90,37 +112,24 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+/* What it will do, as label and value, ending with what was asked. */
 .facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0;
+  grid-template-columns: minmax(64px, max-content) minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 6px;
   margin: 0;
-  border-radius: 10px;
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--hairline) inset;
-  overflow: hidden;
-}
-
-.facts:empty {
-  display: none;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .facts dt,
 .facts dd {
   margin: 0;
-  padding: 7px 12px;
-  border-top: 1px solid var(--hairline);
-  font-size: 12.5px;
-}
-
-.facts dt:first-of-type,
-.facts dt:first-of-type + dd {
-  border-top: 0;
 }
 
 .facts dt {
-  color: var(--text-2);
-  padding-right: 6px;
+  color: var(--text-3);
 }
 
 .facts dd {
@@ -131,36 +140,10 @@ h1 {
   user-select: text;
 }
 
-.request {
-  margin: 12px 0 0;
-}
-
-.request figcaption {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-3);
-  margin-bottom: 3px;
-}
-
-.request blockquote {
-  margin: 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--hairline-strong);
+.facts dd.asked {
   color: var(--text-2);
-  font-size: 12.5px;
+  font-weight: 400;
   font-style: italic;
-  overflow-wrap: anywhere;
-}
-
-.note {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: var(--risk);
-  font-weight: 550;
-}
-
-.note:empty {
-  display: none;
 }
 
 footer {
@@ -171,25 +154,15 @@ footer {
   margin-top: 16px;
 }
 
-.spacer {
-  flex: 1;
-}
-
 footer .btn {
-  height: 32px;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-#cancel {
   flex: none;
+  height: 32px;
+  white-space: nowrap;
 }
 
+/* Decline on the left, approve on the right; a countdown takes the space between. */
 #approve {
-  flex: 0 1 auto;
+  margin-left: auto;
 }
 
 footer .btn kbd {
@@ -204,53 +177,33 @@ footer .btn kbd {
 
 .countdown {
   display: none;
-  align-items: center;
-  gap: 6px;
+  /* Its own line above the buttons. */
+  flex: 1 0 100%;
+  min-width: 0;
+  order: -1;
+  margin-bottom: 2px;
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   font-size: 12px;
-  /* Its own line above the buttons, so the row never runs past the card. */
-  order: -1;
-  flex-basis: 100%;
-  justify-content: flex-end;
-  margin-bottom: 2px;
 }
 
 .card.counting .countdown {
+  display: block;
+}
+
+.foot {
   display: flex;
-}
-
-.countdown svg {
-  width: 20px;
-  height: 20px;
-  transform: rotate(-90deg);
-}
-
-.countdown circle {
-  fill: none;
-  stroke-width: 2.6;
-}
-
-.countdown .track {
-  stroke: var(--fill-3);
-}
-
-.countdown .prog {
-  stroke: var(--warn);
-  stroke-linecap: round;
-  stroke-dasharray: 59.7;
-  stroke-dashoffset: 0;
-}
-
-.voice {
+  justify-content: space-between;
+  gap: 12px;
   margin: 10px 0 0;
   color: var(--text-3);
   font-size: 11.5px;
-  text-align: right;
 }
 
-.voice:empty {
+.foot span:empty {
   display: none;
 }
 

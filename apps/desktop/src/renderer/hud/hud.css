@@ -2,8 +2,9 @@
 
 /*
  * Two shapes. `.compact` is a one-row pill (44 px: 8 + 28 badge + 8) for
- * listening, thinking, acting and confirming; without it the HUD is a short
- * card for things to read or answer. Main animates the window's height
+ * listening, and for thinking, acting and confirming before the first step;
+ * without it the HUD is a short card for things to read or answer, or the
+ * steps of a task under way. Main animates the window's height
  * between them; MIN_HEIGHT in main/hud.ts matches the pill.
  */
 
@@ -76,8 +77,8 @@ body.snapshot .hud {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--accent-grad);
-  color: #fff;
+  background: var(--mark-ground);
+  color: var(--mark-ink);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.28) inset,
     0 1px 4px rgba(160, 60, 10, 0.26);
@@ -113,16 +114,23 @@ body.snapshot .hud {
 .badge .head,
 .badge .ear {
   transform-box: view-box;
-  transform-origin: 16px 22px;
+  transform-origin: 16px 20px;
   transition: transform var(--t-slow) var(--spring);
 }
 
 .badge .ear-l {
-  transform-origin: 10px 12px;
+  transform-origin: 10.6px 12.8px;
 }
 
 .badge .ear-r {
-  transform-origin: 22px 12px;
+  transform-origin: 21.4px 12.8px;
+}
+
+/* The voice bars cut out of the bubble. */
+.badge .bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 70ms linear;
 }
 
 /* Listening: ears perk, ring follows the voice level. */
@@ -136,6 +144,15 @@ body.snapshot .hud {
 
 [data-mode='listening'] .badge .ear-r {
   transform: rotate(7deg) translateY(-0.8px);
+}
+
+[data-mode='listening'] .badge .bar-2 {
+  transform: scaleY(calc(0.75 + var(--lvl, 0) * 0.4));
+}
+
+[data-mode='listening'] .badge .bar-1,
+[data-mode='listening'] .badge .bar-3 {
+  transform: scaleY(calc(0.8 + var(--lvl, 0) * 0.6));
 }
 
 /* Thinking: the head tilt of a dog working something out. */
@@ -296,7 +313,8 @@ body.snapshot .hud {
   color: var(--accent);
 }
 
-[data-mode='paused'] .eyebrow {
+[data-mode='paused'] .eyebrow,
+[data-mode='confirming'] .eyebrow {
   color: var(--warn);
 }
 
@@ -604,6 +622,50 @@ body.snapshot .hud {
 
 .steps .risk-notable.ok .ic {
   color: var(--warn);
+}
+
+/* The working card: finished steps, then the one under way. */
+.steps li.now {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.steps li.now .ic {
+  color: var(--accent);
+}
+
+.steps li.now .ic svg circle {
+  stroke-dasharray: 22 10;
+  transform-origin: 8px 8px;
+  animation: spin 0.9s linear infinite;
+}
+
+.steps li.now.waiting .ic {
+  color: var(--warn);
+}
+
+.steps li.now.waiting .ic svg circle {
+  stroke-dasharray: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .steps li.now .ic svg circle {
+    animation: none;
+  }
+}
+
+/* The task itself heads the working card. */
+.hud:not(.compact)[data-mode='thinking'] .headline,
+.hud:not(.compact)[data-mode='acting'] .headline,
+.hud:not(.compact)[data-mode='confirming'] .headline {
+  font-weight: 600;
+}
+
+/* An error with a fix: the fix and Dismiss sit under the text. */
+[data-mode='error'] .footer {
+  margin-top: 10px;
+  gap: 8px;
 }
 
 @keyframes rise {

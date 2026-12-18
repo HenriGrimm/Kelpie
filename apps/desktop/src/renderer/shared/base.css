@@ -15,6 +15,9 @@
   --accent-soft: rgba(214, 98, 36, 0.14);
   --accent-glow: rgba(232, 118, 52, 0.45);
   --accent-grad: linear-gradient(135deg, #f08a3c 0%, #d35e1f 55%, #b8461a 100%);
+  /* The mark's own colours: cream on Kelpie orange, as in the app icon. */
+  --mark-ground: #e8692a;
+  --mark-ink: #fff8f0;
   --on-accent: #fff;
 
   --text: rgba(20, 16, 12, 0.9);

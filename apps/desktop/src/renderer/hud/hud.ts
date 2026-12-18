@@ -3,9 +3,10 @@
  * file only renders, animates, measures its height and forwards the few
  * things the user can do here (type a task, answer, stop, click an action).
  *
- * Two shapes: a one-row pill while Kelpie listens, thinks and acts, and a
- * taller card only when there is something to read or answer (entry, asking,
- * paused, done, error).
+ * Two shapes: a one-row pill while Kelpie listens and before its first step,
+ * and a taller card when there is something to read or answer (entry,
+ * asking, paused, done, error) or steps to follow: once a task has taken a
+ * step, the card lists the recent ones and the one under way.
  */
 
 import './hud.css';
@@ -33,6 +34,8 @@ const wave = $('#wave') as HTMLCanvasElement;
 let view: HudView | null = null;
 let badgeKind = '';
 let lastAnnounce = '';
+/** The done view whose full step list the user opened ("Show 4 steps"). */
+let expandedKey = '';
 
 // ── Icons for steps ─────────────────────────────────────────────────────────
 
@@ -46,26 +49,45 @@ const STEP_ICON: Record<HudStep['outcome'], string> = {
 
 // ── Shape ───────────────────────────────────────────────────────────────────
 
+/** A task under way that has taken a step: the card that lists its steps. */
+function isWorking(v: HudView): boolean {
+  return (v.mode === 'thinking' || v.mode === 'acting' || v.mode === 'confirming') && v.steps.length > 0 && typeof v.steering !== 'string';
+}
+
 /** One-row pill: nothing to read beyond a line. */
 function isCompact(v: HudView): boolean {
   switch (v.mode) {
     case 'listening':
       return !v.detail;
     case 'transcribing':
+      return true;
     case 'thinking':
     case 'acting':
     case 'confirming':
-      return true;
+      return !isWorking(v);
     default:
       return false;
   }
 }
 
+/** Most steps the done card lists when opened. */
+const STEPS_OPEN = 6;
+
 /** How many recent steps to list; the pill lists none. */
 function stepsShown(v: HudView): number {
+  if (v.mode === 'done' && expandedKey === v.taskKey) return STEPS_OPEN;
   if (v.mode === 'done' && !v.ok) return 3;
   if (v.mode === 'paused') return 2;
+  if (isWorking(v)) return 3;
   return 0;
+}
+
+/** The step under way in the working card, after the finished ones. */
+function currentStep(v: HudView): string {
+  if (v.mode === 'confirming') return 'Waiting for your OK';
+  if (v.mode === 'thinking') return 'Working out the next step…';
+  const last = v.steps[v.steps.length - 1];
+  return v.headline && v.headline !== last?.text ? v.headline : '';
 }
 
 // ── Rendering ───────────────────────────────────────────────────────────────
@@ -86,6 +108,10 @@ function kbd(text: string, label?: string): HTMLElement {
 
 /** Eyebrow for the taller shape (the pill has none). */
 function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string } {
+  if (isWorking(v)) {
+    if (v.mode === 'confirming') return { text: 'Needs your OK', count: `step ${v.steps.length + 1}` };
+    return { text: 'Working', count: `step ${v.steps.length + (currentStep(v) ? 1 : 0)}` };
+  }
   switch (v.mode) {
     case 'listening':
       return { text: 'Listening', live: true };
@@ -96,7 +122,7 @@ function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string 
     case 'done':
       return { text: v.ok ? 'Done' : 'Couldn’t finish', count: v.meta || undefined };
     case 'error':
-      return { text: 'Something’s wrong' };
+      return { text: 'Something’s wrong', count: v.meta || undefined };
     case 'update':
       return { text: v.update?.phase === 'ready' ? 'Update ready' : 'Updating' };
     default:
@@ -116,6 +142,11 @@ function renderHeadline(v: HudView): void {
     // Words spoken over a running task: they steer it once said.
     if (v.steering) headline.append(h('span.run', null, `“${v.steering}”`, h('span.caret')));
     else headline.append(h('span.run.placeholder', null, 'Listening…'));
+    return;
+  }
+  if (isWorking(v)) {
+    // The task itself; its steps follow below.
+    headline.textContent = v.request || 'Working on it';
     return;
   }
   switch (v.mode) {
@@ -207,9 +238,6 @@ function renderTrail(v: HudView): void {
     );
   } else if (v.mode === 'thinking' || v.mode === 'acting' || v.mode === 'confirming' || v.mode === 'paused' || v.mode === 'transcribing') {
     trail.append(stopButton(v));
-  } else if (v.mode === 'error' && v.action) {
-    const id = v.action.id;
-    trail.append(h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id }) }, v.action.label));
   } else if (v.mode === 'update' && v.update?.phase === 'ready') {
     trail.append(
       h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-later' }) }, 'Later'),
@@ -218,11 +246,14 @@ function renderTrail(v: HudView): void {
   }
 }
 
+const SPINNER = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>';
+
 function renderSteps(v: HudView): void {
-  const shown = v.steps.slice(-stepsShown(v));
-  const count = stepsShown(v) ? shown.length : 0;
-  stepsEl.classList.toggle('has', count > 0);
-  if (!count) {
+  const shown = stepsShown(v) ? v.steps.slice(-stepsShown(v)) : [];
+  const now = isWorking(v) ? currentStep(v) : '';
+  stepsEl.classList.toggle('has', shown.length > 0 || !!now);
+  stepsEl.classList.toggle('working', isWorking(v));
+  if (!shown.length && !now) {
     stepsEl.replaceChildren();
     return;
   }
@@ -234,7 +265,7 @@ function renderSteps(v: HudView): void {
   const frag = document.createDocumentFragment();
   shown.forEach((s, i) => {
     const key = `${v.taskKey}:${s.index}:${s.outcome}`;
-    const latest = i === shown.length - 1 && v.mode !== 'done';
+    const latest = i === shown.length - 1 && v.mode !== 'done' && !now;
     let li = existing.get(key) as HTMLElement | undefined;
     if (!li) {
       li = h(
@@ -247,12 +278,42 @@ function renderSteps(v: HudView): void {
     li.classList.toggle('latest', latest);
     frag.append(li);
   });
+  if (now) {
+    const key = `${v.taskKey}:now`;
+    let li = existing.get(key) as HTMLElement | undefined;
+    if (!li) li = h('li.now', { 'data-key': key }, h('span.ic.spin', { html: SPINNER, 'aria-hidden': 'true' }), h('span.t'));
+    li.querySelector('.t')!.textContent = now;
+    li.classList.toggle('waiting', v.mode === 'confirming');
+    frag.append(li);
+  }
   stepsEl.replaceChildren(frag);
 }
 
 function renderFooter(v: HudView): void {
   footer.replaceChildren();
-  if (v.mode === 'entry') {
+  if (v.mode === 'error' && v.action) {
+    // A problem with a fix stays until it's fixed or dismissed.
+    const id = v.action.id;
+    footer.append(
+      h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id }) }, v.action.label),
+      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.close' }) }, 'Dismiss'),
+    );
+  } else if (v.mode === 'acting' && isWorking(v)) {
+    footer.append(h('span', null, 'Move the mouse or type to take over'));
+  } else if (v.mode === 'done' && v.steps.length) {
+    // A finished task keeps its steps one click away.
+    const n = v.steps.length;
+    const listed = Math.min(n, stepsShown(v));
+    if (listed < n && expandedKey !== v.taskKey) {
+      const open = () => {
+        expandedKey = v.taskKey;
+        if (view) render(view);
+      };
+      footer.append(h('button.linkish', { type: 'button', onclick: open }, listed ? 'Show more steps' : n === 1 ? 'Show the step' : `Show ${n} steps`));
+    } else if (listed < n) {
+      footer.append(h('span', null, `and ${n - listed} earlier`));
+    }
+  } else if (v.mode === 'entry') {
     footer.append(
       h('span', null, kbd('↩', 'Return'), 'Run'),
       h('span', null, kbd('esc', 'Escape'), 'Close'),

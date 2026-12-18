@@ -1,6 +1,6 @@
 /** Human wording for core status, shared by Settings and Onboarding. */
 
-import type { CoreStatus } from '@kelpie/protocol';
+import type { AutonomyLevel, CoreStatus } from '@kelpie/protocol';
 
 import type { AppState } from '../../shared/ipc.ts';
 import { isWindows } from '../../shared/platform.ts';
@@ -130,4 +130,26 @@ export function updateStatus(u: AppState['update'], now = Date.now()): { text: s
     default:
       return { text: 'Up to date', tone: 'ok', detail: u.lastCheckedAt ? `Checked ${ago(u.lastCheckedAt)}.` : u.automatic ? 'Kelpie checks shortly after it starts.' : 'Automatic checks are off.' };
   }
+}
+
+// ── Autonomy, in the same words in Settings and Onboarding ──────────────────
+
+export const AUTONOMY_OPTIONS: { value: AutonomyLevel; label: string; hint: string; badge?: string }[] = [
+  { value: 'ask', label: 'Ask first', hint: 'Gets on with ordinary steps. Waits for your OK before anything you may want back.' },
+  { value: 'auto', label: 'Auto', badge: 'Recommended', hint: 'Gets on with ordinary steps, gives you 3 seconds to stop changes, and waits for your OK on what can’t be undone.' },
+  { value: 'full', label: 'Full', hint: 'Never asks. Everything it does goes in the activity log.' },
+];
+
+/**
+ * What each level does, as the safety classifier decides it (core's
+ * safety/classify.ts `decide`): local steps always go ahead, notable ones ask
+ * (with a countdown under Auto), irreversible ones wait, the floor is never.
+ */
+export function AUTONOMY_ROWS(): { what: string; ask: string; auto: string; full: string }[] {
+  return [
+    { what: 'Type, click or open something', ask: 'Goes ahead', auto: 'Goes ahead', full: 'Goes ahead' },
+    { what: 'Change something you may want back, like moving files to the Trash', ask: 'Asks and waits', auto: 'Asks, then goes ahead after 3 s', full: 'Goes ahead' },
+    { what: 'Send, delete, pay or anything else that can’t be undone', ask: 'Asks and waits', auto: 'Asks and waits', full: 'Goes ahead' },
+    { what: isWindows() ? 'Touch passwords, Credential Manager or security settings' : 'Touch passwords, Keychain or security settings', ask: 'Never', auto: 'Never', full: 'Never' },
+  ];
 }

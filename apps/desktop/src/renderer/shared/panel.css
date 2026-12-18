@@ -50,16 +50,16 @@ body.snapshot .side {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: var(--accent-grad);
-  color: #fff;
+  background: var(--mark-ground);
+  color: var(--mark-ink);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.3) inset,
     0 2px 6px rgba(160, 60, 10, 0.28);
 }
 
 .brand .logo svg {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 .brand .logo path {
@@ -361,9 +361,37 @@ h2.group:first-child {
   background: #fff;
 }
 
+.segmented.cards {
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+}
+
+.segmented.cards label {
+  justify-content: flex-start;
+  height: 100%;
+  padding: 34px 12px 12px;
+}
+
+.segmented.cards label::before {
+  top: 12px;
+}
+
 .seg-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 550;
   color: var(--text);
+}
+
+.seg-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .seg-hint {

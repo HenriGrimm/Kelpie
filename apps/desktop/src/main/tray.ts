@@ -1,6 +1,12 @@
 /**
- * Menu bar item. A template icon (Kelpie's head) whose state shows idle,
- * listening (sound arcs) and working (an orbiting dot), and the menu.
+ * Menu bar item. A template icon (Kelpie's mark, a speech bubble with ears)
+ * whose state shows idle, the microphone open for the wake word (a dot under
+ * it), listening (a filled disc), working (an orbiting dot), paused and
+ * needing attention, and the menu.
+ *
+ * The menu leads with one status line: what Kelpie is doing, or the first
+ * thing that's wrong with a way to fix it (shared/problems.ts). Then the few
+ * things people reach for; everything else lives in Settings.
  *
  * On Windows it is a notification-area icon: the same shapes, tinted white or
  * black for the taskbar's theme (Windows has no template images), and a left
@@ -11,35 +17,38 @@ import fs from 'node:fs';
 
 import { Menu, Tray, nativeImage, nativeTheme, type MenuItemConstructorOptions, type NativeImage } from 'electron';
 
-import type { TierId } from '@kelpie/protocol';
-import { TIER_ORDER, TIERS, tiersUpTo, type AppState, type UpdateStatus } from '../shared/ipc.ts';
+import type { AppState, UpdateStatus } from '../shared/ipc.ts';
 import { formatCombo } from '../shared/hotkeys.ts';
 import { thisComputer } from '../shared/platform.ts';
+import { firstProblem, type ProblemFix } from '../shared/problems.ts';
 import { asset } from './paths.ts';
 import { scoped } from './log.ts';
 
 const log = scoped('tray');
 
-export type TrayMode = 'idle' | 'listening' | 'working' | 'paused' | 'attention';
+export type TrayMode = 'idle' | 'ambient' | 'listening' | 'working' | 'paused' | 'attention';
 
 export interface TrayActions {
   entry(): void;
+  talk(): void;
   stop(): void;
   resume(): void;
   pause(): void;
   settings(): void;
-  onboarding(): void;
   about(): void;
   quit(): void;
-  setLogin(on: boolean): void;
   setListening(on: boolean): void;
-  /** null: automatic (the best for this Mac). */
-  setProfile(tier: TierId | null): void;
-  restartCore(): void;
-  openLogs(): void;
+  fix(fix: ProblemFix): void;
   checkForUpdates(): void;
   restartToUpdate(): void;
   openReleaseNotes(): void;
+}
+
+/** What the menu needs beyond AppState. */
+export interface TrayContext {
+  task: { phase: string; request: string; step: number; now: string } | null;
+  /** The microphone is open for the wake word. */
+  ambient: boolean;
 }
 
 const WORK_FRAMES = 8;
@@ -140,6 +149,7 @@ export class KelpieTray {
   private loadImages(): void {
     this.images = {
       idle: load('tray-idle'),
+      ambient: load('tray-ambient'),
       listening: load('tray-listening'),
       paused: load('tray-paused'),
       attention: load('tray-attention'),
@@ -165,100 +175,75 @@ export class KelpieTray {
     if (img && !img.isEmpty()) this.tray.setImage(img);
   }
 
-  update(state: AppState, task: { phase: string; request: string } | null): void {
+  update(state: AppState, ctx: TrayContext): void {
     if (!this.tray) return;
-    const s = state.status;
-    const perms = s?.permissions;
-    const driverLabel: Record<string, string> = {
-      missing: 'Not installed',
-      not_registered: 'Not set up',
-      connecting: 'Connecting…',
-      connected: 'Connected',
-      error: 'Error',
-    };
-    const coreLabel: Record<string, string> = {
-      starting: 'Starting…',
-      up: 'Running',
-      restarting: 'Restarting…',
-      failed: 'Stopped (crashed)',
-      missing: 'Not built',
-      mock: 'Demo mode',
-    };
-    const modelState = (() => {
-      if (!s || s.models.length === 0) return 'Unknown';
-      const states = s.models.map((m) => m.state);
-      if (states.includes('error')) return 'Error';
-      if (states.includes('downloading')) return 'Downloading…';
-      if (states.includes('loading')) return 'Loading…';
-      if (states.includes('absent')) return 'Not downloaded';
-      if (states.every((x) => x === 'warm')) return 'Ready';
-      return 'Ready (cold)';
-    })();
-    const yes = (b: boolean | undefined) => (b ? 'Allowed' : 'Not allowed');
+    const task = ctx.task && ctx.task.phase !== 'idle' ? ctx.task : null;
     const paused = task?.phase === 'paused';
-    const busy = !!task && task.phase !== 'idle';
-    const entry = formatCombo(state.prefs.entryHotkey);
+    const combo = (c: string) => `\t${formatCombo(c)}`;
+    const problem = task ? null : firstProblem(state);
 
-    const status: MenuItemConstructorOptions[] = [
-      { label: `Engine: ${coreLabel[state.core.state] ?? state.core.state}`, enabled: false },
-      { label: `Driver: ${s ? (driverLabel[s.driver] ?? s.driver) : '—'}`, enabled: false },
-      // Windows has no Accessibility or Screen Recording grants.
-      ...(IS_WIN
-        ? []
-        : [
-            { label: `Accessibility: ${perms ? yes(perms.accessibility) : '—'}`, enabled: false },
-            { label: `Screen Recording: ${perms ? yes(perms.screenRecording) : '—'}`, enabled: false },
-          ]),
-      { label: `Microphone: ${state.microphone === 'granted' ? 'Allowed' : state.microphone === 'not-determined' ? 'Not asked yet' : 'Not allowed'}`, enabled: false },
-      { label: `Models: ${modelState}`, enabled: false },
-    ];
-    if (state.core.state === 'failed' || state.core.state === 'restarting') {
-      status.push({ label: 'Restart Engine', click: () => this.actions.restartCore() });
+    const head: MenuItemConstructorOptions[] = [];
+    if (task) {
+      const sub = paused
+        ? 'Paused while you work'
+        : task.phase === 'confirming'
+          ? 'Waiting for your OK'
+          : task.step > 0
+            ? `Step ${task.step} · ${task.now}`
+            : 'Working out what to do…';
+      head.push(...line(truncate(task.request || 'Working', 40), truncate(sub, 46)));
+    } else if (problem) {
+      head.push(...line(problem.title, problem.detail), { label: problem.fixLabel, click: () => this.actions.fix(problem.fix) });
+    } else {
+      head.push(...line(...this.idleLine(state, ctx.ambient)));
     }
 
+    const listen: MenuItemConstructorOptions = {
+      label: 'Always Listening',
+      type: 'checkbox',
+      checked: state.settings.alwaysListening,
+      toolTip: `Keep the microphone on so you can just say “${truncate(state.settings.wakeWord, 24)}”. Speech stays on ${thisComputer()}.`,
+      click: (item) => this.actions.setListening(item.checked),
+    };
+    const updates = this.updateItems(state.update).filter(() => !task || state.update.state === 'ready' || state.update.state === 'downloading');
+
     const template: MenuItemConstructorOptions[] = [
-      { label: `Do something…\t${entry}`, click: () => this.actions.entry() },
-      {
-        label: `Listen for “${truncate(state.settings.wakeWord, 24)}”`,
-        type: 'checkbox',
-        checked: state.settings.alwaysListening,
-        toolTip: `Keep the microphone on so you can just say the name. Speech stays on ${thisComputer()}.`,
-        click: (item) => this.actions.setListening(item.checked),
-      },
-      {
-        label: `Profile: ${TIERS[state.status?.tier ?? state.detectedTier].name}`,
-        submenu: [
-          { label: `Automatic (${TIERS[state.detectedTier].name})`, type: 'radio', checked: !state.settings.tierOverride, click: () => this.actions.setProfile(null) },
-          { type: 'separator' },
-          ...TIER_ORDER.map((t): MenuItemConstructorOptions => {
-            const ok = tiersUpTo(state.detectedTier).includes(t);
-            return { label: ok ? `${TIERS[t].name} · ${TIERS[t].download}` : `${TIERS[t].name} · needs ${TIERS[t].ram}`, type: 'radio', enabled: ok, checked: state.settings.tierOverride === t, click: () => this.actions.setProfile(t) };
-          }),
-        ],
-      },
-      ...(busy ? [{ label: `Now: ${truncate(task!.request || task!.phase, 42)}`, enabled: false } as MenuItemConstructorOptions] : []),
-      { label: `Stop\t${formatCombo(state.settings.stopHotkey)}`, enabled: busy, click: () => this.actions.stop() },
-      paused
-        ? { label: `Resume\t${formatCombo(state.settings.pushToTalk)}`, click: () => this.actions.resume() }
-        : { label: 'Pause', enabled: busy, toolTip: 'Moving the mouse or typing also pauses Kelpie.', click: () => this.actions.pause() },
+      ...head,
       { type: 'separator' },
-      { label: 'Status', enabled: false },
-      ...status,
+      ...(task
+        ? [
+            { label: `Stop${combo(state.settings.stopHotkey)}`, click: () => this.actions.stop() },
+            paused
+              ? { label: `Resume${combo(state.settings.pushToTalk)}`, click: () => this.actions.resume() }
+              : { label: 'Pause', ...sub('Moving the mouse or typing also pauses'), toolTip: 'Moving the mouse or typing also pauses Kelpie.', click: () => this.actions.pause() },
+            { type: 'separator' },
+          ] as MenuItemConstructorOptions[]
+        : []),
+      { label: `Do Something…${combo(state.prefs.entryHotkey)}`, click: () => this.actions.entry() },
+      ...(task ? [] : [{ label: `Talk to Kelpie${combo(state.settings.pushToTalk)}`, click: () => this.actions.talk() } as MenuItemConstructorOptions]),
+      { type: 'separator' },
+      listen,
       { type: 'separator' },
       { label: 'Settings…', ...(IS_WIN ? {} : { accelerator: 'Command+,' }), click: () => this.actions.settings() },
-      ...(state.settings.onboarded ? [] : [{ label: 'Finish Setup…', click: () => this.actions.onboarding() } as MenuItemConstructorOptions]),
-      { label: 'Open at Login', type: 'checkbox', checked: state.openAtLogin, click: (item) => this.actions.setLogin(item.checked) },
-      { label: 'Open Logs', click: () => this.actions.openLogs() },
-      { type: 'separator' },
+      ...updates,
       { label: 'About Kelpie', click: () => this.actions.about() },
-      { label: `Version ${state.version}${state.mock ? ' (demo)' : ''}`, enabled: false },
-      ...this.updateItems(state.update),
       { type: 'separator' },
       { label: 'Quit Kelpie', ...(IS_WIN ? {} : { accelerator: 'Command+Q' }), click: () => this.actions.quit() },
     ];
     this.tray.setContextMenu(Menu.buildFromTemplate(template));
-    const tip = busy ? `Kelpie: ${task!.request || task!.phase}` : 'Kelpie';
-    this.tray.setToolTip(tip);
+    this.tray.setToolTip(task ? `Kelpie: ${task.request || 'working'}` : problem ? `Kelpie: ${problem.title}` : 'Kelpie');
+  }
+
+  /** The status line when nothing is wrong and no task runs. */
+  private idleLine(state: AppState, ambient: boolean): [string, string] {
+    const core = state.core.state;
+    if (core === 'starting') return ['Kelpie is starting…', ''];
+    if (core === 'restarting') return ['Restarting Kelpie’s engine…', ''];
+    if (core === 'mock') return ['Kelpie is in demo mode', 'Nothing you ask is done for real'];
+    const downloading = state.status?.models.find((m) => m.state === 'downloading');
+    if (downloading) return ['Getting Kelpie’s models ready…', downloading.detail ?? downloading.name];
+    if (ambient) return [`Listening for “${truncate(state.settings.wakeWord, 24)}”`, `Speech stays on ${thisComputer()}`];
+    return ['Kelpie is ready', 'The microphone is off until you talk to Kelpie'];
   }
 
   /** Check for Updates…, or where an update stands, and Restart to Update once it's ready. */
@@ -290,6 +275,20 @@ export class KelpieTray {
     this.tray?.destroy();
     this.tray = null;
   }
+}
+
+/**
+ * A status line: a title with a second, smaller line. macOS 14.4+ shows a
+ * menu item's sublabel under it; Windows has none, so the detail gets a row.
+ */
+function line(title: string, detail: string): MenuItemConstructorOptions[] {
+  if (!detail) return [{ label: title, enabled: false }];
+  if (IS_WIN) return [{ label: title, enabled: false }, { label: detail, enabled: false }];
+  return [{ label: title, sublabel: detail, enabled: false }];
+}
+
+function sub(detail: string): Pick<MenuItemConstructorOptions, 'sublabel'> {
+  return IS_WIN ? {} : { sublabel: detail };
 }
 
 function truncate(s: string, n: number): string {

@@ -15,7 +15,7 @@ import { PRACTICE_APP, type PracticeView, practicePhrase } from '../../shared/pr
 import { $, announce, h, isCloseShortcut, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
-import { driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
+import { AUTONOMY_OPTIONS, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
 
 const side = $('#side');
 const stage = $('#stage');
@@ -66,7 +66,7 @@ const ALL_STEPS: Step[] = [
           null,
           h('li', null, h('span.ic', { html: ICON.local }), h('div', null, h('b', null, `Everything stays on ${thisComputer()}`), h('span', null, 'Speech, screens and models run locally. Nothing is uploaded unless you add a computer of your own.'))),
           h('li', null, h('span.ic', { html: ICON.account }), h('div', null, h('b', null, 'No account, no telemetry'), h('span', null, 'There’s nothing to sign up for, and Kelpie doesn’t phone home.'))),
-          h('li', null, h('span.ic', { html: ICON.control }), h('div', null, h('b', null, 'It asks before anything you can’t undo'), h('span', null, 'Sending, deleting and paying always wait for your OK, with the details on a card.'))),
+          h('li', null, h('span.ic', { html: ICON.control }), h('div', null, h('b', null, 'It asks before anything you can’t undo'), h('span', null, 'Sending, deleting and paying wait for your OK, with the details on a card, unless you choose Full autonomy.'))),
           h('li', null, h('span.ic', { html: ICON.stop }), h('div', null, h('b', null, 'You can always take over'), h('span', null, 'Touch the mouse or keyboard and Kelpie pauses. A shortcut stops it at once.'))),
         ),
       ),
@@ -326,12 +326,8 @@ const ALL_STEPS: Step[] = [
       const autonomy = segmented({
         label: 'How much Kelpie does on its own',
         value: s.settings.autonomy,
-        options: [
-          { value: 'ask', label: 'Ask first' },
-          { value: 'auto', label: 'Auto' },
-          { value: 'full', label: 'Full' },
-        ],
-        hint: 'Auto goes ahead with safe steps and asks before notable changes. Sending, deleting and paying always need your OK.',
+        options: AUTONOMY_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+        hint: 'Auto gets on with ordinary steps, gives you 3 seconds to stop changes, and waits for your OK on what can’t be undone. Full never asks.',
         onChange: (v) => kelpie.send({ type: 'settings.set', patch: { autonomy: v } }),
       });
       const deny = denyList({ value: s.settings.denyApps, onChange: (ids) => kelpie.send({ type: 'settings.set', patch: { denyApps: ids } }) });

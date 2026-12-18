@@ -37,12 +37,14 @@ export function segmented<T extends string>(opts: {
   label: string;
   hint?: string;
   value: T;
-  options: { value: T; label: string; hint?: string }[];
+  options: { value: T; label: string; hint?: string; badge?: string }[];
   onChange: (value: T) => void;
+  /** Stacked choices with hints; `cards` puts them side by side. */
   vertical?: boolean;
+  cards?: boolean;
 }): { el: HTMLElement; set: (v: T) => void } {
   const name = uid('seg');
-  const group = h('div.segmented', { role: 'radiogroup', 'aria-label': opts.label, class: opts.vertical ? 'vertical' : '' });
+  const group = h('div.segmented', { role: 'radiogroup', 'aria-label': opts.label, class: opts.cards ? 'vertical cards' : opts.vertical ? 'vertical' : '' });
   const inputs: HTMLInputElement[] = [];
   for (const o of opts.options) {
     const id = uid('opt');
@@ -52,7 +54,7 @@ export function segmented<T extends string>(opts: {
       if (input.checked) opts.onChange(o.value);
     });
     inputs.push(input);
-    group.append(input, h('label', { for: id }, h('span.seg-title', null, o.label), o.hint ? h('span.seg-hint', null, o.hint) : null));
+    group.append(input, h('label', { for: id }, h('span.seg-title', null, o.label, o.badge ? h('span.seg-badge', null, o.badge) : null), o.hint ? h('span.seg-hint', null, o.hint) : null));
   }
   const el = h('div.field', null, h('div.field-head', null, h('div.field-label', null, opts.label), opts.hint ? h('div.hint', null, opts.hint) : null), group);
   return {

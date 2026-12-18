@@ -1,6 +1,7 @@
 /**
- * Settings: every field of core's Settings, the app's own shortcut, and live
- * status (engine, driver, permissions, models, tier) with fixes.
+ * Settings: every field of core's Settings, the app's own preferences, and
+ * Permissions: what Kelpie needs from the OS and whether its parts are
+ * running, led by the first thing that's wrong (shared/problems.ts).
  */
 
 import './settings.css';
@@ -9,12 +10,13 @@ import type { Settings, TierId } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
-import { isWindows, thisComputer } from '../../shared/platform.ts';
+import { isWindows, osSettingsName, thisComputer } from '../../shared/platform.ts';
 import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
 import { $, h, isCloseShortcut, kelpie } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
-import { coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES, updateStatus } from '../shared/status.ts';
+import { firstProblem, type Problem } from '../../shared/problems.ts';
+import { AUTONOMY_OPTIONS, AUTONOMY_ROWS, coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES, updateStatus } from '../shared/status.ts';
 
 interface Section {
   id: string;
@@ -33,7 +35,8 @@ const ICONS = {
   shortcuts: '<svg viewBox="0 0 16 16"><rect x="1.8" y="4" width="12.4" height="8.4" rx="1.8"/><path d="M4.5 6.6h.01M7 6.6h.01M9.5 6.6h.01M12 6.6h.01M5 9.6h6"/></svg>',
   privacy: '<svg viewBox="0 0 16 16"><path d="M8 1.8 13.2 3.8v3.8c0 3.2-2.2 5.6-5.2 6.7-3-1.1-5.2-3.5-5.2-6.7V3.8Z"/><path d="m5.8 8 1.6 1.6L10.4 6.4"/></svg>',
   models: '<svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6 1.8V4M10 1.8V4M6 12v2.2M10 12v2.2M1.8 6H4M1.8 10H4M12 6h2.2M12 10h2.2"/></svg>',
-  status: '<svg viewBox="0 0 16 16"><path d="M1.8 8.4h2.6l1.8-4.6 3.4 8.4 1.8-3.8h2.8"/></svg>',
+  voice: '<svg viewBox="0 0 16 16"><rect x="5.6" y="1.8" width="4.8" height="8" rx="2.4"/><path d="M3.2 7.6a4.8 4.8 0 0 0 9.6 0M8 12.4v1.8"/></svg>',
+  permissions: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="m5.4 8.1 1.8 1.8 3.5-3.7"/></svg>',
 };
 
 function set(patch: Partial<Settings>): void {
@@ -46,22 +49,29 @@ function group(title: string, ...children: (HTMLElement | null)[]): HTMLElement[
 
 // ── General ─────────────────────────────────────────────────────────────────
 
+/** What each autonomy level does, row by row (the classifier's rules, in words). */
+function autonomyTable(): HTMLElement {
+  const cell = (text: string) => h('td', { class: text === 'Goes ahead' ? 'go' : text === 'Never' ? 'never' : 'asks' }, text);
+  return h(
+    'table.compare',
+    null,
+    h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'When Kelpie is about to…'), ...AUTONOMY_OPTIONS.map((o) => h('th', { scope: 'col' }, o.label)))),
+    h('tbody', null, ...AUTONOMY_ROWS().map((r) => h('tr', null, h('th', { scope: 'row' }, r.what), cell(r.ask), cell(r.auto), cell(r.full)))),
+  );
+}
+
 function general(): { el: HTMLElement; update: (s: AppState) => void } {
   const s = state!;
   const autonomy = segmented({
     label: 'How much Kelpie does on its own',
     value: s.settings.autonomy,
-    vertical: true,
-    options: [
-      { value: 'ask', label: 'Ask', hint: 'Shows a card before anything that changes something.' },
-      { value: 'auto', label: 'Auto (recommended)', hint: 'Goes ahead with safe steps. Asks before notable changes, sending, deleting or paying.' },
-      { value: 'full', label: 'Full', hint: 'Never asks. Sends, deletes and pays on its own; everything is in the activity log. It still refuses passwords and security settings.' },
-    ],
+    cards: true,
+    options: AUTONOMY_OPTIONS.map((o) => ({ ...o })),
     onChange: (v) => set({ autonomy: v }),
   });
   const speed = segmented({
     label: 'Speed',
-    hint: 'Deliberate looks twice before acting; Fast batches steps.',
+    hint: 'Deliberate looks twice before acting. Fast batches steps together.',
     value: s.settings.speed,
     options: [
       { value: 'deliberate', label: 'Deliberate' },
@@ -70,6 +80,55 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     ],
     onChange: (v) => set({ speed: v }),
   });
+  const cursor = toggle({ label: 'Show Kelpie’s cursor', hint: 'Kelpie’s own pointer glides to what it’s about to click. It never moves yours.', checked: s.settings.showAgentCursor, onChange: (on) => set({ showAgentCursor: on }) });
+  const login = toggle({ label: 'Open at login', checked: s.openAtLogin, onChange: (on) => kelpie.send({ type: 'login.set', on }) });
+  const autoUpdate = toggle({
+    label: 'Check for updates automatically',
+    hint: `Asks GitHub for new releases when Kelpie starts and every few hours. Nothing about you or ${thisComputer()} is sent. Updates download in the background and install when Kelpie restarts; with this off, Kelpie checks only when you ask.`,
+    checked: s.prefs.autoUpdate,
+    onChange: (on) => kelpie.send({ type: 'prefs.set', patch: { autoUpdate: on } }),
+  });
+  const updateRow = h('div.row.status-row');
+  const drawUpdate = (st: AppState): void => {
+    const u = st.update;
+    const info = updateStatus(u);
+    const btn = (text: string, onclick: () => void, disabled = false) => h('button.btn', { type: 'button', onclick, ...(disabled ? { disabled: 'true' } : {}) }, text);
+    const actions: HTMLElement[] = [];
+    if (u.version && (u.state === 'downloading' || u.state === 'ready')) actions.push(btn('What’s New', () => kelpie.send({ type: 'update.notes' })));
+    if (u.state === 'ready') actions.push(btn(u.installQueued ? 'Cancel Restart' : 'Restart to Update', () => kelpie.send({ type: 'update.install' })));
+    else if (u.state !== 'unsupported') actions.push(btn('Check Now', () => kelpie.send({ type: 'update.check' }), u.state === 'checking' || u.state === 'downloading'));
+    updateRow.replaceChildren(
+      h('div.row-text', null, h('div.label', null, `Kelpie ${st.version}`), h('div.hint', { role: 'status' }, info.detail)),
+      h('div.actions', null, ...actions, pill(info.text, info.tone)),
+    );
+  };
+  const el = h(
+    'div',
+    null,
+    h('h1.title', null, 'General'),
+    h('p.lede', null, `Kelpie works in your apps the way you would, on ${thisComputer()} only.`),
+    h('div.box.pad', null, autonomy.el),
+    autonomyTable(),
+    ...group('While Kelpie works', speed.el, cursor.el),
+    ...group('Startup and updates', login.el, autoUpdate.el, updateRow),
+  );
+  return {
+    el,
+    update: (st) => {
+      autonomy.set(st.settings.autonomy);
+      speed.set(st.settings.speed);
+      cursor.set(st.settings.showAgentCursor);
+      login.set(st.openAtLogin);
+      autoUpdate.set(st.prefs.autoUpdate);
+      drawUpdate(st);
+    },
+  };
+}
+
+// ── Voice ───────────────────────────────────────────────────────────────────
+
+function voice(): { el: HTMLElement; update: (s: AppState) => void } {
+  const s = state!;
   const listen = toggle({
     label: 'Always listening',
     hint: `The microphone stays on and Kelpie answers to its name. Speech is transcribed on ${thisComputer()} and never saved; anything not addressed to Kelpie is dropped.`,
@@ -92,58 +151,31 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
   });
   const wakeHintText = (n: string): string => `Start with it: “${n}, open Safari” or “Hey ${n} … ”. Pause when you’re done; there’s no button to press. A short, distinctive name works best.`;
   const wakeHint = h('div.hint', null, wakeHintText(s.settings.wakeWord));
-  const wake = h(
+  const wake = h('div.row', null, h('div.row-text', null, h('div.label', null, 'Name'), wakeHint), wakeInput);
+  const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice when a task ends.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
+  const talkKey = h('kbd');
+  const talk = h(
     'div.row',
     null,
-    h('div.row-text', null, h('div.label', null, 'Name'), wakeHint),
-    wakeInput,
+    h('div.row-text', null, h('div.label', null, 'Talk shortcut'), h('div.hint', null, 'Talk without saying the name. A pause sends; press again to send right away.')),
+    h('div.actions', null, talkKey, h('button.btn', { type: 'button', onclick: () => navigate('shortcuts') }, 'Change…')),
   );
-  const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
-  const cursor = toggle({ label: 'Show Kelpie’s cursor', hint: 'Kelpie’s own pointer glides to what it’s about to click. It never moves yours.', checked: s.settings.showAgentCursor, onChange: (on) => set({ showAgentCursor: on }) });
-  const login = toggle({ label: 'Open at login', checked: s.openAtLogin, onChange: (on) => kelpie.send({ type: 'login.set', on }) });
-  const autoUpdate = toggle({
-    label: 'Check for updates automatically',
-    hint: `Kelpie asks GitHub for new releases when it starts and every few hours, and sends nothing about you or ${thisComputer()}. Updates download in the background and install when Kelpie restarts. Turn this off and Kelpie only checks when you ask.`,
-    checked: s.prefs.autoUpdate,
-    onChange: (on) => kelpie.send({ type: 'prefs.set', patch: { autoUpdate: on } }),
-  });
-  const updateRow = h('div.row.status-row');
-  const drawUpdate = (st: AppState): void => {
-    const u = st.update;
-    const info = updateStatus(u);
-    const btn = (text: string, onclick: () => void, disabled = false) => h('button.btn', { type: 'button', onclick, ...(disabled ? { disabled: 'true' } : {}) }, text);
-    const actions: HTMLElement[] = [];
-    if (u.version && (u.state === 'downloading' || u.state === 'ready')) actions.push(btn('What’s New', () => kelpie.send({ type: 'update.notes' })));
-    if (u.state === 'ready') actions.push(btn(u.installQueued ? 'Cancel Restart' : 'Restart to Update', () => kelpie.send({ type: 'update.install' })));
-    else if (u.state !== 'unsupported') actions.push(btn('Check Now', () => kelpie.send({ type: 'update.check' }), u.state === 'checking' || u.state === 'downloading'));
-    updateRow.replaceChildren(
-      h('div.row-text', null, h('div.label', null, `Kelpie ${st.version}`), h('div.hint', { role: 'status' }, info.detail)),
-      h('div.actions', null, ...actions, pill(info.text, info.tone)),
-    );
-  };
   const el = h(
     'div',
     null,
-    h('h1.title', null, 'General'),
-    h('p.lede', null, `Kelpie works in your apps the way you would, on ${thisComputer()} only. These choices change how often it checks with you.`),
-    ...group('Autonomy', autonomy.el),
-    ...group('Voice', listen.el, wake),
-    ...group('Behavior', speed.el, speak.el, cursor.el, login.el),
-    ...group('Updates', autoUpdate.el, updateRow),
+    h('h1.title', null, 'Voice'),
+    h('p.lede', null, `Talk to Kelpie by name or with a shortcut. Everything you say is understood on ${thisComputer()}.`),
+    ...group('Listening', listen.el, wake),
+    ...group('Talking', talk, speak.el),
   );
   return {
     el,
     update: (st) => {
-      autonomy.set(st.settings.autonomy);
-      speed.set(st.settings.speed);
       listen.set(st.settings.alwaysListening);
       if (document.activeElement !== wakeInput) wakeInput.value = st.settings.wakeWord;
       wakeHint.textContent = wakeHintText(st.settings.wakeWord);
       speak.set(st.settings.speakResults);
-      cursor.set(st.settings.showAgentCursor);
-      login.set(st.openAtLogin);
-      autoUpdate.set(st.prefs.autoUpdate);
-      drawUpdate(st);
+      talkKey.textContent = formatCombo(st.settings.pushToTalk);
     },
   };
 }
@@ -189,7 +221,7 @@ function shortcuts(): { el: HTMLElement; update: (s: AppState) => void } {
   };
 }
 
-// ── Privacy & Safety ────────────────────────────────────────────────────────
+// ── Safety & Privacy ────────────────────────────────────────────────────────
 
 function schemeEditor(value: string[], onChange: (v: string[]) => void): { el: HTMLElement; set: (v: string[]) => void } {
   let list = [...value];
@@ -257,7 +289,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
   const el = h(
     'div',
     null,
-    h('h1.title', null, 'Privacy & Safety'),
+    h('h1.title', null, 'Safety & Privacy'),
     h('p.lede', null, `Nothing leaves ${thisComputer()} unless you set up a model on another computer. Kelpie’s safety checks are rules, not model guesses.`),
     h('h2.group', null, 'Always off limits'),
     h(
@@ -412,34 +444,62 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   };
 }
 
-// ── Status ──────────────────────────────────────────────────────────────────
+// ── Permissions ─────────────────────────────────────────────────────────────
 
-function status(): { el: HTMLElement; update: (s: AppState) => void } {
-  const box = h('div.box');
+/** Do what a problem's fix says, from this window. */
+function fix(p: Problem): void {
+  if (p.fix.kind === 'restart-core') kelpie.send({ type: 'core.restart' });
+  else if (p.fix.kind === 'onboarding') kelpie.send({ type: 'onboarding.open' });
+  else if (p.fix.section !== 'permissions') navigate(p.fix.section);
+  else if (p.id === 'screen-recording') kelpie.send({ type: 'permissions.request', kind: 'screenRecording' });
+  else if (p.id === 'accessibility') kelpie.send({ type: 'permissions.request', kind: 'accessibility' });
+  else if (p.id === 'microphone') kelpie.send({ type: 'open.privacy', pane: 'microphone' });
+  else if (p.id === 'driver') kelpie.send({ type: 'driver.install' });
+}
+
+/** The banner's button: the fix itself, since this page is already Settings. */
+function fixHere(p: Problem): string {
+  if (p.fix.kind !== 'settings') return p.fixLabel;
+  if (p.fix.section === 'models') return 'Open Models';
+  if (p.id === 'driver') return 'Set Up';
+  return `Open ${osSettingsName()}`;
+}
+
+function permissions(): { el: HTMLElement; update: (s: AppState) => void } {
+  const banner = h('div.banner', { role: 'status' });
+  const osBox = h('div.box');
+  const parts = h('div.box');
+  const copy = h(
+    'button.btn',
+    {
+      type: 'button',
+      onclick: (e: Event) => {
+        kelpie.send({ type: 'diagnostics.copy' });
+        const b = e.currentTarget as HTMLButtonElement;
+        b.textContent = 'Copied';
+        window.setTimeout(() => (b.textContent = 'Copy Diagnostics'), 1400);
+      },
+    },
+    'Copy Diagnostics',
+  );
   const el = h(
     'div',
     null,
-    h('h1.title', null, 'Status'),
-    h('p.lede', null, isWindows() ? 'KelpieDriver is the small helper that reads and uses your apps’ controls. Kelpie’s engine starts it; there are no permissions to give.' : 'KelpieDriver is the small helper that uses Accessibility and Screen Recording. System Settings lists it under “Kelpie”, so that’s the switch to turn on.'),
-    box,
+    h('h1.title', null, 'Permissions'),
+    h('p.lede', null, `What Kelpie needs from ${isWindows() ? 'Windows' : 'macOS'}, and whether it has it.`),
+    banner,
+    h('h2.group', null, isWindows() ? 'Windows permissions' : 'macOS permissions'),
+    osBox,
+    isWindows() ? null : h('p.foot-hint', null, 'System Settings lists Kelpie’s helper as “Kelpie”, so that’s the switch to turn on.'),
+    h('h2.group', null, `Kelpie on ${thisComputer()}`),
+    parts,
+    h('h2.group', null, 'Troubleshooting'),
     h(
-      'div.button-row',
+      'div.button-row.flush',
       null,
-      h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'open.logs' }) }, 'Open Logs'),
-      h(
-        'button.btn',
-        {
-          type: 'button',
-          onclick: (e: Event) => {
-            kelpie.send({ type: 'diagnostics.copy' });
-            const b = e.currentTarget as HTMLButtonElement;
-            b.textContent = 'Copied';
-            window.setTimeout(() => (b.textContent = 'Copy Diagnostics'), 1400);
-          },
-        },
-        'Copy Diagnostics',
-      ),
       h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'core.restart' }) }, 'Restart Engine'),
+      copy,
+      h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'open.logs' }) }, 'Open Logs'),
       h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'onboarding.open' }) }, 'Run Setup Again'),
     ),
   );
@@ -450,26 +510,46 @@ function status(): { el: HTMLElement; update: (s: AppState) => void } {
     el,
     update: (st) => {
       const s = st.status;
+      const problem = firstProblem(st);
+      banner.hidden = !problem;
+      if (problem) {
+        banner.replaceChildren(
+          h('div.banner-text', null, h('b', null, problem.title), h('span', null, problem.detail)),
+          h('button.btn.primary', { type: 'button', onclick: () => fix(problem) }, fixHere(problem)),
+        );
+      }
       const core = coreStatusText(st);
       const drv = driverStatus(s, st);
       const ax = grantStatus(s?.permissions?.accessibility);
       const sr = grantStatus(s?.permissions?.screenRecording);
       const mic = micStatus(st.microphone);
-      const voice = s?.voice === 'ready' ? { text: 'Ready', tone: 'ok' as const } : s?.voice === 'error' ? { text: 'Error', tone: 'bad' as const } : { text: 'Not installed', tone: 'idle' as const };
-      const tier = s?.tier ?? st.detectedTier;
-      box.replaceChildren(
-        row('Kelpie’s engine', st.core.detail ?? `Version ${st.version}`, pill(core.text, core.tone), st.core.state === 'failed' ? btn('Restart', () => kelpie.send({ type: 'core.restart' })) : null),
-        row('KelpieDriver', drv.detail, pill(drv.text, drv.tone), s && s.driver !== 'connected' && s.driver !== 'connecting' ? btn('Set Up', () => kelpie.send({ type: 'driver.install' })) : null),
+      osBox.replaceChildren(
         // Windows has no Accessibility or Screen Recording grants.
         ...(isWindows()
           ? []
           : [
-              row('Accessibility', 'Lets KelpieDriver read and press controls.', pill(ax.text, ax.tone), s?.permissions && !s.permissions.accessibility ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'accessibility' })) : null),
-              row('Screen Recording', 'Lets KelpieDriver see the window it’s working in.', pill(sr.text, sr.tone), s?.permissions && !s.permissions.screenRecording ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'screenRecording' })) : null),
+              row('Screen Recording', 'Lets Kelpie see the window it’s working in.', pill(sr.text, sr.tone), s?.permissions && !s.permissions.screenRecording ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'screenRecording' })) : null),
+              row('Accessibility', 'Lets Kelpie read and press buttons in other apps.', pill(ax.text, ax.tone), s?.permissions && !s.permissions.accessibility ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'accessibility' })) : null),
             ]),
-        row('Microphone', 'Always on while “Always listening” is on; otherwise only after you press the talk shortcut.', pill(mic.text, mic.tone), st.microphone === 'not-determined' ? btn('Allow…', () => kelpie.send({ type: 'mic.request' })) : st.microphone === 'denied' ? btn('Open Settings', () => kelpie.send({ type: 'open.privacy', pane: 'microphone' })) : null),
-        row('Speech recognition', '', pill(voice.text, voice.tone)),
-        row('Profile', `${st.memGB} GB memory`, pill(TIERS[tier].name, 'idle')),
+        row('Microphone', 'On all the time while Always Listening is on. Otherwise only after the talk shortcut.', pill(mic.text, mic.tone), st.microphone === 'not-determined' ? btn('Allow…', () => kelpie.send({ type: 'mic.request' })) : st.microphone === 'denied' ? btn(`Open ${osSettingsName()}`, () => kelpie.send({ type: 'open.privacy', pane: 'microphone' })) : null),
+      );
+      const tier = s?.tier ?? st.detectedTier;
+      const models = s?.models ?? [];
+      const modelState = models.some((m) => m.state === 'error')
+        ? { text: 'Error', tone: 'bad' as const }
+        : models.some((m) => m.state === 'downloading' || m.state === 'loading')
+          ? { text: 'Getting ready', tone: 'busy' as const }
+          : models.length && models.every((m) => m.state === 'warm' || m.state === 'cold' || m.role === 'thinker')
+            ? { text: 'Ready', tone: 'ok' as const }
+            : models.length
+              ? { text: 'Not downloaded', tone: 'idle' as const }
+              : { text: 'Unknown', tone: 'idle' as const };
+      const speech = s?.voice === 'ready' ? { text: 'Ready', tone: 'ok' as const } : s?.voice === 'error' ? { text: 'Error', tone: 'bad' as const } : { text: 'Not installed', tone: 'idle' as const };
+      parts.replaceChildren(
+        row('Screen helper', isWindows() ? 'KelpieDriver. Reads and uses your apps’ controls, and has no network code.' : 'KelpieDriver. Holds the two permissions above and has no network code.', pill(drv.text, drv.tone), s && s.driver !== 'connected' && s.driver !== 'connecting' ? btn('Set Up', () => kelpie.send({ type: 'driver.install' })) : null),
+        row('Engine', st.core.state === 'failed' ? (st.core.detail ?? 'It crashed and didn’t start again on its own.') : 'Runs tasks and the safety checks.', pill(core.text, core.tone), st.core.state === 'failed' ? btn('Restart', () => kelpie.send({ type: 'core.restart' })) : null),
+        row('Models', `${TIERS[tier].name} profile, chosen for ${thisComputer()}’s memory.`, pill(modelState.text, modelState.tone), btn('Models…', () => navigate('models'))),
+        row('Speech recognition', 'Understands what you say, on this computer.', pill(speech.text, speech.tone)),
       );
     },
   };
@@ -477,14 +557,17 @@ function status(): { el: HTMLElement; update: (s: AppState) => void } {
 
 const SECTIONS: Section[] = [
   { id: 'general', title: 'General', icon: ICONS.general, build: general },
+  { id: 'voice', title: 'Voice', icon: ICONS.voice, build: voice },
+  { id: 'privacy', title: 'Safety & Privacy', icon: ICONS.privacy, build: privacy },
   { id: 'shortcuts', title: 'Shortcuts', icon: ICONS.shortcuts, build: shortcuts },
-  { id: 'privacy', title: 'Privacy & Safety', icon: ICONS.privacy, build: privacy },
   { id: 'models', title: 'Models', icon: ICONS.models, build: models },
-  { id: 'status', title: 'Status', icon: ICONS.status, build: status },
+  { id: 'permissions', title: 'Permissions', icon: ICONS.permissions, build: permissions },
 ];
 
 function navigate(id: string): void {
-  const section = SECTIONS.find((s) => s.id === id) ?? SECTIONS[0]!;
+  // 'status' was the Permissions page's old name.
+  const want = id === 'status' ? 'permissions' : id;
+  const section = SECTIONS.find((s) => s.id === want) ?? SECTIONS[0]!;
   for (const b of Array.from(side.querySelectorAll<HTMLButtonElement>('.nav'))) {
     if (b.dataset.id === section.id) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');

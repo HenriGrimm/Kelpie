@@ -37,6 +37,12 @@ export type CoreCommand =
   | { type: 'task.answer'; text: string }
   | { type: 'confirm.reply'; confirmId: string; approve: boolean }
   /**
+   * The pointer is over the confirm card: hold its countdown so there is time
+   * to read it (on), or let it run again with the time that was left (off).
+   * Holding never approves; a card held for two minutes is declined.
+   */
+  | { type: 'confirm.hold'; confirmId: string; on: boolean }
+  /**
    * Voice. PCM is 16 kHz mono Int16. `voice.begin` opens the stream: ambient
    * (always listening for the wake word) or a one-command hotkey session.
    * `voice.press` is the talk hotkey: address Kelpie, or send if addressed.

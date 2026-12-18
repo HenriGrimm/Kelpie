@@ -92,7 +92,7 @@ export interface HudView {
   wakeWord: string;
   hotkeys: HudHotkeys;
   /** For 'error': an action button. */
-  action?: { id: 'restart-core' | 'open-settings' | 'open-mic-settings' | 'open-onboarding' | 'update-check'; label: string };
+  action?: { id: 'restart-core' | 'open-settings' | 'open-permissions' | 'open-mic-settings' | 'open-onboarding' | 'update-check'; label: string };
   /** For 'update': the new version and what changed. */
   update?: HudUpdate;
   /** Auto-hide deadline (epoch ms), for the done countdown hairline. */
@@ -226,6 +226,8 @@ export type UiCommand =
   | { type: 'hud.stop' }
   | { type: 'confirm.reply'; confirmId: string; approve: boolean }
   | { type: 'confirm.resize'; height: number }
+  /** The pointer is on the confirm card: hold its countdown (on) or let it run again. */
+  | { type: 'confirm.hold'; confirmId: string; on: boolean }
   | { type: 'settings.set'; patch: Partial<Settings> }
   | { type: 'prefs.set'; patch: Partial<AppPrefs> }
   | { type: 'login.set'; on: boolean }

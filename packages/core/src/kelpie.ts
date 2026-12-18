@@ -84,7 +84,14 @@ interface PendingConfirm {
   shownAt: number;
   /** Kelpie asked out loud ("Send email to Dana. Shall I?"): a plain "yes" right after answers it. */
   asked: boolean;
+  /** A countdown card: when it goes ahead (performance.now()), or the time left while held. */
+  countdown: { endsAt: number; heldLeftMs: number | null } | null;
 }
+
+/** An unanswered card without a countdown, or one held under the pointer, is declined after this. */
+const CONFIRM_TIMEOUT_MS = 120_000;
+/** A held countdown that runs again keeps at least this long, so letting go never approves at once. */
+const MIN_RESUME_MS = 1500;
 
 interface VoiceEngineLike {
   warm(): Promise<void>;
@@ -739,13 +746,11 @@ export class Kelpie {
 
   private askConfirm(req: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
-      const timeoutMs = req.countdownSec != null ? req.countdownSec * 1000 + 250 : 120_000;
-      const timer = setTimeout(() => {
-        if (this.pending?.req.confirmId !== req.confirmId) return;
-        this.replyConfirm(req.confirmId, req.countdownSec != null, req.countdownSec != null ? 'countdown' : 'timeout');
-      }, timeoutMs);
+      const countdownMs = req.countdownSec != null ? req.countdownSec * 1000 + 250 : null;
+      const timer = this.confirmTimer(req, countdownMs);
       const asked = this.taskSource === 'voice';
-      this.pending = { req, resolve, timer, shownAt: performance.now(), asked };
+      const countdown = countdownMs != null ? { endsAt: performance.now() + countdownMs, heldLeftMs: null } : null;
+      this.pending = { req, resolve, timer, shownAt: performance.now(), asked, countdown };
       // Short, and without the words of an answer, so its echo is never taken for one.
       if (asked) this.say(`${req.title}. Shall I?`);
       signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
@@ -773,6 +778,32 @@ export class Kelpie {
       });
   }
   private saySeq = 0;
+
+  /** Goes ahead after `countdownMs`, or with none, declines after the timeout. */
+  private confirmTimer(req: ConfirmRequest, countdownMs: number | null): NodeJS.Timeout {
+    return setTimeout(() => {
+      if (this.pending?.req.confirmId !== req.confirmId) return;
+      this.replyConfirm(req.confirmId, countdownMs != null, countdownMs != null ? 'countdown' : 'timeout');
+    }, countdownMs ?? CONFIRM_TIMEOUT_MS);
+  }
+
+  /** Hold a countdown card while the pointer is on it (it never goes ahead while held), or let it run again. */
+  holdConfirm(confirmId: string, on: boolean): void {
+    const p = this.pending;
+    if (!p || p.req.confirmId !== confirmId || !p.countdown) return;
+    const c = p.countdown;
+    if (on && c.heldLeftMs == null) {
+      if (p.timer) clearTimeout(p.timer);
+      c.heldLeftMs = Math.max(0, c.endsAt - performance.now());
+      p.timer = this.confirmTimer(p.req, null);
+    } else if (!on && c.heldLeftMs != null) {
+      if (p.timer) clearTimeout(p.timer);
+      const left = Math.max(MIN_RESUME_MS, c.heldLeftMs);
+      c.heldLeftMs = null;
+      c.endsAt = performance.now() + left;
+      p.timer = this.confirmTimer(p.req, left);
+    }
+  }
 
   replyConfirm(confirmId: string, approve: boolean, reason: 'user' | 'countdown' | 'stopped' | 'timeout' = 'user'): void {
     const p = this.pending;
@@ -830,6 +861,9 @@ export class Kelpie {
           return;
         case 'confirm.reply':
           this.replyConfirm(cmd.confirmId, cmd.approve);
+          return;
+        case 'confirm.hold':
+          this.holdConfirm(cmd.confirmId, cmd.on);
           return;
         case 'voice.begin':
           this.log('info', `voice: begin (${cmd.ambient ? 'always listening' : 'one command'}; engine ${this.voice ? 'ready' : 'not ready'})`);

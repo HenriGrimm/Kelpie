@@ -91,6 +91,8 @@ export class MockCore implements CoreLink {
   private run: { taskId: string; abort: boolean } | null = null;
   private voice: { taskId: string; started: number; frames: number; partialTimer: NodeJS.Timeout | null; words: string[]; shown: number; lastLevelAt: number } | null = null;
   private waiters = new Map<string, (value: string | boolean) => void>();
+  /** Countdown cards: hold (true) or let run again (false). */
+  private holds = new Map<string, (on: boolean) => void>();
   private paused: (() => void) | null = null;
   /** Onboarding practice (`voice.hold`): report what was said, run nothing. */
   private hold = false;
@@ -228,6 +230,9 @@ export class MockCore implements CoreLink {
         return;
       case 'confirm.reply':
         this.resolve(`confirm:${cmd.confirmId}`, cmd.approve);
+        return;
+      case 'confirm.hold':
+        this.holds.get(cmd.confirmId)?.(cmd.on);
         return;
       case 'shutdown':
         this.abortRun();
@@ -442,11 +447,30 @@ export class MockCore implements CoreLink {
       let reason: 'user' | 'countdown' = 'user';
       let approved: boolean;
       if (c.countdownSec) {
-        const timer = sleep(c.countdownSec * 1000).then(() => {
-          reason = 'countdown';
-          return true;
+        // Like core: the countdown stops while the pointer is on the card.
+        const timer = new Promise<boolean>((resolve) => {
+          let left = c.countdownSec! * 1000;
+          let endsAt = Date.now() + left;
+          const go = () => {
+            reason = 'countdown';
+            resolve(true);
+          };
+          let t: NodeJS.Timeout | null = setTimeout(go, left);
+          this.holds.set(confirmId, (on) => {
+            if (on && t) {
+              clearTimeout(t);
+              t = null;
+              left = Math.max(0, endsAt - Date.now());
+            } else if (!on && !t) {
+              left = Math.max(1500, left);
+              endsAt = Date.now() + left;
+              t = setTimeout(go, left);
+            }
+          });
         });
         approved = await Promise.race([answer, timer]);
+        this.holds.get(confirmId)?.(true);
+        this.holds.delete(confirmId);
         this.waiters.delete(`confirm:${confirmId}`);
       } else {
         approved = await answer;

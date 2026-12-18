@@ -149,7 +149,7 @@ There is no private test channel: pre-releases are ignored, so the full path (do
 
 1. Before publishing, check the draft lists the zip, the DMG and `latest-mac.yml` (the workflow already checked that the yml matches the zip).
 2. Keep a Mac with the previous release installed in /Applications.
-3. Publish, then on that Mac choose **Check for Updates…** in the tray. Watch the HUD prompt, choose **Restart**, and check the new version starts with KelpieDriver connected (Settings › Status). `~/Library/Logs/Kelpie/app.log` shows the `[updater]` and `[driver-refresh]` lines.
+3. Publish, then on that Mac choose **Check for Updates…** in the tray. Watch the HUD prompt, choose **Restart**, and check the new version starts with KelpieDriver connected (Settings › Permissions). `~/Library/Logs/Kelpie/app.log` shows the `[updater]` and `[driver-refresh]` lines.
 
 Everyone else gets the release within about 4 hours of publishing, so publish when it's ready.
 

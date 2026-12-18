@@ -239,6 +239,11 @@ export async function runSnapshotTour(c: Controller, dir: string): Promise<void>
     ev({ type: 'task.done', taskId: task, ok: true, summary: 'Sent the Q4 report to Dana Ruiz.', steps: 8, elapsedMs: 9400 });
     await sleep(600);
     await shoot(c.hud.window, 'hud-10-done', theme);
+    if (want('hud-10b')) {
+      await c.hud.window?.webContents.executeJavaScript(`document.querySelector('.footer .linkish')?.click(); void 0;`);
+      await sleep(400);
+      await shoot(c.hud.window, 'hud-10b-done-steps', theme, { screen: false });
+    }
 
     // The same pills while Kelpie can hear without the name: the waveform stays up.
     if (want('hud-13')) {
@@ -269,6 +274,13 @@ export async function runSnapshotTour(c: Controller, dir: string): Promise<void>
     await sleep(600);
     await shoot(c.hud.window, 'hud-11-failed', theme);
 
+    // A task that failed for a missing permission: the fix stays up
+    if (want('hud-12b')) {
+      c.debugPermissionError();
+      await sleep(500);
+      await shoot(c.hud.window, 'hud-12b-permission', theme, { screen: false });
+    }
+
     // Error
     c.debugError('Kelpie’s engine keeps crashing', 'It stopped 8 times in a few minutes. Open the logs, then restart it.');
     await sleep(500);
@@ -294,7 +306,7 @@ export async function runSnapshotTour(c: Controller, dir: string): Promise<void>
     if (want('settings')) {
       const win = c.panels.openSettings('general');
       await sleep(900);
-      for (const section of ['general', 'shortcuts', 'privacy', 'models', 'status']) {
+      for (const section of ['general', 'voice', 'privacy', 'shortcuts', 'models', 'permissions']) {
         push(win, { kind: 'settings-section', section });
         await sleep(700);
         await shoot(win, `settings-${section}`, theme);

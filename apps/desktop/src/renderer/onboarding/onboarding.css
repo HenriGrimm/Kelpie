@@ -134,8 +134,8 @@
   border-radius: 22px;
   display: grid;
   place-items: center;
-  background: var(--accent-grad);
-  color: #fff;
+  background: var(--mark-ground);
+  color: var(--mark-ink);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.35) inset,
     0 14px 30px -10px rgba(190, 70, 10, 0.55),
@@ -145,8 +145,8 @@
 }
 
 .hero-mark svg {
-  width: 58px;
-  height: 58px;
+  width: 64px;
+  height: 64px;
   overflow: visible;
 }
 
@@ -161,12 +161,12 @@
 }
 
 .hero-mark .ear-l {
-  transform-origin: 10px 12px;
+  transform-origin: 10.6px 12.8px;
   animation: perk-l 3.2s var(--ease-out) 900ms infinite;
 }
 
 .hero-mark .ear-r {
-  transform-origin: 22px 12px;
+  transform-origin: 21.4px 12.8px;
   animation: perk-r 3.2s var(--ease-out) 900ms infinite;
 }
 
@@ -399,13 +399,13 @@
   border-radius: 6px;
   display: grid;
   place-items: center;
-  background: #2b2725;
-  color: #ff9a55;
+  background: var(--mark-ground);
+  color: var(--mark-ink);
 }
 
 .sysrow .appicon svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .sysrow .appicon path {

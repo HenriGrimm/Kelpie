@@ -21,6 +21,7 @@ import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
 import { thisComputer } from '../shared/platform.ts';
 import { PracticeFlow } from '../shared/practice.ts';
+import { blockingProblem, type ProblemFix } from '../shared/problems.ts';
 import type { AppPrefs, AppState, HudMode, HudStep, HudView, PrivacyPane, UiCommand, WindowRole } from '../shared/ipc.ts';
 import { tierFromMemory } from '../shared/ipc.ts';
 import { ConfirmCard } from './confirm.ts';
@@ -161,18 +162,15 @@ export class Controller {
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
       entry: () => this.openEntry(),
+      talk: () => this.pttDown(),
       stop: () => this.stop(),
       resume: () => this.send({ type: 'task.resume' }),
       pause: () => this.send({ type: 'task.pause' }),
       settings: () => this.panels.openSettings(),
-      onboarding: () => this.panels.openOnboarding(),
       about: () => this.about(),
       quit: () => app.quit(),
-      setLogin: (on) => this.setLogin(on),
       setListening: (on) => this.send({ type: 'settings.set', patch: { alwaysListening: on } }),
-      setProfile: (tier) => this.send({ type: 'settings.set', patch: { tierOverride: tier } }),
-      restartCore: () => this.link.restart(),
-      openLogs: () => void shell.openPath(LOG_PATH),
+      fix: (fix) => this.applyFix(fix),
       checkForUpdates: () => this.updater.checkNow(),
       restartToUpdate: () => this.restartToUpdate(),
       openReleaseNotes: () => this.openReleaseNotes(),
@@ -255,13 +253,22 @@ export class Controller {
 
   private refreshTray(): void {
     const t = this.task;
-    this.tray.update(this.state, t ? { phase: t.phase, request: t.request } : null);
-    let mode: TrayMode = 'idle';
+    const ambient = this.voice.mode === 'ambient';
+    const now = t ? (this.view.mode === 'acting' ? this.view.headline : (t.steps[t.steps.length - 1]?.text ?? '')) : '';
+    this.tray.update(this.state, { task: t && t.id !== '' ? { phase: t.phase, request: t.request, step: t.steps.length, now } : null, ambient });
+    let mode: TrayMode = ambient ? 'ambient' : 'idle';
     if (this.voice.addressed) mode = 'listening';
     else if (this.card.request || this.state.core.state === 'failed') mode = 'attention';
     else if (t?.phase === 'paused') mode = 'paused';
     else if (t && ['thinking', 'acting', 'transcribing', 'confirming'].includes(t.phase)) mode = 'working';
     this.tray.setMode(mode);
+  }
+
+  /** Do what a problem's fix says (shared/problems.ts): from the menu, Settings or the HUD. */
+  private applyFix(fix: ProblemFix): void {
+    if (fix.kind === 'restart-core') this.link.restart();
+    else if (fix.kind === 'onboarding') this.panels.openOnboarding();
+    else this.panels.openSettings(fix.section);
   }
 
   private hotkeyLabels() {
@@ -336,7 +343,10 @@ export class Controller {
 
   private scheduleHide(ms: number): void {
     if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.hideTimer = null;
     if (this.snapshot) return;
+    // A problem that comes with a fix stays until it's fixed or dismissed.
+    if (this.view.mode === 'error' && this.view.action) return;
     this.hideTimer = setTimeout(() => {
       this.hideTimer = null;
       if (this.hovering) {
@@ -649,6 +659,14 @@ export class Controller {
     this.asking = null;
     this.overlay.clear();
     const meta = [steps > 0 ? `${steps} step${steps === 1 ? '' : 's'}` : '', elapsedMs > 0 ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ');
+    // It failed and Kelpie is missing a permission or its screen helper: say that, with the fix, until it's dealt with.
+    const blocked = ok ? null : blockingProblem(this.state);
+    if (blocked) {
+      this.render({ ...this.blankView('error'), headline: blocked.title, detail: blocked.detail, meta: steps > 0 ? `stopped after step ${steps}` : 'stopped before the first step', action: { id: 'open-permissions', label: 'Fix in Settings' }, taskKey: this.view.taskKey });
+      this.applyHotkeys();
+      this.schedulePushState();
+      return;
+    }
     const hideMs = ok ? DONE_HIDE_MS : FAIL_HIDE_MS;
     this.render({ mode: 'done', ok, headline: summary, detail: '', meta, steps: task?.steps ?? this.view.steps, hideAt: this.snapshot ? undefined : Date.now() + hideMs });
     this.scheduleHide(hideMs);
@@ -934,6 +952,7 @@ export class Controller {
         if (!from('hud')) return;
         if (cmd.id === 'restart-core') this.link.restart();
         else if (cmd.id === 'open-settings') this.panels.openSettings();
+        else if (cmd.id === 'open-permissions') this.panels.openSettings('permissions');
         else if (cmd.id === 'open-mic-settings') openPrivacy('microphone');
         else if (cmd.id === 'open-onboarding') this.panels.openOnboarding();
         else if (cmd.id === 'update-check') this.updater.checkNow();
@@ -955,6 +974,10 @@ export class Controller {
         return;
       case 'confirm.resize':
         if (from('confirm')) this.card.resize(cmd.height);
+        return;
+      case 'confirm.hold':
+        if (!from('confirm') || typeof cmd.on !== 'boolean' || this.card.request?.confirmId !== cmd.confirmId) return;
+        this.send({ type: 'confirm.hold', confirmId: cmd.confirmId, on: cmd.on });
         return;
       case 'mic.frame':
         if (from('mic')) this.mic.handleFrame(cmd.pcm, cmd.level);
@@ -1299,6 +1322,10 @@ export class Controller {
 
   debugToggled(on: boolean): void {
     this.render({ toggled: on });
+  }
+
+  debugPermissionError(): void {
+    this.render({ ...this.blankView('error'), headline: 'Screen Recording is off', detail: 'Kelpie can’t see the window it’s working in.', meta: 'stopped before the first step', action: { id: 'open-permissions', label: 'Fix in Settings' } });
   }
 
   debugError(headline: string, detail: string): void {
