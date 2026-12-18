@@ -20,7 +20,8 @@ test('voice approval needs the verb for irreversible actions', () => {
 
 test('tiers follow PLAN §3.2', () => {
   const t = (gb: number) => detectTier({ memBytes: gb * 2 ** 30, chip: 'x' }).tier;
-  assert.equal(t(16), null);
+  assert.equal(t(8), null);
+  assert.equal(t(16), 'compact');
   assert.equal(t(24), 'compact');
   assert.equal(t(36), 'standard');
   assert.equal(t(48), 'standard');

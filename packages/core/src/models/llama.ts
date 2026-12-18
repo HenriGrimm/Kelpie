@@ -36,6 +36,36 @@ async function freePort(): Promise<number> {
   });
 }
 
+/** llama-server quit while loading the model: usually a model this build cannot run. */
+export class LoadExitError extends Error {
+  override name = 'LoadExitError';
+}
+
+/**
+ * The line of this run's llama-server log that says why loading failed: the
+ * last line that mentions an error, else the last non-empty line.
+ */
+export function loadFailureReason(logFile: string, from = 0): string | null {
+  let text: string;
+  try {
+    const fd = fs.openSync(logFile, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(from, size - 16_384);
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const line = lines.findLast((l) => /error|failed|unknown model architecture|unsupported/i.test(l)) ?? lines.at(-1);
+  return line ? line.slice(0, 300) : null;
+}
+
 export class LlamaServer {
   opts: LlamaServerOptions;
   private child: ChildProcess | null = null;
@@ -97,6 +127,7 @@ export class LlamaServer {
     fs.mkdirSync(path.dirname(this.opts.logFile), { recursive: true });
     this.port = await freePort();
     const out = fs.openSync(this.opts.logFile, 'a');
+    const logStart = fs.fstatSync(out).size;
     const started = performance.now();
     this.startedAt = Date.now();
     const child = spawn(this.opts.binary, this.args(), {
@@ -117,7 +148,10 @@ export class LlamaServer {
         this.stop();
         throw new Error('model load cancelled');
       }
-      if (!this.running) throw new Error(`llama-server exited during load; see ${this.opts.logFile}`);
+      if (!this.running) {
+        const reason = loadFailureReason(this.opts.logFile, logStart);
+        throw new LoadExitError(`llama-server exited during load${reason ? `: ${reason}` : ''} (log: ${this.opts.logFile})`);
+      }
       try {
         const res = await fetch(`${this.endpoint.url}/health`, { signal: AbortSignal.timeout(1000) });
         if (res.ok) {

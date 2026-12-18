@@ -6,14 +6,15 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
-import { download } from './download.ts';
-import { LlamaServer } from './llama.ts';
-import { findLlamaServer, locateModel, searchRoots, type LocatedModel } from './locate.ts';
-import { loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
+import { download, isGguf, remoteFileInfo, sha256File } from './download.ts';
+import { LlamaServer, LoadExitError } from './llama.ts';
+import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
+import { fitsMachine, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 
@@ -21,10 +22,16 @@ export interface ModelManagerOptions {
   dataDir: string;
   resourcesDir: string | null;
   profile: Profile;
+  /** This Mac's RAM; defaults to os.totalmem(). */
+  memBytes?: number;
   settings: () => Settings;
   emit: (event: CoreEvent) => void;
   log: Log;
 }
+
+const hubUrl = (repo: string, file: string, dir?: string) => `https://huggingface.co/${repo}/resolve/main/${dir ? `${dir}/` : ''}${file}`;
+
+const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
 
 export class ModelManager {
   private opts: ModelManagerOptions;
@@ -36,6 +43,10 @@ export class ModelManager {
   private detail: string | undefined;
   private prefixKey: string | null = null;
   private downloading: AbortController | null = null;
+  /** Files of the located model found damaged after a failed load; the next prepare repairs them. */
+  private damaged: { spec: ModelSpec; files: string[] } | null = null;
+  /** Files already checked against Hugging Face this session (path:size:mtime). */
+  private verified = new Set<string>();
   lastError: string | null = null;
 
   constructor(opts: ModelManagerOptions) {
@@ -51,11 +62,12 @@ export class ModelManager {
     if (profile.id === this.opts.profile.id) return;
     this.unload('profile changed');
     this.opts.profile = profile;
+    this.damaged = null;
     this.relocate();
   }
 
   relocate(): void {
-    this.located = locateModel(this.opts.profile.pilot.candidates, searchRoots(this.opts.dataDir));
+    this.located = locateModel(this.fitting(), searchRoots(this.opts.dataDir));
     if (this.located) {
       const allow = loadLicenseAllowlist(this.profilesDir());
       if (!allow.includes(this.located.spec.license.toLowerCase())) {
@@ -64,6 +76,29 @@ export class ModelManager {
       }
     }
     if (!this.server) this.state = this.located ? 'cold' : 'absent';
+  }
+
+  /**
+   * The candidates to use on this Mac: the profile's best model that fits its
+   * memory, in every quant of that model that fits (best first). A smaller
+   * model is used only when no quant of the better one fits; free disk space
+   * never changes the choice.
+   */
+  private fitting(): ModelSpec[] {
+    const all = this.opts.profile.pilot.candidates;
+    const mem = this.opts.memBytes ?? os.totalmem();
+    const fit = all.filter((c) => fitsMachine(c, mem));
+    if (!fit.length) return [all.reduce((a, b) => ((b.residentBytes ?? b.approxBytes) < (a.residentBytes ?? a.approxBytes) ? b : a))];
+    return fit.filter((c) => c.name === fit[0].name);
+  }
+
+  private storeDir(spec: ModelSpec): string {
+    return path.join(this.opts.dataDir, 'models', spec.repo.replace('/', '--'));
+  }
+
+  /** What to download on this Mac: the best quant that fits its memory. */
+  downloadChoice(): { spec: ModelSpec } {
+    return { spec: this.fitting()[0] };
   }
 
   private profilesDir(): string {
@@ -80,9 +115,10 @@ export class ModelManager {
     if (endpoint?.role === 'primary') {
       rows.push({ role: 'pilot', name: `${endpoint.model} @ ${endpoint.url}`, state: 'warm' });
     } else {
+      const next = this.located ? null : this.downloadChoice().spec;
       rows.push({
         role: 'pilot',
-        name: this.located ? `${this.located.spec.name} ${this.located.spec.quant}${this.located.mmproj ? ' + vision' : ''}` : this.opts.profile.pilot.candidates[0].name,
+        name: this.located ? `${this.located.spec.name} ${this.located.spec.quant}${this.located.mmproj ? ' + vision' : ''}` : `${next!.name} ${next!.quant}`,
         state: this.state,
         detail: this.detail ?? this.lastError ?? undefined,
       });
@@ -98,31 +134,93 @@ export class ModelManager {
     this.opts.emit({ type: 'model.progress', role: 'pilot', phase, detail });
   }
 
-  /** Downloads the first candidate if nothing is on disk. */
+  /**
+   * Repairs damaged weights by downloading the same files again, or downloads
+   * the candidate that fits this Mac if nothing usable is on disk.
+   */
   async prepare(): Promise<void> {
+    if (this.opts.settings().endpoint?.role === 'primary') return;
+    if (this.damaged) {
+      const { spec, files } = this.damaged;
+      // Only Kelpie's own copies are deleted; a damaged copy elsewhere (LM
+      // Studio, the HF cache) is left alone and Kelpie's store, searched
+      // first, gets a fresh one.
+      for (const file of files) if (file.startsWith(this.storeDir(spec) + path.sep)) fs.rmSync(file, { force: true });
+      this.opts.log('info', `re-downloading ${spec.name} ${spec.quant}: ${files.map((f) => path.basename(f)).join(', ')}`);
+      await this.downloadSpec(spec);
+      this.damaged = null;
+      this.verified.clear();
+      this.relocate();
+      return;
+    }
     this.relocate();
-    if (this.located || this.opts.settings().endpoint?.role === 'primary') return;
-    const spec = this.opts.profile.pilot.candidates[0];
-    await this.downloadSpec(spec);
+    if (this.located) return;
+    await this.downloadSpec(this.downloadChoice().spec);
     this.relocate();
+  }
+
+  /**
+   * After llama-server quit while loading: checks each file of the located
+   * model (GGUF header, then size and sha256 against Hugging Face). Returns the
+   * damaged files with why, or an empty list if they look intact.
+   */
+  private async checkFiles(located: LocatedModel, signal?: AbortSignal): Promise<{ file: string; why: string }[]> {
+    const { spec } = located;
+    const dir = path.dirname(located.model);
+    const files: { file: string; repo: string }[] = shardFiles(spec.file).map((f) => ({ file: path.join(dir, f), repo: spec.repo }));
+    if (located.mmproj && spec.mmproj) files.push({ file: located.mmproj, repo: spec.mmproj.repo });
+    const bad: { file: string; why: string }[] = [];
+    for (const { file, repo } of files) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(file);
+      } catch {
+        bad.push({ file, why: 'missing' });
+        continue;
+      }
+      const key = `${file}:${stat.size}:${stat.mtimeMs}`;
+      if (this.verified.has(key)) continue;
+      if (!isGguf(file)) {
+        bad.push({ file, why: 'not a GGUF file' });
+        continue;
+      }
+      const remote = await remoteFileInfo(hubUrl(repo, path.basename(file), repo === spec.repo ? spec.dir : undefined), signal);
+      if (!remote) continue; // offline or not on the Hub: can't tell
+      if (remote.size && remote.size !== stat.size) {
+        bad.push({ file, why: `${gb(stat.size)} GB on disk, ${gb(remote.size)} GB expected` });
+        continue;
+      }
+      if (remote.sha256) {
+        this.setState('loading', `Checking ${path.basename(file)}…`);
+        if ((await sha256File(file)) !== remote.sha256) {
+          bad.push({ file, why: 'checksum mismatch' });
+          continue;
+        }
+      }
+      this.verified.add(key);
+    }
+    return bad;
   }
 
   private async downloadSpec(spec: ModelSpec): Promise<void> {
     if (this.downloading) return;
     this.downloading = new AbortController();
-    const dir = path.join(this.opts.dataDir, 'models', spec.repo.replace('/', '--'));
+    const dir = this.storeDir(spec);
     try {
-      const files = [spec.file, ...(spec.mmproj ? [spec.mmproj.file] : [])];
-      for (const file of files) {
+      const files = [...shardFiles(spec.file).map((file) => ({ file, url: hubUrl(spec.repo, file, spec.dir) })), ...(spec.mmproj ? [{ file: spec.mmproj.file, url: hubUrl(spec.mmproj.repo, spec.mmproj.file) }] : [])];
+      for (const { file, url } of files) {
         const dest = path.join(dir, file);
         if (fs.existsSync(dest)) continue;
         this.setState('downloading', `${file} 0%`);
+        const remote = await remoteFileInfo(url, this.downloading.signal);
         await download({
-          url: `https://huggingface.co/${spec.repo}/resolve/main/${file}`,
+          url,
           dest,
+          sha256: remote?.sha256 ?? undefined,
           minFreeBytes: spec.approxBytes + 2 * 2 ** 30,
           signal: this.downloading.signal,
           onProgress: (done, total) => this.setState('downloading', `${file} ${total ? Math.floor((done / total) * 100) : 0}%`),
+          onVerify: () => this.setState('downloading', `${file} checking…`),
         });
       }
       this.setState('cold');
@@ -147,7 +245,7 @@ export class ModelManager {
     this.loading = (async () => {
       if (!this.located) this.relocate();
       const located = this.located;
-      if (!located) throw new Error(`no local weights for ${this.opts.profile.pilot.candidates[0].name}; run "kelpie models prepare"`);
+      if (!located) throw new Error(`no local weights for ${this.downloadChoice().spec.name}; run "kelpie models prepare"`);
       const binary = findLlamaServer(this.opts.resourcesDir);
       if (!binary) throw new Error('llama-server not found');
       this.setState('loading', `Loading ${located.spec.name}`);
@@ -171,7 +269,18 @@ export class ModelManager {
           this.setState(this.located ? 'cold' : 'absent');
         }
       });
-      await server.start(signal);
+      try {
+        await server.start(signal);
+      } catch (error) {
+        if (!(error instanceof LoadExitError) || signal?.aborted) throw error;
+        // Damaged weights (a cut-off download, a bad copy) are repaired with
+        // the same files; anything else is reported as llama.cpp's reason.
+        this.setState('loading', `Checking ${located.spec.name} files…`);
+        const bad = await this.checkFiles(located, signal);
+        if (!bad.length) throw new Error(`llama.cpp could not load ${located.spec.name} ${located.spec.quant}: ${error.message}`);
+        this.damaged = { spec: located.spec, files: bad.map((b) => b.file) };
+        throw new Error(`${bad.map((b) => `${path.basename(b.file)} is damaged (${b.why})`).join('; ')}. Try Again downloads ${bad.length === 1 ? 'it' : 'them'} again.`);
+      }
       this.server = server;
       this.lastError = null;
       this.setState('warm', `${located.spec.name} ready in ${(server.loadMs / 1000).toFixed(1)} s`);
