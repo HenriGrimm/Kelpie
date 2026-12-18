@@ -8,7 +8,8 @@
  *
  * Catalog entry and install steps ported from Minnow `server/voice/catalog.js`
  * and `server/voice/models.js` (27dca8151); extraction uses the system
- * `/usr/bin/tar` instead of npm `tar` + `unbzip2-stream`, so this package has
+ * `tar` (`/usr/bin/tar` on macOS, `%SystemRoot%\System32\tar.exe` on Windows;
+ * both are bsdtar with bzip2) instead of npm `tar` + `unbzip2-stream`, so this package has
  * no extra dependencies.
  */
 
@@ -372,7 +373,13 @@ export async function freeDiskBytes(dir: string): Promise<number> {
   return Number(stats.bavail) * Number(stats.bsize);
 }
 
-/** Run `/usr/bin/tar -xjf` for the listed members only. */
+/** The system bsdtar: `/usr/bin/tar` on macOS, `tar.exe` in System32 on Windows (10 1803+). */
+export function systemTar(): string {
+  if (process.platform === 'win32') return path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+  return '/usr/bin/tar';
+}
+
+/** Run the system `tar -xjf` for the listed members only. */
 export function extractTarBz2(archivePath: string, cwd: string, members: string[], signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
@@ -381,7 +388,7 @@ export function extractTarBz2(archivePath: string, cwd: string, members: string[
     }
     // bsdtar refuses absolute paths and `..` by default; listing members
     // limits what is written to the model files.
-    const child = spawn('/usr/bin/tar', ['-xjf', archivePath, '-C', cwd, ...members], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(systemTar(), ['-xjf', archivePath, '-C', cwd, ...members], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderr.length < 4000) stderr += chunk.toString();

@@ -23,6 +23,7 @@ import {
   installDictationModel,
   kelpieDictationDir,
   resolveVoiceModels,
+  systemTar,
   VAD_SHA256,
 } from '../src/models.ts';
 import type { ArchiveSpec, DictationModel, InstallProgress } from '../src/models.ts';
@@ -57,7 +58,7 @@ before(async () => {
   for (const f of FILES) fs.writeFileSync(path.join(src, ROOT, f.name), f.body);
   fs.writeFileSync(path.join(src, ROOT, 'README.md'), 'not extracted');
   const archive = path.join(tmp, 'model.tar.bz2');
-  execFileSync('/usr/bin/tar', ['-cjf', archive, '-C', src, ROOT]);
+  execFileSync(systemTar(), ['-cjf', archive, '-C', src, ROOT]);
   archiveBytes = fs.readFileSync(archive);
 
   server = http.createServer((req, res) => {

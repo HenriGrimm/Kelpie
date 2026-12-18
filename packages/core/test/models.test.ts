@@ -1,3 +1,8 @@
+// These tests check the macOS behaviour; they run the same on any OS (see windows.test.ts for Windows).
+process.env.KELPIE_PLATFORM ??= 'darwin';
+// Only the test's own model folder: models already on this machine must not count.
+process.env.KELPIE_MODEL_ROOTS = '';
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

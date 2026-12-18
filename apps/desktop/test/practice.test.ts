@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { matchPractice, PRACTICE_TASK, PracticeFlow, practicePhrase } from '../src/shared/practice.ts';
+// These cases are the macOS (TextEdit) practice; pin the platform before the module
+// reads it, so they hold on a Windows runner too (windows.test.ts covers Notepad).
+(globalThis as { kelpie?: { platform: string } }).kelpie = { platform: 'darwin' };
+const { matchPractice, PRACTICE_TASK, PracticeFlow, practicePhrase } = await import('../src/shared/practice.ts');
 
 test('the practice line is shown with the user’s name, or alone without always-listening', () => {
   assert.equal(practicePhrase('Kelpie'), 'Kelpie, open TextEdit and type hello from Kelpie');
