@@ -20,8 +20,8 @@ import path from 'node:path';
 import type { VoiceVerdict } from './listener.ts';
 
 export const VOICEPRINT = {
-  /** Commands learned before verdicts start. */
-  minSamples: 3,
+  /** Commands learned before verdicts start (two are enough: on the Mac the user's later sentences scored 0.87+). */
+  minSamples: 2,
   /** Most recent commands kept (the voice drifts with mics and rooms). */
   maxSamples: 24,
   /**

@@ -744,16 +744,15 @@ test('the voiceprint learns from commands, then tells the user from others, and 
     const vp = new Voiceprint({ file });
     assert.equal(vp.verdict(base), 'unknown', 'nothing learned yet');
     vp.enroll([near(base, 10)], true);
-    vp.enroll([near(base, 11)], true);
     assert.equal(vp.verdict(other), 'unknown', 'still learning');
-    vp.enroll([near(base, 12)], true);
+    vp.enroll([near(base, 11)], true);
     assert.ok(vp.ready);
     assert.equal(vp.verdict(near(base, 20)), 'user');
     assert.equal(vp.verdict(other), 'other');
     vp.enroll([other], true);
     assert.equal(vp.size, VOICEPRINT.minSamples, 'a clearly different voice using the name is not learned');
     const again = new Voiceprint({ file });
-    assert.equal(again.size, 3);
+    assert.equal(again.size, 2);
     assert.equal(again.verdict(near(base, 21)), 'user');
     again.reset();
     assert.ok(!fs.existsSync(file));
