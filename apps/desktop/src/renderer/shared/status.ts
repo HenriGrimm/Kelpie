@@ -3,6 +3,7 @@
 import type { CoreStatus } from '@kelpie/protocol';
 
 import type { AppState } from '../../shared/ipc.ts';
+import { isWindows } from '../../shared/platform.ts';
 import type { Tone } from './controls.ts';
 
 export function driverStatus(s: CoreStatus | null, state: AppState): { text: string; tone: Tone; detail: string } {
@@ -114,7 +115,9 @@ export function updateStatus(u: AppState['update'], now = Date.now()): { text: s
               ? 'This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself.'
               : u.unsupported === 'dev'
                 ? 'Development builds don’t update themselves.'
-                : 'Updates are only available on macOS.',
+                : isWindows()
+                  ? 'This Windows build doesn’t update itself yet. Download new releases from GitHub.'
+                  : 'Updates are only available on macOS.',
       };
     case 'checking':
       return { text: 'Checking…', tone: 'busy', detail: '' };

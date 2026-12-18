@@ -1,6 +1,8 @@
 # Builds kelpie-driver.exe (the Windows driver) and drives a real Notepad with it on a
 # Windows runner's desktop session. Uploads the driver, the smoke-test results, the
-# snapshots and a screenshot. No secrets are used. See docs/research/windows-port.md.
+# snapshots and a screenshot. The `app` job builds the Windows app (unsigned NSIS
+# installer and zip, with the pinned llama.cpp Vulkan build). No secrets are used.
+# See docs/research/windows-port.md.
 name: Windows
 
 on:
@@ -11,7 +13,14 @@ on:
       - 'packages/protocol/**'
       - 'packages/driver-client/**'
       - 'packages/core/**'
+      - 'packages/voice/**'
+      - 'apps/desktop/**'
+      - 'profiles/**'
       - 'scripts/smoke-windows-driver.ts'
+      - 'scripts/build-desktop.mjs'
+      - 'scripts/build-app-windows.mjs'
+      - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/windows.yml'
   pull_request:
   workflow_dispatch:
@@ -79,4 +88,99 @@ jobs:
             native/driver-windows/target/release/kelpie-driver.exe
             smoke-out/
           if-no-files-found: warn
+          retention-days: 14
+
+  app:
+    name: Windows app (NSIS installer and zip)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # llama.cpp runtime bundled into the app: the official ggml-org release build of
+      # tag b12966, which is commit 9a811bab (the same pin as LLAMA_CPP_REF in
+      # release.yml), Vulkan backend. Checksums from the release's asset digest and
+      # the LICENSE at that commit.
+      LLAMA_CPP_TAG: b12966
+      LLAMA_CPP_REF: 9a811bab3c4242226acfcdff4b75e64d590a1e0f
+      LLAMA_CPP_ASSET: llama-b12966-bin-win-vulkan-x64.zip
+      LLAMA_CPP_SHA256: 5803fbd79b68de51b2ad75fa86002807c1d2112c43bba9fe3d4460a0afcbe5ff
+      LLAMA_CPP_LICENSE_SHA256: 94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+
+      - name: cargo build --release
+        working-directory: native/driver-windows
+        run: cargo build --release
+
+      # Core itself on Windows: its tests, then the CLI connecting to the driver and
+      # observing a real Notepad (no model needed).
+      - name: Core tests on Windows
+        run: node --test --test-reporter=spec "packages/core/test/**/*.test.ts"
+
+      - name: kelpie doctor and snapshot
+        env:
+          KELPIE_DATA_DIR: ${{ runner.temp }}/kelpie-data
+        run: |
+          node packages/core/src/cli.ts doctor
+          notepad.exe &
+          sleep 3
+          node packages/core/src/cli.ts snapshot
+          taskkill //IM notepad.exe //F || true
+
+      - name: Download llama.cpp ${{ env.LLAMA_CPP_TAG }} (Vulkan, x64)
+        run: |
+          set -euo pipefail
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          zip="$tmp/$LLAMA_CPP_ASSET"
+          dir="$tmp/llama"
+          curl --fail --location --retry 3 --silent --show-error -o "$zip" \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_CPP_TAG/$LLAMA_CPP_ASSET"
+          actual="$(sha256sum "$zip" | cut -d' ' -f1)"
+          if [ "$actual" != "$LLAMA_CPP_SHA256" ]; then
+            echo "::error::$LLAMA_CPP_ASSET sha256 is $actual, expected $LLAMA_CPP_SHA256"
+            exit 1
+          fi
+          rm -rf "$dir" && mkdir -p "$dir"
+          unzip -q "$zip" -d "$dir"
+          server="$(find "$dir" -name llama-server.exe | head -n 1)"
+          if [ -z "$server" ]; then
+            echo "::error::llama-server.exe not found in $LLAMA_CPP_ASSET"
+            exit 1
+          fi
+          bin="$(dirname "$server")"
+          if [ ! -f "$bin/LICENSE" ]; then
+            curl --fail --location --retry 3 --silent --show-error -o "$bin/LICENSE" \
+              "https://raw.githubusercontent.com/ggml-org/llama.cpp/$LLAMA_CPP_REF/LICENSE"
+            actual="$(sha256sum "$bin/LICENSE" | cut -d' ' -f1)"
+            if [ "$actual" != "$LLAMA_CPP_LICENSE_SHA256" ]; then
+              echo "::error::llama.cpp LICENSE sha256 is $actual, expected $LLAMA_CPP_LICENSE_SHA256"
+              exit 1
+            fi
+          fi
+          ls -la "$bin"
+          echo "KELPIE_LLAMA_DIR=$(cygpath -w "$bin")" >> "$GITHUB_ENV"
+
+      - name: npm run build:app:win
+        run: npm run build:app:win
+
+      - name: Upload installer and zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kelpie-windows-app-${{ github.sha }}
+          path: |
+            release/Kelpie-Setup-*-x64.exe
+            release/Kelpie-*-win-x64.zip
+          if-no-files-found: error
           retention-days: 14

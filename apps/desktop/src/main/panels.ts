@@ -3,10 +3,18 @@
  * These activate Kelpie (they're where the user works with Kelpie itself).
  */
 
-import { app, BrowserWindow, screen } from 'electron';
+import { app, BrowserWindow, nativeTheme, screen, type BrowserWindowConstructorOptions } from 'electron';
 
 import type { Push } from '../shared/ipc.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
+
+/**
+ * Windows has no vibrancy behind a hidden title bar: a normal framed window
+ * with an opaque background in the theme's window colour (base.css --window-bg).
+ */
+function windowsChrome(): BrowserWindowConstructorOptions {
+  return { backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1c1b' : '#fbfaf8', autoHideMenuBar: true };
+}
 
 function bringForward(win: BrowserWindow): void {
   app.focus({ steal: true });
@@ -36,12 +44,16 @@ export class Panels {
         resizable: false,
         fullscreenable: false,
         maximizable: false,
-        titleBarStyle: 'hiddenInset',
-        trafficLightPosition: { x: 18, y: 18 },
-        vibrancy: 'sidebar',
-        visualEffectState: 'followWindow',
-        backgroundColor: '#00000000',
-        transparent: true,
+        ...(process.platform === 'win32'
+          ? windowsChrome()
+          : {
+              titleBarStyle: 'hiddenInset',
+              trafficLightPosition: { x: 18, y: 18 },
+              vibrancy: 'sidebar',
+              visualEffectState: 'followWindow',
+              backgroundColor: '#00000000',
+              transparent: true,
+            }),
         title: 'Welcome to Kelpie',
       });
       win.on('closed', () => {
@@ -70,12 +82,16 @@ export class Panels {
         minWidth: 720,
         minHeight: 520,
         fullscreenable: false,
-        titleBarStyle: 'hiddenInset',
-        trafficLightPosition: { x: 18, y: 18 },
-        vibrancy: 'sidebar',
-        visualEffectState: 'followWindow',
-        backgroundColor: '#00000000',
-        transparent: true,
+        ...(process.platform === 'win32'
+          ? windowsChrome()
+          : {
+              titleBarStyle: 'hiddenInset',
+              trafficLightPosition: { x: 18, y: 18 },
+              vibrancy: 'sidebar',
+              visualEffectState: 'followWindow',
+              backgroundColor: '#00000000',
+              transparent: true,
+            }),
         title: 'Kelpie Settings',
       });
       win.on('closed', () => {

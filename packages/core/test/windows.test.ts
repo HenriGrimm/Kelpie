@@ -8,11 +8,12 @@ import type { AXNode, Snapshot, AppInfo } from '@kelpie/protocol';
 import { classify, classifyAndDecide, type SafetyContext } from '../src/safety/classify.ts';
 import { actionGrammar, normalizeCombo, parseAction } from '../src/dsl/actions.ts';
 import { systemPrompt } from '../src/agent/prompt.ts';
-import { AppSet, appKeys, windowsCombo } from '../src/platform.ts';
+import { AppSet, appKeys, onDenyList, windowsCombo } from '../src/platform.ts';
 import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.ts';
 import { MOCK_SCRIPTS } from '@kelpie/driver-client';
 import { matchFastPath } from '../src/agent/fastpath.ts';
 import { resolveApp } from '../src/agent/apps.ts';
+import { detectTier } from '../src/models/profiles.ts';
 
 const app = (bundleId: string, name: string): AppInfo => ({ pid: 10, bundleId, name, active: true, hidden: false });
 const node = (id: number, role: string, label?: string, extra: Partial<AXNode> = {}): AXNode => ({
@@ -168,4 +169,29 @@ test('app names resolve through running apps, the Start menu and aliases', async
   assert.equal((await resolveApp('chrome', running, installed))?.bundleId, 'chrome.exe');
   assert.equal((await resolveApp('mspaint', running, installed))?.bundleId, 'mspaint.exe');
   assert.equal((await resolveApp('Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', running))?.bundleId, 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App');
+});
+
+test('Windows tiers follow graphics memory, then RAM', () => {
+  const GB = 2 ** 30;
+  const pc = (vram: number, ram: number, name = 'GPU', vendorId = 0x10de) => ({ memBytes: ram * GB, chip: 'x64', gpus: [{ name, vramBytes: vram * GB, sharedBytes: 8 * GB, vendorId }] });
+  assert.equal(detectTier(pc(8, 32)).tier, 'compact');
+  assert.equal(detectTier(pc(12, 16)).tier, 'compact', '12 GB but only 16 GB RAM');
+  assert.equal(detectTier(pc(16, 32)).tier, 'standard');
+  assert.equal(detectTier(pc(24, 64)).tier, 'pro');
+  assert.equal(detectTier(pc(32, 64)).tier, 'max');
+  assert.equal(detectTier(pc(6, 64)).tier, null);
+  assert.equal(detectTier({ memBytes: 64 * GB, chip: 'x64', gpus: [] }).tier, null);
+  assert.equal(detectTier(pc(96, 128, 'Radeon 8060S', 0x1002)).tier, 'max', 'unified memory');
+  assert.equal(detectTier(pc(64, 128, 'Radeon 8060S', 0x1002)).tier, 'pro', 'unified memory');
+  // macOS is unchanged.
+  assert.equal(detectTier({ memBytes: 24 * GB, chip: 'Apple M4' }, 'darwin').tier, 'compact');
+  assert.equal(detectTier({ memBytes: 128 * GB, chip: 'Apple M5 Max' }, 'darwin').tier, 'max');
+});
+
+test('deny list entries match Windows exe names and full ids', () => {
+  assert.ok(onDenyList(['notepad.exe'], 'C:\\Windows\\System32\\notepad.exe'));
+  assert.ok(onDenyList(['Notepad.EXE'], 'C:\\Windows\\System32\\NOTEPAD.EXE'));
+  assert.ok(onDenyList(['com.apple.mail'], 'com.apple.mail'));
+  assert.ok(!onDenyList(['notepad.exe'], 'C:\\Windows\\System32\\calc.exe'));
+  assert.equal(risk('press #1', { ...ctx(NOTEPAD, [node(1, 'AXButton', 'OK')]), denyApps: ['notepad.exe'] }), 'floor');
 });

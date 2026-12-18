@@ -1,15 +1,20 @@
 /**
  * Menu bar item. A template icon (Kelpie's head) whose state shows idle,
  * listening (sound arcs) and working (an orbiting dot), and the menu.
+ *
+ * On Windows it is a notification-area icon: the same shapes, tinted white or
+ * black for the taskbar's theme (Windows has no template images), and a left
+ * click opens the menu as a right click does.
  */
 
 import fs from 'node:fs';
 
-import { Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron';
+import { Menu, Tray, nativeImage, nativeTheme, type MenuItemConstructorOptions, type NativeImage } from 'electron';
 
 import type { TierId } from '@kelpie/protocol';
 import { TIER_ORDER, TIERS, tiersUpTo, type AppState, type UpdateStatus } from '../shared/ipc.ts';
 import { formatCombo } from '../shared/hotkeys.ts';
+import { thisComputer } from '../shared/platform.ts';
 import { asset } from './paths.ts';
 import { scoped } from './log.ts';
 
@@ -38,13 +43,54 @@ export interface TrayActions {
 }
 
 const WORK_FRAMES = 8;
+const IS_WIN = process.platform === 'win32';
 
 function load(name: string): NativeImage {
   const file = asset(`${name}Template.png`);
   if (!fs.existsSync(file)) return nativeImage.createEmpty();
   const img = nativeImage.createFromPath(file);
+  if (IS_WIN) return tint(img, taskbarIsDark() ? 255 : 0);
   img.setTemplateImage(true);
   return img;
+}
+
+/** Windows 11's taskbar follows the system theme, not the app theme. */
+function taskbarIsDark(): boolean {
+  try {
+    return nativeTheme.shouldUseDarkColorsForSystemIntegratedUI;
+  } catch {
+    return nativeTheme.shouldUseDarkColors;
+  }
+}
+
+/**
+ * Recolours a black-on-transparent template image to one grey level, keeping
+ * its alpha, at every scale it carries. Bitmaps are premultiplied BGRA, so the
+ * colour channels are scaled by alpha.
+ */
+function tint(img: NativeImage, level: number): NativeImage {
+  if (img.isEmpty()) return img;
+  try {
+    const out = nativeImage.createEmpty();
+    for (const scaleFactor of img.getScaleFactors()) {
+      const { width, height } = img.getSize(scaleFactor);
+      const px = Buffer.from(img.toBitmap({ scaleFactor }));
+      if (px.length < width * height * 4) continue;
+      for (let i = 0; i < px.length; i += 4) {
+        const v = Math.round((level * px[i + 3]!) / 255);
+        px[i] = v;
+        px[i + 1] = v;
+        px[i + 2] = v;
+      }
+      // Round-trip through PNG: addRepresentation reliably decodes encoded images.
+      const png = nativeImage.createFromBitmap(px, { width, height, scaleFactor }).toPNG();
+      out.addRepresentation({ scaleFactor, width, height, buffer: png });
+    }
+    return out.isEmpty() ? img : out;
+  } catch (error) {
+    log.warn('could not tint the tray icon', error);
+    return img;
+  }
 }
 
 export class KelpieTray {
@@ -61,6 +107,34 @@ export class KelpieTray {
   }
 
   start(): void {
+    this.loadImages();
+    let image = this.images.idle!;
+    if (image.isEmpty()) {
+      log.warn('tray icons missing; using a text title');
+      // Windows has no tray titles: fall back to the app icon there.
+      if (IS_WIN) image = nativeImage.createFromPath(asset('icon.png')).resize({ width: 32, height: 32 });
+    }
+    this.tray = new Tray(image);
+    if (image.isEmpty() && !IS_WIN) this.tray.setTitle('Kelpie');
+    this.tray.setToolTip('Kelpie');
+    if (process.platform === 'darwin') this.tray.setIgnoreDoubleClickEvents(true);
+    if (IS_WIN) {
+      // Windows convention: right click opens the menu by itself; make a left click do the same.
+      this.tray.on('click', () => this.tray?.popUpContextMenu());
+      // The taskbar's theme changed: re-tint for it.
+      nativeTheme.on('updated', () => {
+        if (!this.tray) return;
+        this.loadImages();
+        const mode = this.mode;
+        this.mode = 'idle';
+        const idle = this.images.idle;
+        if (idle && !idle.isEmpty()) this.tray.setImage(idle);
+        this.setMode(mode);
+      });
+    }
+  }
+
+  private loadImages(): void {
     this.images = {
       idle: load('tray-idle'),
       listening: load('tray-listening'),
@@ -68,14 +142,6 @@ export class KelpieTray {
       attention: load('tray-attention'),
     };
     this.frames = Array.from({ length: WORK_FRAMES }, (_, i) => load(`tray-working-${i}`));
-    let image = this.images.idle!;
-    if (image.isEmpty()) {
-      log.warn('tray icons missing; using a text title');
-    }
-    this.tray = new Tray(image);
-    if (image.isEmpty()) this.tray.setTitle('Kelpie');
-    this.tray.setToolTip('Kelpie');
-    this.tray.setIgnoreDoubleClickEvents(true);
   }
 
   setMode(mode: TrayMode): void {
@@ -133,8 +199,13 @@ export class KelpieTray {
     const status: MenuItemConstructorOptions[] = [
       { label: `Engine: ${coreLabel[state.core.state] ?? state.core.state}`, enabled: false },
       { label: `Driver: ${s ? (driverLabel[s.driver] ?? s.driver) : '—'}`, enabled: false },
-      { label: `Accessibility: ${perms ? yes(perms.accessibility) : '—'}`, enabled: false },
-      { label: `Screen Recording: ${perms ? yes(perms.screenRecording) : '—'}`, enabled: false },
+      // Windows has no Accessibility or Screen Recording grants.
+      ...(IS_WIN
+        ? []
+        : [
+            { label: `Accessibility: ${perms ? yes(perms.accessibility) : '—'}`, enabled: false },
+            { label: `Screen Recording: ${perms ? yes(perms.screenRecording) : '—'}`, enabled: false },
+          ]),
       { label: `Microphone: ${state.microphone === 'granted' ? 'Allowed' : state.microphone === 'not-determined' ? 'Not asked yet' : 'Not allowed'}`, enabled: false },
       { label: `Models: ${modelState}`, enabled: false },
     ];
@@ -148,7 +219,7 @@ export class KelpieTray {
         label: `Listen for “${truncate(state.settings.wakeWord, 24)}”`,
         type: 'checkbox',
         checked: state.settings.alwaysListening,
-        toolTip: 'Keep the microphone on so you can just say the name. Speech stays on this Mac.',
+        toolTip: `Keep the microphone on so you can just say the name. Speech stays on ${thisComputer()}.`,
         click: (item) => this.actions.setListening(item.checked),
       },
       {
@@ -171,7 +242,7 @@ export class KelpieTray {
       { label: 'Status', enabled: false },
       ...status,
       { type: 'separator' },
-      { label: 'Settings…', accelerator: 'Command+,', click: () => this.actions.settings() },
+      { label: 'Settings…', ...(IS_WIN ? {} : { accelerator: 'Command+,' }), click: () => this.actions.settings() },
       ...(state.settings.onboarded ? [] : [{ label: 'Finish Setup…', click: () => this.actions.onboarding() } as MenuItemConstructorOptions]),
       { label: 'Open at Login', type: 'checkbox', checked: state.openAtLogin, click: (item) => this.actions.setLogin(item.checked) },
       { label: 'Open Logs', click: () => this.actions.openLogs() },
@@ -180,7 +251,7 @@ export class KelpieTray {
       { label: `Version ${state.version}${state.mock ? ' (demo)' : ''}`, enabled: false },
       ...this.updateItems(state.update),
       { type: 'separator' },
-      { label: 'Quit Kelpie', accelerator: 'Command+Q', click: () => this.actions.quit() },
+      { label: 'Quit Kelpie', ...(IS_WIN ? {} : { accelerator: 'Command+Q' }), click: () => this.actions.quit() },
     ];
     this.tray.setContextMenu(Menu.buildFromTemplate(template));
     const tip = busy ? `Kelpie: ${task!.request || task!.phase}` : 'Kelpie';

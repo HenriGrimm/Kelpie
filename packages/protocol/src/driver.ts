@@ -226,6 +226,16 @@ export interface SystemInfo {
   cpuCores: number;
   /** Performance cores, when known. */
   pCores?: number;
+  /** Windows: graphics adapters (DXGI), software renderers left out. */
+  gpus?: GpuInfo[];
+}
+
+export interface GpuInfo {
+  name: string;
+  /** Dedicated video memory; on unified-memory PCs, what is set aside for graphics. */
+  vramBytes: number;
+  sharedBytes: number;
+  vendorId: number;
 }
 
 export interface ScriptInfo {

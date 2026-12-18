@@ -19,6 +19,7 @@
     "test": "node --test --test-reporter=spec \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "build:driver": "bash native/driver-macos/build.sh",
     "build:app": "node scripts/build-app.mjs",
+    "build:app:win": "node scripts/build-app-windows.mjs",
     "kelpie": "node packages/core/src/cli.ts"
   },
   "devDependencies": {

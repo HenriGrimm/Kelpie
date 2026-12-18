@@ -6,13 +6,22 @@
  * come after this step, so an arbitrary request must not run here.
  *
  * Pure: shared by the controller (main) and the onboarding renderer, and tested.
+ * On Windows the practice app is Notepad (docs/research/windows-port.md §2.3).
  */
 
-/** What the pilot is asked to do: TextEdit opens a file picker unless told to start a new document. */
-export const PRACTICE_TASK = 'Open TextEdit, start a new document and type: hello from Kelpie';
+import { isWindows } from './platform.ts';
+
+/** The practice app's name as shown and said. */
+export const PRACTICE_APP = isWindows() ? 'Notepad' : 'TextEdit';
+
+/**
+ * What the pilot is asked to do: TextEdit opens a file picker unless told to start a new document;
+ * Notepad reopens the last session's tabs, so it is told to open a new tab.
+ */
+export const PRACTICE_TASK = isWindows() ? 'Open Notepad, open a new tab and type: hello from Kelpie' : 'Open TextEdit, start a new document and type: hello from Kelpie';
 
 /** What the user says (after the wake word): short and natural. */
-export const PRACTICE_LINE = 'open TextEdit and type hello from Kelpie';
+export const PRACTICE_LINE = `open ${PRACTICE_APP} and type hello from Kelpie`;
 
 /** The line as shown: with the name when always-listening is on ("Kelpie, open TextEdit…"), else on its own. */
 export function practicePhrase(wakeWord: string | null | undefined): string {
@@ -35,6 +44,8 @@ function words(text: string): string[] {
 
 // Speech recognition writes TextEdit many ways: "TextEdit", "text edit", "text editor", "text it".
 const TEXTEDIT = /\btext ?(edit|edits|editor|ed it|it)\b/;
+// And Notepad: "Notepad", "note pad", "notepads", "no pad", "not pad".
+const NOTEPAD = /\b(note|no|not|notes) ?pads?\b/;
 const HELLO = /\b(hello|hallo|hullo|helo|hi)\b/;
 const TYPE = /\b(type|typed|types|typing|write|writes|writing|put|enter)\b/;
 const OPEN = /\b(open|opens|launch|start|new)\b/;
@@ -49,7 +60,7 @@ export function matchPractice(text: string): PracticeMatch {
   const ws = words(text);
   if (!ws.length) return 'empty';
   const s = ws.join(' ');
-  const textEdit = TEXTEDIT.test(s);
+  const textEdit = (isWindows() ? NOTEPAD : TEXTEDIT).test(s);
   const hello = HELLO.test(s);
   const type = TYPE.test(s);
   const open = OPEN.test(s);

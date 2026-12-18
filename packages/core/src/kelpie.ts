@@ -208,12 +208,12 @@ export class Kelpie {
   private selectProfile(): void {
     const memBytes = this.system?.memBytes ?? os.totalmem();
     const chip = this.system?.chip ?? os.cpus()[0]?.model ?? 'unknown';
-    const detected = detectTier({ memBytes, chip });
+    const detected = detectTier({ memBytes, chip, gpus: this.system?.gpus });
     const order: TierId[] = ['compact', 'standard', 'pro', 'max'];
     let override = this.settings.get().tierOverride;
     // A profile can be lowered, never raised past what this machine runs.
     if (override && detected.tier && order.indexOf(override) > order.indexOf(detected.tier)) {
-      this.log('warn', `profile ${override} needs more memory than this Mac has; using ${detected.tier}`);
+      this.log('warn', `profile ${override} needs more memory than this ${currentOS() === 'win32' ? 'PC' : 'Mac'} has; using ${detected.tier}`);
       override = null;
     }
     const tier: TierId = override ?? detected.tier ?? 'compact';

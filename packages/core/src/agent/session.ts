@@ -25,6 +25,7 @@ import { compactObservation, diffObservation, formatFindResults, type DiffResult
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
 import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
+import { onDenyList } from '../platform.ts';
 import { matchFastPath } from './fastpath.ts';
 import { firstUserMessage, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
 
@@ -278,7 +279,7 @@ export class TaskSession {
 
   private async observe(): Promise<Snapshot> {
     const front = await this.deps.driver.call('apps.frontmost', {});
-    if (front && (FLOOR_APPS.has(front.bundleId) || this.deps.settings().denyApps.includes(front.bundleId))) {
+    if (front && (FLOOR_APPS.has(front.bundleId) || onDenyList(this.deps.settings().denyApps, front.bundleId))) {
       const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
       this.snapshot = snap;
       return snap;

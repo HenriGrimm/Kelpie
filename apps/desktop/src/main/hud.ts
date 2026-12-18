@@ -23,7 +23,7 @@ export const HUD_WIDTH = 420;
 /** The compact pill: one row with the badge. Keep in step with hud.css. */
 const MIN_HEIGHT = 44;
 const MAX_HEIGHT = 360;
-/** Gap between the top of the work area (the menu bar's bottom edge) and the HUD. */
+/** Gap between the top of the work area (the menu bar's bottom edge; on Windows the screen top or a top taskbar) and the HUD. */
 const TOP_GAP = 6;
 /** Window opacity at rest while Kelpie works and the pointer isn't on the HUD. */
 const REST_OPACITY = 0.86;
@@ -69,7 +69,8 @@ export class Hud {
     const win = createWindow('hud', 'hud', {
       width: HUD_WIDTH,
       height: this.height,
-      type: 'panel',
+      // Windows has no non-activating panel; a toolbar window has no taskbar button or Alt-Tab entry.
+      type: process.platform === 'win32' ? 'toolbar' : 'panel',
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -89,8 +90,10 @@ export class Hud {
       acceptFirstMouse: true,
     });
     win.setAlwaysOnTop(true, 'screen-saver', 1);
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    win.setHiddenInMissionControl(true);
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      win.setHiddenInMissionControl(true);
+    }
     if (!this.snapshotMode) win.setContentProtection(true);
     win.setIgnoreMouseEvents(true, { forward: true });
     this.capturing = false;

@@ -303,7 +303,8 @@ export function unsupportedReasonText(reason: UpdateUnsupportedReason): string {
     case 'not-installed':
       return 'Move Kelpie to the Applications folder to get updates.';
     case 'platform':
-      return 'Updates are only available on macOS.';
+      // Windows builds don't update themselves yet (unsigned; no NSIS feed).
+      return process.platform === 'win32' ? 'This Windows build doesn’t update itself yet. Download new releases from GitHub.' : 'Updates are only available on macOS.';
   }
 }
 

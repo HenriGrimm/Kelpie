@@ -19,6 +19,7 @@ import { DEFAULT_SETTINGS } from '@kelpie/protocol';
 
 import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
+import { thisComputer } from '../shared/platform.ts';
 import { PracticeFlow } from '../shared/practice.ts';
 import type { AppPrefs, AppState, HudMode, HudStep, HudView, PrivacyPane, UiCommand, WindowRole } from '../shared/ipc.ts';
 import { tierFromMemory } from '../shared/ipc.ts';
@@ -27,7 +28,7 @@ import type { CoreLink, CoreLinkStatus } from './core-link.ts';
 import { Hotkeys } from './hotkeys.ts';
 import { Hud } from './hud.ts';
 import { LOG_PATH, scoped, tailLog } from './log.ts';
-import { Mic } from './mic.ts';
+import { Mic, WINDOWS_MIC_SETTINGS } from './mic.ts';
 import { Overlay } from './overlay.ts';
 import { Panels } from './panels.ts';
 import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
@@ -52,6 +53,18 @@ const PRIVACY_URLS: Record<PrivacyPane, string> = {
   inputMonitoring: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent',
   automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
 };
+
+/** The OS privacy page for a pane. Windows has only the microphone switch (no TCC panes): the rest have none. */
+function privacyUrl(pane: PrivacyPane): string | null {
+  if (process.platform === 'win32') return pane === 'microphone' ? WINDOWS_MIC_SETTINGS : null;
+  return PRIVACY_URLS[pane] ?? null;
+}
+
+function openPrivacy(pane: PrivacyPane): void {
+  const url = privacyUrl(pane);
+  if (url) void shell.openExternal(url);
+  else log.info(`no privacy settings page for ${pane} on ${process.platform}`);
+}
 
 interface TaskState {
   id: string;
@@ -275,7 +288,7 @@ export class Controller {
       toggled: false,
       ambient: this.state?.settings?.alwaysListening ?? false,
       wakeWord: this.state?.settings?.wakeWord ?? 'Kelpie',
-      hotkeys: this.state ? this.hotkeyLabels() : { ptt: '⌃⌥Space', stop: '⌃⌥⎋', approve: '⌃⌥↩', entry: '⌃⌥K' },
+      hotkeys: this.state ? this.hotkeyLabels() : { ptt: formatCombo('ctrl+alt+space'), stop: formatCombo('ctrl+alt+escape'), approve: formatCombo('ctrl+alt+return'), entry: formatCombo('ctrl+alt+k') },
       taskKey: '',
     };
   }
@@ -812,7 +825,7 @@ export class Controller {
     this.render({
       ...this.blankView('error'),
       headline: denied ? 'Kelpie can’t hear you' : 'The microphone didn’t start',
-      detail: denied ? 'Allow Kelpie in System Settings › Privacy & Security › Microphone, or type with ' + formatCombo(this.state.prefs.entryHotkey) + '.' : message,
+      detail: denied ? micDeniedHint() + formatCombo(this.state.prefs.entryHotkey) + '.' : message,
       ...(denied ? { action: { id: 'open-mic-settings' as const, label: 'Open Microphone Settings' } } : {}),
       taskKey: this.view.taskKey,
     }, true);
@@ -919,7 +932,7 @@ export class Controller {
         if (!from('hud')) return;
         if (cmd.id === 'restart-core') this.link.restart();
         else if (cmd.id === 'open-settings') this.panels.openSettings();
-        else if (cmd.id === 'open-mic-settings') void shell.openExternal(PRIVACY_URLS.microphone);
+        else if (cmd.id === 'open-mic-settings') openPrivacy('microphone');
         else if (cmd.id === 'open-onboarding') this.panels.openOnboarding();
         else if (cmd.id === 'update-check') this.updater.checkNow();
         else if (cmd.id === 'update-notes') {
@@ -996,7 +1009,7 @@ export class Controller {
         });
         return;
       case 'open.privacy':
-        void shell.openExternal(PRIVACY_URLS[cmd.pane]);
+        openPrivacy(cmd.pane);
         return;
       case 'open.logs':
         void shell.openPath(LOG_PATH);
@@ -1231,7 +1244,7 @@ export class Controller {
       version: this.link.mock ? 'demo mode' : '',
       copyright: 'Local, open-source, voice-driven desktop agent.',
       credits: [
-        'Everything runs on this Mac. No account, no telemetry.',
+        `Everything runs on ${thisComputer()}. No account, no telemetry.`,
         '',
         'Speech recognition: NVIDIA Parakeet TDT 0.6B v2 (and 110M), CC-BY-4.0, via sherpa-onnx.',
         'Language models: Qwen, Apache-2.0.',
@@ -1252,7 +1265,7 @@ export class Controller {
     };
     const tail = tailLog(32 * 1024)
       .split('\n')
-      .map((line) => line.replace(/\/Users\/[^/\s]+/g, '/Users/<me>'))
+      .map((line) => line.replace(/\/Users\/[^/\s]+/g, '/Users/<me>').replace(/([A-Za-z]:\\Users\\)[^\\\s]+/g, '$1<me>'))
       .join('\n');
     return `Kelpie diagnostics\n\n${JSON.stringify(redacted, null, 2)}\n\n--- app.log (tail) ---\n${tail}`;
   }
@@ -1289,6 +1302,12 @@ export class Controller {
   }
 }
 
+function micDeniedHint(): string {
+  return process.platform === 'win32'
+    ? 'Turn on “Let desktop apps access your microphone” in Settings › Privacy & security › Microphone, or type with '
+    : 'Allow Kelpie in System Settings › Privacy & Security › Microphone, or type with ';
+}
+
 function safeLoginItem(): boolean {
   try {
     return app.getLoginItemSettings().openAtLogin;
@@ -1320,7 +1339,9 @@ export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Setting
       out.endpoint = { url: e.url.slice(0, 500), model: e.model.slice(0, 200), role: e.role, ...(typeof e.apiKeyRef === 'string' && e.apiKeyRef ? { apiKeyRef: e.apiKeyRef.slice(0, 200) } : {}) };
     }
   }
-  if (Array.isArray(p.denyApps)) out.denyApps = p.denyApps.filter((x): x is string => typeof x === 'string' && /^[\w.-]{1,200}$/.test(x)).slice(0, 500);
+  // Bundle ids on macOS; image names on Windows ("notepad.exe"), which may hold spaces and parentheses.
+  const appId = process.platform === 'win32' ? /^[\w .()+-]{1,200}$/ : /^[\w.-]{1,200}$/;
+  if (Array.isArray(p.denyApps)) out.denyApps = p.denyApps.filter((x): x is string => typeof x === 'string' && appId.test(x)).slice(0, 500);
   if (Array.isArray(p.allowedUrlSchemes)) {
     out.allowedUrlSchemes = p.allowedUrlSchemes
       .filter((x): x is string => typeof x === 'string')

@@ -7,7 +7,7 @@
 
 import './sandbox.css';
 
-import { $, kelpie } from '../shared/bridge.ts';
+import { $, isCloseShortcut, kelpie } from '../shared/bridge.ts';
 
 const form = $('#form') as HTMLFormElement;
 const box = $('#box') as HTMLInputElement;
@@ -41,5 +41,5 @@ $('#shuffle').addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'w' && e.metaKey) kelpie.send({ type: 'window.close' });
+  if (isCloseShortcut(e)) kelpie.send({ type: 'window.close' });
 });

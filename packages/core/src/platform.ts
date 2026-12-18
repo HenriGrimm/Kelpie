@@ -91,3 +91,17 @@ export class AppSet {
     return this.ids.size;
   }
 }
+
+/**
+ * True when an app is on the user's deny list. Entries are app ids as macOS reports
+ * them, or on Windows also an exe name ("notepad.exe") as the app's picker stores it.
+ */
+export function onDenyList(list: readonly string[], id: string | undefined | null): boolean {
+  if (!id) return false;
+  if (list.includes(id)) return true;
+  const keys = appKeys(id);
+  return list.some((d) => {
+    const entry = d.trim().toLowerCase();
+    return keys.includes(entry) || keys.includes(`exe:${entry}`) || keys.includes(`pkg:${entry}`) || id.toLowerCase() === entry;
+  });
+}

@@ -25,7 +25,7 @@ import {
   WIN_COMMAND_KEYS,
   WIN_FLOOR_SETTINGS_PANES,
 } from './lists.ts';
-import { appKeys, currentOS } from '../platform.ts';
+import { appKeys, currentOS, onDenyList } from '../platform.ts';
 
 export interface SafetyContext {
   /** The user's request, verbatim. */
@@ -103,7 +103,7 @@ function floorForApp(app: AppInfo | null, ctx: SafetyContext): Classification | 
   if (FLOOR_APPS.has(app.bundleId) || /tcc|securityagent/i.test(app.name) || (isWindows() && /^(user account control|windows security)$/i.test(app.name))) {
     return floor(`Kelpie never acts in ${app.name}`);
   }
-  if (ctx.denyApps.includes(app.bundleId)) return floor(`${app.name} is on your deny list`);
+  if (onDenyList(ctx.denyApps, app.bundleId)) return floor(`${app.name} is on your deny list`);
   if (SETTINGS_APPS.has(app.bundleId)) {
     const title = windowTitle(ctx);
     const paneText = `${title} ${ctx.snapshot?.nodes.filter((n) => n.role === 'AXHeading' || n.selected).map((n) => n.label ?? '').join(' ') ?? ''}`;
@@ -333,7 +333,7 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
     case 'open_app': {
       const id = ctx.resolvedBundleId ?? action.app;
       if (FLOOR_APPS.has(id) || /1password|bitwarden|keychain|passwords|keepass|lastpass|dashlane/i.test(action.app)) return floor(`Kelpie never opens ${action.app}`);
-      if (ctx.denyApps.includes(id)) return floor(`${action.app} is on your deny list`);
+      if (onDenyList(ctx.denyApps, id)) return floor(`${action.app} is on your deny list`);
       return local(`open ${action.app}`);
     }
 

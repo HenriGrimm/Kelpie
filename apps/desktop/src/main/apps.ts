@@ -1,15 +1,18 @@
 /**
  * Running apps for the deny-list picker, from `lsappinfo` (no permission
- * needed), with icons from the bundle.
+ * needed), with icons from the bundle. On Windows, from `tasklist /v` (apps
+ * with a window, keyed by image name such as "notepad.exe"), without icons.
  */
 
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { app } from 'electron';
 
 import type { RunningApp } from '../shared/ipc.ts';
 import { scoped } from './log.ts';
+import { parseTasklist } from './tasklist.ts';
 
 const run = promisify(execFile);
 const log = scoped('apps');
@@ -42,7 +45,23 @@ export function parseLsappinfo(text: string): Parsed[] {
   return out;
 }
 
+async function runningAppsWindows(): Promise<RunningApp[]> {
+  // Full path, so nothing earlier on PATH can stand in for tasklist.
+  const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe');
+  let stdout = '';
+  try {
+    ({ stdout } = await run(exe, ['/v', '/fo', 'csv', '/nh'], { maxBuffer: 8 * 1024 * 1024, timeout: 8000, windowsHide: true }));
+  } catch (error) {
+    log.warn('tasklist failed', error);
+    return [];
+  }
+  return parseTasklist(stdout)
+    .map((a): RunningApp => ({ bundleId: a.image, name: a.name }))
+    .sort((x, y) => x.name.localeCompare(y.name));
+}
+
 export async function runningApps(): Promise<RunningApp[]> {
+  if (process.platform === 'win32') return runningAppsWindows();
   let stdout = '';
   try {
     ({ stdout } = await run('/usr/bin/lsappinfo', ['list'], { maxBuffer: 8 * 1024 * 1024, timeout: 4000 }));
