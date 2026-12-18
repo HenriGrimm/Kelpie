@@ -64,14 +64,17 @@ class FakeVad implements VadLike {
 const loud = (ms: number) => new Float32Array(Math.round((ms / 1000) * SAMPLE_RATE)).fill(0.5);
 const quiet = (ms: number) => new Float32Array(Math.round((ms / 1000) * SAMPLE_RATE));
 
-/** Says one word per 200 ms of audio heard. */
+/** Says one word per 200 ms of audio heard, timed from the first loud sample (as a real model times words from the speech). */
 async function decode(samples: Float32Array): Promise<DecodeResult> {
-  const count = Math.max(1, Math.round(samples.length / (SAMPLE_RATE * 0.2)));
+  const first = Math.max(0, samples.findIndex((v) => Math.abs(v) > 0.1));
+  const last = samples.findLastIndex((v) => Math.abs(v) > 0.1);
+  const count = Math.max(1, Math.round((last - first + 1) / (SAMPLE_RATE * 0.2)));
   const words = Array.from({ length: count }, (_, i) => `w${i}`);
+  const at = first / SAMPLE_RATE;
   return {
     text: words.join(' '),
     tokens: words.flatMap((w) => [` ${w.slice(0, 1)}`, w.slice(1)]),
-    timestamps: words.flatMap((_, i) => [i * 0.2, i * 0.2 + 0.1]),
+    timestamps: words.flatMap((_, i) => [at + i * 0.2, at + i * 0.2 + 0.1]),
   };
 }
 
@@ -116,7 +119,7 @@ test('one utterance: partials while talking, then a final with word times, then 
   assert.equal(final.utterance, 0);
   assert.ok(Math.abs(final.t0 - 300) <= (VAD_WINDOW / SAMPLE_RATE) * 1000, `t0 ${final.t0}`);
   assert.ok(final.t1 > final.t0 + 900);
-  assert.equal(final.words?.[0].t, final.t0, 'the first word starts where the utterance does');
+  assert.ok(Math.abs(final.words![0].t - final.t0) <= (VAD_WINDOW / SAMPLE_RATE) * 1000, 'the first word starts where the utterance does');
   for (const partial of events.filter((e) => e.type === 'partial')) assert.equal(partial.utterance, 0);
   assert.equal(listen.heardSpeech, true);
   assert.equal(listen.finals, 1);
@@ -231,4 +234,48 @@ test('head mode stops partials early in an utterance; all mode resumes them', as
   assert.ok(events.filter((e) => e.type === 'partial').length > headPartials);
   await listen.stop();
   assert.equal(events.filter((e) => e.type === 'speech').length, 1);
+});
+
+test('a final hears a little audio from before the VAD segment, padded with silence, but nothing of the utterance before', async () => {
+  const heard: Float32Array[] = [];
+  const recording = async (samples: Float32Array) => {
+    heard.push(samples);
+    return decode(samples);
+  };
+  // A soft onset (below the fake VAD's 0.1) just before the loud part, like the "s" of "stop".
+  const soft = () => new Float32Array(Math.round(0.15 * SAMPLE_RATE)).fill(0.05);
+  const { listen, events } = session({ decode: recording, partialEveryMs: 60_000 });
+  await play(listen, quiet(600));
+  await play(listen, soft());
+  await play(listen, loud(400));
+  await play(listen, quiet(300));
+  await listen.stop();
+  const final = events.find((e) => e.type === 'final');
+  assert.ok(final && final.type === 'final');
+  const samples = heard.at(-1)!;
+  const segment = final.t1 - final.t0;
+  const pad = Math.round(0.25 * SAMPLE_RATE);
+  assert.ok(samples.length >= (segment / 1000) * SAMPLE_RATE + 2 * pad + 0.15 * SAMPLE_RATE, `decoded ${samples.length} samples`);
+  assert.ok(samples.subarray(0, pad).every((v) => v === 0), 'silence first');
+  assert.ok(samples.subarray(-pad).every((v) => v === 0), 'silence last');
+  assert.ok(samples.some((v) => v === Math.fround(0.05)), 'the soft onset is in the final decode');
+  assert.ok(Math.abs(final.words![0].t - 750) <= (VAD_WINDOW / SAMPLE_RATE) * 1000, `word times stay on the session clock (${final.words![0].t})`);
+});
+
+test('the pre-roll of a final never reaches back into the utterance before it', async () => {
+  const heard: Float32Array[] = [];
+  const recording = async (samples: Float32Array) => {
+    heard.push(samples);
+    return decode(samples);
+  };
+  const { listen } = session({ decode: recording, partialEveryMs: 60_000 });
+  // The fake VAD closes after three quiet windows (~96 ms): the second utterance starts right after.
+  await play(listen, loud(300));
+  await play(listen, quiet(120));
+  await play(listen, new Float32Array(Math.round(0.3 * SAMPLE_RATE)).fill(0.7));
+  await play(listen, quiet(300));
+  await listen.stop();
+  const second = heard.at(-1)!;
+  assert.ok(!second.some((v) => v === 0.5), 'no audio of the first utterance');
+  assert.ok(second.some((v) => v === Math.fround(0.7)));
 });
