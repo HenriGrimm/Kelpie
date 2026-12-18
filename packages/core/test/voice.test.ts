@@ -1,3 +1,6 @@
+// These tests check the macOS behaviour; they run the same on any OS (see windows.test.ts for Windows).
+process.env.KELPIE_PLATFORM ??= 'darwin';
+
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 

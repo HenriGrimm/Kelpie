@@ -332,6 +332,8 @@ Kelpie's first observation is ≈ 1–2k tokens:
 
 ### 3.3 Windows tier scheme (VRAM first, then RAM)
 
+> **Decision (2026-12-18), as built:** Windows runs **Qwen4-35B-A3B wherever graphics memory plus RAM holds it**, not only on Pro-W. llama-server runs with `--fit on --fit-target 1536` instead of `-ngl 999`, so llama.cpp keeps the shared weights and as many expert layers as fit on the GPU and the rest in RAM (checked: at a simulated 10 GB, 27 of 41 layers' experts move to RAM; KV at 32k is ≈ 0.5 GB). The budget is graphics memory − 1.5 GB plus 60% of RAM − 3 GB. The largest Unsloth quant that fits (UD-Q4_K_XL down to UD-Q2_K_XL; the first shard is what stays in memory, ≈ 16–25 GB) is picked. It needs a GPU with 6 GB or more and 24 GB of RAM or more. Tiers: Compact = Qwen3.5-9B fully on the GPU (or when Qwen4 doesn't fit); Standard = Qwen4 with experts in RAM; Pro = Qwen4 on 16 GB graphics and 32 GB RAM or more; Max = 32 GB graphics and 64 GB RAM or more. llama.cpp moved to b13435, since Qwen4 needs b12980 or later. Code: `qwen4ForPC` and `adjustForMachine` in packages/core/src/models/profiles.ts.
+
 **The principle.** On a discrete GPU, **VRAM capacity limits which model runs**, while **PCIe and CPU RAM bandwidth limit hybrid offload**. Prefill on any recent NVIDIA/AMD card is 10–20× faster than on a base M-series chip. So Windows tiers are chosen by "what fits in VRAM with margin", and calibration then gates the hybrid options.
 
 **Kelpie's VRAM budget is dedicated VRAM − 1.5 GB.** The 1.5 GB covers the desktop compositor, the browser's GPU process, and the Electron HUD (`IDXGIAdapter3` budget is authoritative at runtime). **The RAM budget** covers STT ≈ 2.1 GB, Electron ≈ 0.6 GB, core, and offloaded experts.

@@ -157,7 +157,7 @@ export class CoreHost implements CoreLink {
       this.setStatus({
         state: 'failed',
         attempt: this.attempt,
-        detail: `Kelpie’s engine crashed ${this.crashes.length} times in a few minutes. Open the logs, then restart it from the menu bar.`,
+        detail: `Kelpie’s engine crashed ${this.crashes.length} times in a few minutes. Open the logs, then restart it from ${process.platform === 'win32' ? 'Kelpie’s icon in the notification area' : 'the menu bar'}.`,
       });
       return;
     }

@@ -248,3 +248,39 @@ kbd,
     transition-duration: 1ms !important;
   }
 }
+
+/*
+ * Windows: no vibrancy behind the translucent surfaces and no rounded
+ * transparent windows, so the HUD, the confirm card and the panel sidebar get
+ * the same opaque colours as the snapshot renders, with their own corners.
+ * Segoe UI stands in for SF Pro.
+ */
+:root.platform-win32 {
+  --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-rounded: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace;
+}
+
+.platform-win32 .side {
+  background: #ece7e1;
+}
+
+.platform-win32 .hud,
+.platform-win32 .card {
+  background: #f4f0ea;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+@media (prefers-color-scheme: dark) {
+  .platform-win32 .side {
+    background: #262321;
+  }
+
+  .platform-win32 .hud,
+  .platform-win32 .card {
+    background: #2a2624;
+  }
+}

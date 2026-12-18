@@ -36,7 +36,7 @@ export class ConfirmCard {
     const win = createWindow('confirm', 'confirm', {
       width: CARD_WIDTH,
       height: this.height,
-      type: 'panel',
+      type: process.platform === 'win32' ? 'toolbar' : 'panel',
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -56,8 +56,10 @@ export class ConfirmCard {
       title: 'Kelpie needs your OK',
     });
     win.setAlwaysOnTop(true, 'screen-saver', 1);
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    win.setHiddenInMissionControl(true);
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      win.setHiddenInMissionControl(true);
+    }
     if (!this.snapshotMode) win.setContentProtection(true);
     win.on('closed', () => {
       this.win = null;

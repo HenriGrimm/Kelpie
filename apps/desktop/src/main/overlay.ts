@@ -78,7 +78,7 @@ export class Overlay {
   private create(display: Display): BrowserWindow {
     const win = createWindow('overlay', 'overlay', {
       ...display.bounds,
-      type: 'panel',
+      type: process.platform === 'win32' ? 'toolbar' : 'panel',
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -97,8 +97,10 @@ export class Overlay {
     });
     win.setIgnoreMouseEvents(true);
     win.setAlwaysOnTop(true, 'screen-saver', 2);
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    win.setHiddenInMissionControl(true);
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      win.setHiddenInMissionControl(true);
+    }
     if (!this.snapshotMode) win.setContentProtection(true);
     void whenLoaded(win).then(() => {
       this.sendOrigin(win, display);

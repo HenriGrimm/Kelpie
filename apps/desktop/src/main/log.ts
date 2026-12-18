@@ -1,7 +1,8 @@
 /**
- * App log at ~/Library/Logs/Kelpie/app.log, rotated at 5 MB (app.1.log …
- * app.3.log). Synchronous appends: the volume is low and a crash must not
- * lose the last lines.
+ * App log at ~/Library/Logs/Kelpie/app.log (Windows: %LOCALAPPDATA%\Kelpie\Logs,
+ * non-roaming; main.ts points app.getPath('logs') there too), rotated at 5 MB
+ * (app.1.log … app.3.log). Synchronous appends: the volume is low and a crash
+ * must not lose the last lines.
  */
 
 import fs from 'node:fs';
@@ -13,7 +14,10 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const MAX_BYTES = 5 * 1024 * 1024;
 const KEEP = 3;
 
-export const LOG_DIR = path.join(os.homedir(), 'Library', 'Logs', 'Kelpie');
+export const LOG_DIR =
+  process.platform === 'win32'
+    ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Kelpie', 'Logs')
+    : path.join(os.homedir(), 'Library', 'Logs', 'Kelpie');
 export const LOG_PATH = path.join(LOG_DIR, 'app.log');
 
 let size = -1;

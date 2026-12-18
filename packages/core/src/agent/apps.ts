@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AppInfo } from '@kelpie/protocol';
+import { currentOS } from '../platform.ts';
 
 const run = promisify(execFile);
 
@@ -93,13 +94,88 @@ async function buildIndex(): Promise<Map<string, string>> {
 }
 
 export async function warmAppIndex(): Promise<void> {
+  if (currentOS() === 'win32') return;
   index ??= await buildIndex();
+}
+
+/** Windows: names people say → ids the driver opens (an exe Windows resolves, or an AUMID). */
+const WIN_ALIASES: Record<string, string> = {
+  chrome: 'chrome.exe',
+  'google chrome': 'chrome.exe',
+  edge: 'msedge.exe',
+  'microsoft edge': 'msedge.exe',
+  firefox: 'firefox.exe',
+  notepad: 'notepad.exe',
+  explorer: 'explorer.exe',
+  'file explorer': 'explorer.exe',
+  'windows explorer': 'explorer.exe',
+  files: 'explorer.exe',
+  finder: 'explorer.exe',
+  word: 'winword.exe',
+  excel: 'excel.exe',
+  powerpoint: 'powerpnt.exe',
+  outlook: 'outlook.exe',
+  paint: 'mspaint.exe',
+  wordpad: 'wordpad.exe',
+  calculator: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',
+  settings: 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel',
+  'system settings': 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel',
+  'control panel': 'control.exe',
+  terminal: 'wt.exe',
+  'windows terminal': 'wt.exe',
+  'command prompt': 'cmd.exe',
+  cmd: 'cmd.exe',
+  powershell: 'powershell.exe',
+  'task manager': 'taskmgr.exe',
+  'snipping tool': 'Microsoft.ScreenSketch_8wekyb3d8bbwe!App',
+  photos: 'Microsoft.Windows.Photos_8wekyb3d8bbwe!App',
+  camera: 'Microsoft.WindowsCamera_8wekyb3d8bbwe!App',
+  clock: 'Microsoft.WindowsAlarms_8wekyb3d8bbwe!App',
+  'sticky notes': 'Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App',
+  store: 'Microsoft.WindowsStore_8wekyb3d8bbwe!App',
+  'microsoft store': 'Microsoft.WindowsStore_8wekyb3d8bbwe!App',
+};
+
+let winIndex: { name: string; id: string }[] | null = null;
+let winIndexAt = 0;
+
+/** Windows: running apps, then the Start menu's apps (from the driver), then aliases. */
+async function resolveWindowsApp(raw: string, running: AppInfo[], installed?: () => Promise<{ name: string; id: string }[]>): Promise<{ bundleId: string; name: string } | null> {
+  // An id the driver gave out: an AUMID, an exe path or a shell id.
+  if (/^[a-z]:\\|!|^appsfolder:/i.test(raw)) return { bundleId: raw, name: running.find((a) => a.bundleId === raw)?.name ?? raw };
+  const n = normalize(raw.replace(/\.exe$/i, ''));
+  const hit = running.find((a) => normalize(a.name) === n);
+  if (hit) return { bundleId: hit.bundleId, name: hit.name };
+  if (installed && (!winIndex || Date.now() - winIndexAt > 5 * 60_000)) {
+    try {
+      winIndex = await installed();
+      winIndexAt = Date.now();
+    } catch {
+      winIndex ??= [];
+    }
+  }
+  const apps = (winIndex ?? []).map((a) => ({ ...a, n: normalize(a.name) }));
+  const exact = apps.find((a) => a.n === n);
+  if (exact) return { bundleId: exact.id, name: exact.name };
+  if (WIN_ALIASES[n]) return { bundleId: WIN_ALIASES[n], name: raw };
+  const prefix = apps.find((a) => a.n.startsWith(n) || (n.length >= 4 && n.startsWith(a.n)));
+  if (prefix) return { bundleId: prefix.id, name: prefix.name };
+  const partial = running.find((a) => normalize(a.name).includes(n)) ?? apps.find((a) => n.length >= 3 && a.n.includes(n));
+  if (partial) return { bundleId: 'bundleId' in partial ? partial.bundleId : partial.id, name: partial.name };
+  // A program name Windows resolves itself ("notepad", "mspaint").
+  if (/^[a-z0-9_-]{2,40}$/i.test(raw.replace(/\.exe$/i, ''))) return { bundleId: `${raw.replace(/\.exe$/i, '')}.exe`, name: raw };
+  return null;
 }
 
 const looksLikeBundleId = (s: string) => /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+){2,}$/.test(s);
 
-export async function resolveApp(name: string, running: AppInfo[]): Promise<{ bundleId: string; name: string } | null> {
+export async function resolveApp(
+  name: string,
+  running: AppInfo[],
+  installed?: () => Promise<{ name: string; id: string }[]>,
+): Promise<{ bundleId: string; name: string } | null> {
   const raw = name.trim();
+  if (currentOS() === 'win32') return resolveWindowsApp(raw, running, installed);
   if (looksLikeBundleId(raw)) return { bundleId: raw, name: running.find((a) => a.bundleId === raw)?.name ?? raw };
   const n = normalize(raw);
   const hit = running.find((a) => normalize(a.name) === n);

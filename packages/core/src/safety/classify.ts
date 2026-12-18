@@ -20,8 +20,12 @@ import {
   SENSITIVE_APPS,
   SETTINGS_APPS,
   SHORTCUTS,
+  SHORTCUTS_WIN,
   TERMINAL_APPS,
+  WIN_COMMAND_KEYS,
+  WIN_FLOOR_SETTINGS_PANES,
 } from './lists.ts';
+import { appKeys, currentOS, onDenyList } from '../platform.ts';
 
 export interface SafetyContext {
   /** The user's request, verbatim. */
@@ -67,7 +71,23 @@ const local = (effect: string, reason = 'reversible, local'): Classification => 
 const floor = (reason: string, effect = 'refused'): Classification => ({ risk: 'floor', reason, effect, verb: null, facts: [] });
 
 const SCHEMES_ALWAYS = ['http', 'https', 'mailto'];
-const SCHEMES_NEVER = ['javascript', 'file', 'x-apple.systempreferences', 'data', 'vbscript'];
+const SCHEMES_NEVER = [
+  'javascript', 'file', 'x-apple.systempreferences', 'data', 'vbscript',
+  // Windows handlers that run code, install software or reach system settings (windows-port.md §4.3).
+  'ms-msdt', 'search-ms', 'search', 'ms-officecmd', 'ms-appinstaller', 'ms-settings', 'shell', 'res', 'mk', 'ms-its', 'its',
+  'jnlp', 'microsoft-edge', 'ms-cxh', 'ms-windows-store',
+];
+
+const isWindows = () => currentOS() === 'win32';
+const isExe = (app: AppInfo | null, exe: string) => !!app && appKeys(app.bundleId).includes(`exe:${exe}`);
+
+/** Windows places where typed text runs as a command: the Run box and File Explorer's address bar. */
+function commandBox(app: AppInfo | null, ctx: SafetyContext, target: AXNode | undefined): string | null {
+  if (!isWindows() || !isExe(app, 'explorer.exe')) return null;
+  if (/^run$/i.test(windowTitle(ctx).trim())) return 'the Run box';
+  if (target && isTextEntry(target) && /^(address|address bar|adresse|dirección|indirizzo)\b/i.test(target.label ?? '')) return "File Explorer's address bar";
+  return null;
+}
 
 function appOfTarget(ctx: SafetyContext): AppInfo | null {
   return ctx.hit?.app ?? ctx.snapshot?.app ?? ctx.frontmost;
@@ -80,19 +100,23 @@ function windowTitle(ctx: SafetyContext): string {
 /** Floor checks that apply to any action acting inside an app. */
 function floorForApp(app: AppInfo | null, ctx: SafetyContext): Classification | null {
   if (!app) return null;
-  if (FLOOR_APPS.has(app.bundleId) || /tcc|securityagent/i.test(app.name)) return floor(`Kelpie never acts in ${app.name}`);
-  if (ctx.denyApps.includes(app.bundleId)) return floor(`${app.name} is on your deny list`);
+  if (FLOOR_APPS.has(app.bundleId) || /tcc|securityagent/i.test(app.name) || (isWindows() && /^(user account control|windows security)$/i.test(app.name))) {
+    return floor(`Kelpie never acts in ${app.name}`);
+  }
+  if (onDenyList(ctx.denyApps, app.bundleId)) return floor(`${app.name} is on your deny list`);
   if (SETTINGS_APPS.has(app.bundleId)) {
     const title = windowTitle(ctx);
     const paneText = `${title} ${ctx.snapshot?.nodes.filter((n) => n.role === 'AXHeading' || n.selected).map((n) => n.label ?? '').join(' ') ?? ''}`;
-    if (FLOOR_SETTINGS_PANES.some((re) => re.test(paneText))) return floor(`Kelpie never changes ${title || 'privacy and security settings'}`);
+    const panes = isWindows() ? WIN_FLOOR_SETTINGS_PANES : FLOOR_SETTINGS_PANES;
+    if (panes.some((re) => re.test(paneText))) return floor(`Kelpie never changes ${title || 'privacy and security settings'}`);
   }
   return null;
 }
 
 function mentionsProtectedPath(text: string, ctx: SafetyContext): boolean {
-  const lower = text.toLowerCase();
-  return ctx.protectedPaths.some((p) => p && lower.includes(p.toLowerCase()));
+  // Windows paths may use either separator; compare with forward slashes.
+  const lower = text.toLowerCase().replace(/\\/g, '/');
+  return ctx.protectedPaths.some((p) => p && lower.includes(p.toLowerCase().replace(/\\/g, '/')));
 }
 
 function isTextEntry(node: AXNode | undefined): boolean {
@@ -163,20 +187,28 @@ function resolveKey(combo: string, ctx: SafetyContext): { label: string; node: A
   const app = appOfTarget(ctx);
   const snap = ctx.snapshot;
   const focused = snap?.focusedId != null ? ctx.lookup(snap.focusedId) : undefined;
-  const table = SHORTCUTS[combo];
+  const table = (isWindows() ? SHORTCUTS_WIN : SHORTCUTS)[combo];
+  const sendCombo = isWindows() ? 'ctrl+return' : 'cmd+return';
   if (table && app) {
     for (const entry of table) {
       if (entry.apps === 'any' || entry.apps?.has(app.bundleId)) return { label: entry.label, node: null };
     }
   }
-  if (combo === 'return' || combo === 'space' || combo === 'cmd+return') {
+  if (combo === 'return' || combo === 'space' || combo === sendCombo) {
     if (focused && /Button|MenuItem|Link|CheckBox|RadioButton|Row/.test(focused.role)) return { label: focused.label ?? focused.role, node: focused };
     if (combo !== 'space') {
       if (app && RETURN_SENDS.has(app.bundleId) && isTextEntry(focused) && combo === 'return') return { label: 'Send message', node: null };
       const multiLine = focused?.role === 'AXTextArea';
-      if (!multiLine || combo === 'cmd+return') {
+      if (!multiLine || combo === sendCombo) {
         const def = snap?.window?.defaultButton != null ? ctx.lookup(snap.window.defaultButton) : undefined;
         if (def) return { label: def.label ?? 'default button', node: def };
+        // Windows dialogs often expose no default button. When an enabled button could be
+        // the one Return presses and its label is irreversible, judge Return as that button.
+        if (isWindows() && !focused?.role.match(/Button|Link|MenuItem/)) {
+          const risky = (snap?.nodes ?? []).filter((n) => n.role === 'AXButton' && n.enabled && matchRiskWord(n.label ?? '', IRREVERSIBLE_WORDS));
+          if (risky.length === 1) return { label: risky[0].label ?? 'button', node: risky[0] };
+          if (risky.length > 1) return { label: risky.map((n) => n.label).join(' or '), node: null };
+        }
       }
     }
   }
@@ -237,7 +269,7 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
     case 'drag': {
       const f = floorForApp(app, ctx);
       if (f) return f;
-      if (app?.bundleId === 'com.apple.finder') {
+      if (app?.bundleId === 'com.apple.finder' || isExe(app, 'explorer.exe')) {
         const to = ctx.lookup(action.to);
         const effect = `Move items${to?.label ? ` to "${to.label}"` : ''}`;
         if (to && matchRiskWord(to.label ?? '', NOTABLE_WORDS)?.verb === 'move to trash') {
@@ -255,6 +287,10 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
       const target = action.kind === 'set' ? ctx.lookup(action.id) : ctx.snapshot?.focusedId != null ? ctx.lookup(ctx.snapshot.focusedId) : undefined;
       if (target?.secure) return floor('Kelpie never types into password fields');
       if (mentionsProtectedPath(action.text, ctx)) return floor("Kelpie never touches its own config, logs or app bundle");
+      const box = commandBox(app, ctx, target);
+      if (box) {
+        return { risk: 'irreversible', reason: `text typed into ${box} runs as a command`, effect: `Type into ${box}`, verb: 'type', facts: [{ label: 'App', value: app!.name }, { label: 'Text', value: action.text.slice(0, 200) }] };
+      }
       if (app && TERMINAL_APPS.has(app.bundleId)) {
         return { risk: 'irreversible', reason: 'text typed into a terminal can run commands', effect: `Type into ${app.name}`, verb: 'type', facts: [{ label: 'App', value: app.name }, { label: 'Text', value: action.text.slice(0, 200) }] };
       }
@@ -270,6 +306,12 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
     case 'key': {
       const f = floorForApp(app, ctx);
       if (f) return f;
+      if (isWindows() && WIN_COMMAND_KEYS.has(action.combo)) {
+        return { risk: 'irreversible', reason: 'opens the Run box, where typed text runs as a command', effect: 'Open the Run box', verb: 'run', facts: [] };
+      }
+      if (action.combo === 'return' && commandBox(app, ctx, ctx.snapshot?.focusedId != null ? ctx.lookup(ctx.snapshot.focusedId) : undefined)) {
+        return { risk: 'irreversible', reason: 'Return runs what was typed as a command', effect: 'Run command', verb: 'run', facts: [{ label: 'App', value: app!.name }] };
+      }
       if (app && TERMINAL_APPS.has(app.bundleId) && /^(return|ctrl\+c|ctrl\+d|ctrl\+z)$/.test(action.combo)) {
         return { risk: 'irreversible', reason: 'runs the command line in the terminal', effect: 'Run terminal command', verb: 'run', facts: [{ label: 'App', value: app.name }] };
       }
@@ -291,7 +333,7 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
     case 'open_app': {
       const id = ctx.resolvedBundleId ?? action.app;
       if (FLOOR_APPS.has(id) || /1password|bitwarden|keychain|passwords|keepass|lastpass|dashlane/i.test(action.app)) return floor(`Kelpie never opens ${action.app}`);
-      if (ctx.denyApps.includes(id)) return floor(`${action.app} is on your deny list`);
+      if (onDenyList(ctx.denyApps, id)) return floor(`${action.app} is on your deny list`);
       return local(`open ${action.app}`);
     }
 

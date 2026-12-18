@@ -165,7 +165,8 @@ function copyStatic() {
 function linkDevResources() {
   const res = path.join(DIST, 'resources');
   fs.mkdirSync(res, { recursive: true });
-  const llama = process.env.KELPIE_LLAMA_DIR || [path.join(os.homedir(), '.unsloth', 'llama.cpp', 'build', 'bin'), path.join(os.homedir(), '.minnow', 'models-runtime', 'llama-cpp')].find((d) => fs.existsSync(path.join(d, 'llama-server')));
+  const server = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const llama = process.env.KELPIE_LLAMA_DIR || [path.join(os.homedir(), '.unsloth', 'llama.cpp', 'build', 'bin'), path.join(os.homedir(), '.minnow', 'models-runtime', 'llama-cpp')].find((d) => fs.existsSync(path.join(d, server)));
   const links = {
     profiles: path.join(ROOT, 'profiles'),
     voice: path.join(ROOT, 'packages', 'voice', 'resources'),
@@ -174,7 +175,8 @@ function linkDevResources() {
   for (const [name, target] of Object.entries(links)) {
     const link = path.join(res, name);
     fs.rmSync(link, { force: true, recursive: false });
-    if (target && fs.existsSync(target)) fs.symlinkSync(target, link);
+    // Windows: directory junctions need no admin rights or Developer Mode, unlike symlinks.
+    if (target && fs.existsSync(target)) fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : undefined);
   }
 }
 

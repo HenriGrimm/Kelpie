@@ -4,6 +4,7 @@
  */
 
 import type { Action } from '../dsl/actions.ts';
+import { currentOS } from '../platform.ts';
 
 export interface FastPath {
   name: string;
@@ -34,6 +35,13 @@ export function matchFastPath(request: string): FastPath | null {
     if (!/\b(and|then|with|to|in|on|my|the|a|file|folder|window|tab)\b/i.test(app)) {
       return { name: 'open_app', actions: [{ kind: 'open_app', app }], summary: `Opened ${app}` };
     }
+  }
+  // Windows: the vetted script library and Apple Shortcuts are macOS-only for now; the pilot handles these.
+  if (currentOS() === 'win32') {
+    if (/^(?:screenshot|take a screenshot)$/i.test(text)) {
+      return { name: 'screenshot', actions: [{ kind: 'key', combo: 'win+printscreen', repeat: 1 }], summary: 'Took a screenshot' };
+    }
+    return null;
   }
   if ((m = /^(?:set (?:the )?volume to|volume)\s+(\d{1,3})\s*%?$/i.exec(text))) {
     const level = String(Math.min(100, Number(m[1])));

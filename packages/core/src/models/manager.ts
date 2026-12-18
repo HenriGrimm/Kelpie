@@ -14,6 +14,7 @@ import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download, isGguf, remoteFileInfo, sha256File } from './download.ts';
 import { LlamaServer, LoadExitError } from './llama.ts';
 import { findLlamaServer, locateModel, searchRoots, shardFiles, type LocatedModel } from './locate.ts';
+import { currentOS } from '../platform.ts';
 import { fitsMachine, loadLicenseAllowlist, type ModelSpec, type Profile } from './profiles.ts';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
@@ -257,6 +258,8 @@ export class ModelManager {
         ctx: p.ctx,
         kvType: p.kvType,
         maxImageTokens: p.maxImageTokens,
+        // Windows: llama.cpp places layers itself, keeping experts in RAM when graphics memory runs short.
+        fitTargetMiB: currentOS() === 'win32' ? 1536 : undefined,
         slotDir: path.join(this.opts.dataDir, 'cache', 'slots'),
         logFile: path.join(this.opts.dataDir, 'logs', 'llama-pilot.log'),
         alias: 'pilot',
