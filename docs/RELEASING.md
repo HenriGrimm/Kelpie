@@ -132,9 +132,9 @@ Kelpie.app updates itself from this repository's **published** releases (`apps/d
 3. Once Kelpie is idle (no task, card, question, or the user talking), the HUD shows "Kelpie x.y.z is ready to install" with an excerpt of the notes, **What's new**, **Later** and **Restart**. Restart quits, swaps the app and relaunches it. If the user ignores it, the update installs when Kelpie quits. Restart to Update from the tray during a task waits for the task to end.
 4. On the first launch of the new version the app restarts KelpieDriver from the new bundle (`launchctl kickstart -k gui/<uid>/com.kelpie.driver`), or re-registers it if `com.kelpie.driver.plist` changed, before core connects. Accessibility and Screen Recording grants carry over because the bundle id, Team ID and signing identity never change. **Don't change them**, or every user has to grant the permissions again.
 
-Users control it in **Settings › General › Updates** ("Check for updates automatically", on by default; turning it off stops all automatic checks) and from the tray (**Check for Updates…**, **Restart to Update**, **What's New**, the version). Requests carry nothing beyond a plain HTTP request: no cookies, and electron-updater's per-install `x-user-staging-id` is never created or sent.
+Users control it in **Settings › General › Startup and updates** ("Check for updates automatically", on by default; turning it off stops all automatic checks) and from the tray (**Check for Updates…**, **Restart to Update**, **What's New**; the version is in About Kelpie). Requests carry nothing beyond a plain HTTP request: no cookies, and electron-updater's per-install `x-user-staging-id` is never created or sent.
 
-Copies that can't update say why (Settings › General › Updates and the tray): development runs, ad-hoc signed CI builds (Squirrel.Mac would refuse them), and copies run from the DMG or a translocated folder ("Move Kelpie to the Applications folder").
+Copies that can't update say why (Settings › General › Startup and updates and the tray): development runs, ad-hoc signed CI builds (Squirrel.Mac would refuse them), and copies run from the DMG or a translocated folder ("Move Kelpie to the Applications folder").
 
 **Rules for releases**
 
