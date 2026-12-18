@@ -95,7 +95,7 @@ export class ModelManager {
   private fitting(): ModelSpec[] {
     const all = this.opts.profile.pilot.candidates;
     const mem = this.opts.memBytes ?? os.totalmem();
-    const fit = all.filter((c) => fitsMachine(c, mem));
+    const fit = all.filter((c) => fitsMachine(c, mem, this.opts.profile.pilot.ctx));
     if (!fit.length) return [all.reduce((a, b) => ((b.residentBytes ?? b.approxBytes) < (a.residentBytes ?? a.approxBytes) ? b : a))];
     return fit.filter((c) => c.name === fit[0].name);
   }

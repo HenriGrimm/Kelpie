@@ -50,17 +50,27 @@ export interface Profile {
   targets: { axStepSec: number; visionStepSec: number; coldFirstActionSec: number; evalPassRate: number };
 }
 
-/** What llama-server needs besides the weights: the mmproj, KV cache and compute buffers. */
-export const MODEL_OVERHEAD_BYTES = 1.5e9;
+/**
+ * What llama-server needs besides the weights at context `ctx`: the vision projector
+ * and compute buffers (≈ 1.3 GB) plus a KV cache that grows with the context. Measured
+ * with Qwen4 on an M5 Max (q8_0 KV, after a 6k-token prompt): 1.5 GB at 16k, 1.75 at
+ * 32k, 2.2 at 64k.
+ */
+export function modelOverheadBytes(ctx: number): number {
+  return 1.3e9 + ctx * 15_000;
+}
+
+/** Kelpie's own share of memory beside the model: the speech model (≈ 1.4 GB) and Electron (≈ 0.6 GB). */
+export const APP_RESERVE_BYTES = 2e9;
 
 /**
- * Whether a pilot candidate runs on a Mac with `memBytes` of RAM: resident
- * weights plus overhead within the ≈ 75% of RAM macOS lets the GPU wire by
- * default. The other 25% (4 GB on 16 GB, 16 GB on 64 GB) is left to macOS and
- * the user's apps, so the headroom scales with RAM.
+ * Whether a pilot candidate runs on a Mac with `memBytes` of RAM at context `ctx`:
+ * resident weights, llama-server's overhead and Kelpie's own speech model and app
+ * within the ≈ 75% of RAM macOS lets the GPU wire by default. The other 25% (6 GB on
+ * 24 GB, 16 GB on 64 GB) is left to macOS and the user's apps, so nothing swaps.
  */
-export function fitsMachine(spec: ModelSpec, memBytes: number): boolean {
-  return (spec.residentBytes ?? spec.approxBytes) + MODEL_OVERHEAD_BYTES <= 0.75 * memBytes;
+export function fitsMachine(spec: ModelSpec, memBytes: number, ctx: number): boolean {
+  return (spec.residentBytes ?? spec.approxBytes) + modelOverheadBytes(ctx) + APP_RESERVE_BYTES <= 0.75 * memBytes;
 }
 
 export const TIERS: TierId[] = ['compact', 'standard', 'pro', 'max'];
