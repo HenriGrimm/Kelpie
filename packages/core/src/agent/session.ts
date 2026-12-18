@@ -21,7 +21,7 @@ import { DriverError, type Driver } from '@kelpie/driver-client';
 import { actionGrammar, formatAction, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
 import type { ChatMessage, ChatResponse } from '../models/chat.ts';
 import type { Profile } from '../models/profiles.ts';
-import { compactObservation, diffObservation, formatFindResults, type DiffResult } from '../observe/observe.ts';
+import { compactObservation, diffObservation, formatFindResults, sameObservation, type DiffResult } from '../observe/observe.ts';
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
 import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
@@ -111,6 +111,8 @@ export class TaskSession {
   private answerWaiter: ((text: string) => void) | null = null;
   private known = new Map<number, AXNode>();
   private snapshot: Snapshot | null = null;
+  /** Set when an action may have changed the UI since `snapshot` was read. */
+  private stale = false;
   private shown: Set<number> | undefined;
   private sensitive = new Set<string>();
   private lastLook: { region: [number, number, number, number]; width: number; height: number } | null = null;
@@ -282,12 +284,14 @@ export class TaskSession {
     if (front && (FLOOR_APPS.has(front.bundleId) || onDenyList(this.deps.settings().denyApps, front.bundleId))) {
       const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
       this.snapshot = snap;
+      this.stale = false;
       return snap;
     }
     const snap = await this.deps.driver.call('ax.snapshot', { scope: 'window', maxNodes: this.deps.profile.observationTokens > 1500 ? 700 : 400, viewportOnly: true });
     for (const n of snap.nodes) this.known.set(n.id, n);
     if (SENSITIVE_APPS.has(snap.app.bundleId) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
     this.snapshot = snap;
+    this.stale = false;
     return snap;
   }
 
@@ -438,7 +442,37 @@ export class TaskSession {
     }
   }
 
-  private async execute(action: Action, pre: { point?: { x: number; y: number }; bundleId?: string }): Promise<{ ok: boolean; detail?: string; extra?: string }> {
+  /**
+   * An AX press can report success and do nothing: web content, SwiftUI rows and sidebars, and
+   * UIA selection items that select without opening often ignore it, and the pilot then spends a
+   * whole turn finding out before it tries a click. So after an AX press, read the window again;
+   * if nothing at all changed, click the element instead. Only for local-risk presses: a press
+   * whose effect is just slow to show would fire twice, which is harmless only when it is local.
+   */
+  private async pressVerified(id: number, node: AXNode | undefined, risk: RiskClass): Promise<{ ok: boolean; detail?: string }> {
+    const d = this.deps.driver;
+    let before = this.snapshot;
+    if (risk === 'local' && (this.stale || !before)) before = await this.observe().catch(() => null);
+    this.stale = true;
+    const r = await d.call('ax.perform', { id, fp: node?.fp });
+    if (r.method === 'click') return { ok: true, detail: 'pressed by clicking' };
+    if (r.blocked || !before || before.snapshotId === -1) return { ok: true };
+    await this.settle();
+    let after: Snapshot;
+    try {
+      after = await this.observe();
+    } catch {
+      return { ok: true };
+    }
+    if (!sameObservation(before, after)) return { ok: true };
+    if (risk !== 'local') return { ok: true, detail: 'the press changed nothing visible; if it should have, click it instead' };
+    if (!this.known.has(id)) return { ok: true };
+    this.stale = true;
+    await d.call('ax.perform', { id, fp: node?.fp, click: true });
+    return { ok: true, detail: 'the press changed nothing, so Kelpie clicked it' };
+  }
+
+  private async execute(action: Action, pre: { point?: { x: number; y: number }; bundleId?: string }, risk: RiskClass = 'local'): Promise<{ ok: boolean; detail?: string; extra?: string }> {
     const d = this.deps.driver;
     const node = 'id' in action && typeof action.id === 'number' ? this.known.get(action.id) : undefined;
     const needNode = (id: number) => {
@@ -448,8 +482,7 @@ export class TaskSession {
       case 'press': {
         needNode(action.id);
         this.showTarget(node, 'press', true);
-        const r = await d.call('ax.perform', { id: action.id, fp: node?.fp });
-        return { ok: true, detail: r.method === 'click' ? 'pressed by clicking' : undefined };
+        return await this.pressVerified(action.id, node, risk);
       }
       case 'set': {
         needNode(action.id);
@@ -611,7 +644,9 @@ export class TaskSession {
     }
     this.setPhase('acting', describeAction(action, this.known));
     try {
-      const r = await this.execute(action, pre);
+      // A press tracks this itself: it may re-read the window after acting.
+      if (!OBSERVING_KINDS.has(action.kind) && action.kind !== 'press') this.stale = true;
+      const r = await this.execute(action, pre, decision.risk);
       report(decision.risk, r.ok ? 'ok' : 'failed', r.detail);
       return { line, ok: r.ok, detail: [r.detail, r.extra].filter(Boolean).join('\n') || undefined, changesUi: !OBSERVING_KINDS.has(action.kind) };
     } catch (error) {
@@ -790,11 +825,13 @@ export class TaskSession {
             break;
           }
           // Let the UI catch up between dependent actions that change it.
-          if (r.changesUi && i < turn.actions.length - 1) await this.settle();
+          if (r.changesUi && this.stale && i < turn.actions.length - 1) await this.settle();
         }
-        if (uiChanged) await this.settle();
+        // A verified press may have settled and read the window already.
+        const reuse = uiChanged && !this.stale && this.snapshot !== null;
+        if (uiChanged && !reuse) await this.settle();
         const prev = snap;
-        snap = await this.observe();
+        snap = reuse ? this.snapshot! : await this.observe();
         const diff = this.diffText(prev, snap);
         const anyFailed = results.some((r) => !r.ok);
         failures = anyFailed ? failures + 1 : 0;

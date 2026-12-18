@@ -24,6 +24,8 @@ import { DriverError, type Driver } from './client.ts';
 export interface MockNode extends Partial<AXNode> {
   id: number;
   role: string;
+  /** The AX press reports success but does nothing; only a click (ax.perform click: true) works. */
+  ignoresAXPress?: boolean;
 }
 
 export interface MockApp {
@@ -192,9 +194,10 @@ export class MockDriver implements Driver {
         const found = this.node(p.id);
         if (!found) throw new DriverError('stale', `#${p.id} is gone`, method);
         if (p.fp && this.toAX(found.node, found.app).fp !== p.fp) throw new DriverError('stale', `#${p.id} changed`, method);
+        if (found.node.ignoresAXPress && !p.click) return r({ ok: true, method: 'ax' });
         const effect = found.app.onPress?.(found.node, this);
         if (effect === false) throw new DriverError('failed', 'no effect', method);
-        return r({ ok: true, method: 'ax' });
+        return r({ ok: true, method: p.click ? 'click' : 'ax' });
       }
       case 'ax.setValue': {
         const found = this.node(p.id);

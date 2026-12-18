@@ -206,3 +206,68 @@ test('speaking mid-task steers it: the model call in flight is dropped and the n
   assert.ok(last(calls[1].messages).includes('The user just said: \\"make the subject Q3\\"'), last(calls[1].messages));
   assert.ok(!last(calls[2].messages).includes('The user just said'), 'said once, not repeated');
 });
+
+function notesScene(): MockDriver {
+  const d = new MockDriver();
+  d.addApp({
+    info: { pid: 60, bundleId: 'com.apple.Notes', name: 'Notes', active: true, hidden: false },
+    window: { title: 'Notes' },
+    nodes: [
+      { id: 1, role: 'AXRow', label: 'Recipes', ignoresAXPress: true },
+      { id: 2, role: 'AXButton', label: 'Show folders' },
+      { id: 3, role: 'AXButton', label: 'Delete note', ignoresAXPress: true },
+      { id: 4, role: 'AXStaticText', label: 'All iCloud' },
+    ],
+    onPress: (node, scene) => {
+      const app = scene.front!;
+      if (node.label === 'Recipes') app.window.title = 'Recipes';
+      if (node.label === 'Show folders') app.nodes[3].label = 'Folders shown';
+      if (node.label === 'Delete note') app.nodes.splice(3, 1);
+    },
+  });
+  return d;
+}
+
+const performs = (d: MockDriver) => d.calls.filter((c) => c.method === 'ax.perform').map((c) => c.params as { id: number; click?: boolean });
+
+test('a press that changes nothing is retried as a click in the same turn', async () => {
+  const driver = notesScene();
+  const pilot = scriptedPilot(['> Open Recipes\npress #1', 'done "opened"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'open my recipes folder').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(driver.front!.window.title, 'Recipes');
+  assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[1, false], [1, true]]);
+  // One pilot turn did it, and the pilot is told a click was needed.
+  assert.equal(pilot.calls.length, 2);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /1\. ok: the press changed nothing, so Kelpie clicked it/);
+});
+
+test('a press that works is not clicked again', async () => {
+  const driver = notesScene();
+  const pilot = scriptedPilot(['> Show folders\npress #2', 'done "shown"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'show folders').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[2, false]]);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /~ #4 text "Folders shown"/);
+});
+
+test('a risky press that changes nothing is not clicked, only reported', async () => {
+  const driver = notesScene();
+  const pilot = scriptedPilot(['> Delete it\npress #3', 'done "x"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'delete this note').run();
+  assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[3, false]]);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /changed nothing visible; if it should have, click it instead/);
+});
+
+test('a press after another action in the same turn compares against a fresh read', async () => {
+  const driver = notesScene();
+  const pilot = scriptedPilot(['> Show folders, open Recipes\npress #2\npress #1', 'done "ok"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'open recipes').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(driver.front!.window.title, 'Recipes');
+  assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[2, false], [1, false], [1, true]]);
+});

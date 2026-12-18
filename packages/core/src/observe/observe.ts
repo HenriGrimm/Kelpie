@@ -206,6 +206,22 @@ export interface DiffResult {
  * a full observation when the app or window changed or the diff would not be
  * meaningfully cheaper.
  */
+/**
+ * True when two snapshots show the same window in the same state: same app, window, modal,
+ * focus and nodes. Used to tell whether an action that reported success had any effect.
+ */
+export function sameObservation(a: Snapshot, b: Snapshot): boolean {
+  if (a.snapshotId === -1 || b.snapshotId === -1) return false;
+  if (a.app.pid !== b.app.pid || (a.window?.title ?? null) !== (b.window?.title ?? null)) return false;
+  if ((a.window?.modal ?? false) !== (b.window?.modal ?? false) || a.focusedId !== b.focusedId) return false;
+  if (a.nodes.length !== b.nodes.length) return false;
+  const before = new Map(a.nodes.map((n) => [n.id, n]));
+  return b.nodes.every((n) => {
+    const old = before.get(n.id);
+    return old !== undefined && sameNode(old, n);
+  });
+}
+
 export function diffObservation(prev: Snapshot | null, next: Snapshot, opts: ObservationOptions & { prevShown?: Set<number> }): DiffResult {
   const sameSurface =
     prev &&
