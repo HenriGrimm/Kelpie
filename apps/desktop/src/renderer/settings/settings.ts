@@ -9,7 +9,7 @@ import type { Settings, TierId } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
-import { TIERS } from '../../shared/ipc.ts';
+import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
 import { $, h, kelpie } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
@@ -54,7 +54,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     options: [
       { value: 'ask', label: 'Ask', hint: 'Shows a card before anything that changes something.' },
       { value: 'auto', label: 'Auto (recommended)', hint: 'Goes ahead with safe steps. Asks before notable changes, sending, deleting or paying.' },
-      { value: 'full', label: 'Full', hint: 'Also handles notable changes without asking. Sending, deleting and paying still need your OK.' },
+      { value: 'full', label: 'Full', hint: 'Never asks. Sends, deletes and pays on its own; everything is in the activity log. It still refuses passwords and security settings.' },
     ],
     onChange: (v) => set({ autonomy: v }),
   });
@@ -89,10 +89,12 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
       wakeInput.blur();
     }
   });
+  const wakeHintText = (n: string): string => `Start with it: “${n}, open Safari” or “Hey ${n} … ”. Pause when you’re done; there’s no button to press. A short, distinctive name works best.`;
+  const wakeHint = h('div.hint', null, wakeHintText(s.settings.wakeWord));
   const wake = h(
     'div.row',
     null,
-    h('div.row-text', null, h('div.label', null, 'Name'), h('div.hint', null, 'Start with it: “Kelpie, open Safari” or “Hey Kelpie … ”. Pause when you’re done; there’s no button to press. A short, distinctive name works best.')),
+    h('div.row-text', null, h('div.label', null, 'Name'), wakeHint),
     wakeInput,
   );
   const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
@@ -114,6 +116,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
       speed.set(st.settings.speed);
       listen.set(st.settings.alwaysListening);
       if (document.activeElement !== wakeInput) wakeInput.value = st.settings.wakeWord;
+      wakeHint.textContent = wakeHintText(st.settings.wakeWord);
       speak.set(st.settings.speakResults);
       cursor.set(st.settings.showAgentCursor);
       login.set(st.openAtLogin);
@@ -264,7 +267,18 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   const tierBox = h('div.box');
   const modelBox = h('div.box');
   const tierSel = h('select.input', { id: 'tier', 'aria-label': 'Profile' }) as HTMLSelectElement;
-  tierSel.append(h('option', { value: '' }, 'Automatic'), ...(['compact', 'standard', 'pro', 'max'] as TierId[]).map((t) => h('option', { value: t }, `${TIERS[t].name} (${TIERS[t].ram})`)));
+  let tierFor: TierId | null = null;
+  const fillTiers = (best: TierId): void => {
+    if (tierFor === best) return;
+    tierFor = best;
+    const ok = new Set(tiersUpTo(best));
+    tierSel.replaceChildren(
+      h('option', { value: '' }, `Automatic: ${TIERS[best].name}, the best for this Mac`),
+      ...TIER_ORDER.map((t) =>
+        h('option', ok.has(t) ? { value: t } : { value: t, disabled: 'true' }, ok.has(t) ? `${TIERS[t].name}: ${TIERS[t].download} download${t === best ? '' : ', lighter'}` : `${TIERS[t].name}: needs ${TIERS[t].ram}`),
+      ),
+    );
+  };
   tierSel.addEventListener('change', () => set({ tierOverride: (tierSel.value || null) as TierId | null }));
 
   // Endpoint
@@ -325,7 +339,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     h('p.lede', null, 'Kelpie picks models that fit this Mac’s memory and leaves room for your apps.'),
     h('h2.group', null, 'This Mac'),
     tierBox,
-    h('div.box', { style: 'margin-top:10px' }, h('div.row', null, h('div.row-text', null, h('label', { for: 'tier' }, 'Profile'), h('div.hint', null, 'Automatic chooses by memory and a short speed test.')), tierSel)),
+    h('div.box', { style: 'margin-top:10px' }, h('div.row', null, h('div.row-text', null, h('label', { for: 'tier' }, 'Profile'), h('div.hint', null, 'Automatic picks the most capable profile this Mac runs well. A lighter one leaves more memory for your other apps and answers a little less cleverly. If its model isn’t on this Mac yet, it downloads when you pick it.')), tierSel)),
     h('h2.group', null, 'Models'),
     modelBox,
     h('div.button-row', null, h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'models.prepare' }) }, 'Download & Prepare'), h('button.btn', { type: 'button', onclick: () => { calib.textContent = 'Measuring… about 20 seconds.'; kelpie.send({ type: 'calibrate' }); } }, 'Run Speed Test'), calib),
@@ -354,6 +368,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
           h('dd', null, f.download),
         ),
       );
+      fillTiers(st.detectedTier);
       if (document.activeElement !== tierSel) tierSel.value = st.settings.tierOverride ?? '';
       const list = st.status?.models ?? [];
       modelBox.replaceChildren(

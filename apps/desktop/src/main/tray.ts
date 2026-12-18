@@ -7,7 +7,8 @@ import fs from 'node:fs';
 
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron';
 
-import type { AppState } from '../shared/ipc.ts';
+import type { TierId } from '@kelpie/protocol';
+import { TIER_ORDER, TIERS, tiersUpTo, type AppState } from '../shared/ipc.ts';
 import { formatCombo } from '../shared/hotkeys.ts';
 import { asset } from './paths.ts';
 import { scoped } from './log.ts';
@@ -27,6 +28,8 @@ export interface TrayActions {
   quit(): void;
   setLogin(on: boolean): void;
   setListening(on: boolean): void;
+  /** null: automatic (the best for this Mac). */
+  setProfile(tier: TierId | null): void;
   restartCore(): void;
   openLogs(): void;
 }
@@ -144,6 +147,17 @@ export class KelpieTray {
         checked: state.settings.alwaysListening,
         toolTip: 'Keep the microphone on so you can just say the name. Speech stays on this Mac.',
         click: (item) => this.actions.setListening(item.checked),
+      },
+      {
+        label: `Profile: ${TIERS[state.status?.tier ?? state.detectedTier].name}`,
+        submenu: [
+          { label: `Automatic (${TIERS[state.detectedTier].name})`, type: 'radio', checked: !state.settings.tierOverride, click: () => this.actions.setProfile(null) },
+          { type: 'separator' },
+          ...TIER_ORDER.map((t): MenuItemConstructorOptions => {
+            const ok = tiersUpTo(state.detectedTier).includes(t);
+            return { label: ok ? `${TIERS[t].name} · ${TIERS[t].download}` : `${TIERS[t].name} · needs ${TIERS[t].ram}`, type: 'radio', enabled: ok, checked: state.settings.tierOverride === t, click: () => this.actions.setProfile(t) };
+          }),
+        ],
       },
       ...(busy ? [{ label: `Now: ${truncate(task!.request || task!.phase, 42)}`, enabled: false } as MenuItemConstructorOptions] : []),
       { label: `Stop\t${formatCombo(state.settings.stopHotkey)}`, enabled: busy, click: () => this.actions.stop() },

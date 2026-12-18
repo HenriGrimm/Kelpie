@@ -38,8 +38,8 @@ const coreLog = scoped('core-log');
 
 /** After the mic fails, wait this long before trying always-listening again. */
 const MIC_RETRY_MS = 30_000;
-const DONE_HIDE_MS = 4200;
-const FAIL_HIDE_MS = 7000;
+const DONE_HIDE_MS = 2600;
+const FAIL_HIDE_MS = 4500;
 const MAX_STEPS = 60;
 
 const PRIVACY_URLS: Record<PrivacyPane, string> = {
@@ -133,6 +133,7 @@ export class Controller {
       quit: () => app.quit(),
       setLogin: (on) => this.setLogin(on),
       setListening: (on) => this.send({ type: 'settings.set', patch: { alwaysListening: on } }),
+      setProfile: (tier) => this.send({ type: 'settings.set', patch: { tierOverride: tier } }),
       restartCore: () => this.link.restart(),
       openLogs: () => void shell.openPath(LOG_PATH),
     });
@@ -151,7 +152,7 @@ export class Controller {
     if (!this.snapshot) this.mic.preload();
     this.mic.onFrame = (pcm, level) => {
       this.send({ type: 'voice.audio', pcm });
-      if (!this.voice.addressed) return;
+      if (!this.voice.addressed && !this.view.hearing) return;
       this.lastLocalLevelAt = Date.now();
       this.hud.level(level);
     };
@@ -250,7 +251,7 @@ export class Controller {
    */
   private render(patch: Partial<HudView>, force = false): void {
     if (this.view.mode === 'entry' && !force && patch.mode !== undefined && patch.mode !== 'entry') return;
-    const next: HudView = { ...this.view, ...patch, hotkeys: this.hotkeyLabels() };
+    const next: HudView = { ...this.view, ...patch, hotkeys: this.hotkeyLabels(), hearing: this.hearingNow() };
     if (next.mode !== 'done') delete next.hideAt;
     if (next.mode !== 'error') delete next.action;
     this.view = next;
@@ -260,6 +261,12 @@ export class Controller {
     }
     this.hud.setView(next);
     this.refreshTray();
+  }
+
+  /** Speech reaches Kelpie right now without saying the name. */
+  private hearingNow(): boolean {
+    if (this.voice.mode === 'off') return false;
+    return this.voice.addressed || !!this.voice.conversation || !!this.asking || !!this.card.request;
   }
 
   /** A real task is on screen (not just a command being spoken). */
@@ -305,14 +312,14 @@ export class Controller {
         detail: status.detail ?? 'Open the logs for details.',
         action: { id: 'restart-core', label: 'Restart Engine' },
       });
-      this.scheduleHide(12_000);
+      this.scheduleHide(9000);
     } else if (status.state === 'missing' && !this.snapshot) {
       this.render({
         ...this.blankView('error'),
         headline: 'Kelpie’s engine isn’t built yet',
         detail: status.detail ?? '',
       });
-      this.scheduleHide(8000);
+      this.scheduleHide(6000);
     } else if (status.state === 'up' && prev === 'restarting' && this.view.mode === 'error') {
       this.hideHud();
     }
@@ -377,7 +384,11 @@ export class Controller {
           return;
         }
         if (this.task && !this.asking) this.task.request = event.text;
-        if (this.asking || this.card.request) this.render({ partial: '' });
+        if (this.asking) {
+          // Answered by voice: the question is done; show the answer while Kelpie carries on.
+          this.asking = null;
+          this.render({ mode: 'thinking', request: event.text, partial: '', headline: '', detail: '' });
+        } else if (this.card.request) this.render({ partial: '' });
         else this.render({ mode: 'thinking', request: event.text, partial: '', headline: '', detail: '' });
         return;
       case 'voice.level':
@@ -717,6 +728,8 @@ export class Controller {
       this.voice.mode = 'off';
       void this.mic.stop().then(() => this.syncListening());
     }
+    // Keep the waveform in step with whether Kelpie can hear without the name.
+    if (this.view.mode !== 'hidden' && !!this.view.hearing !== this.hearingNow()) this.render({});
     this.applyHotkeys();
     this.refreshTray();
   }
@@ -748,7 +761,7 @@ export class Controller {
       ...(denied ? { action: { id: 'open-mic-settings' as const, label: 'Open Microphone Settings' } } : {}),
       taskKey: this.view.taskKey,
     }, true);
-    this.scheduleHide(9000);
+    this.scheduleHide(7000);
     this.schedulePushState();
   }
 
@@ -820,7 +833,7 @@ export class Controller {
         if (!from('hud') || !this.asking) return;
         this.send({ type: 'task.answer', text: cmd.text.trim() });
         this.asking = null;
-        this.render({ mode: 'acting', headline: 'Got it', detail: cmd.text.trim() });
+        this.render({ mode: 'thinking', request: cmd.text.trim(), partial: '', headline: '', detail: '' });
         return;
       case 'hud.close':
         if (!from('hud')) return;
@@ -982,9 +995,9 @@ export class Controller {
       headline: hk.wake ? `You’re all set. Say “${hk.wake}, …” whenever you need something.` : `You’re all set. Press ${hk.ptt} and say what you want.`,
       meta: `Or press ${hk.entry} to type`,
       taskKey: `welcome:${Date.now()}`,
-      hideAt: Date.now() + 6000,
+      hideAt: Date.now() + 4500,
     });
-    this.scheduleHide(6000);
+    this.scheduleHide(4500);
   }
 
   private about(): void {
@@ -1036,6 +1049,13 @@ export class Controller {
     this.hideHud();
   }
 
+  /** Snapshots: pretend always-listening is on and a conversation is open (no mic). */
+  debugHearing(on: boolean): void {
+    this.voice.mode = on ? 'ambient' : 'off';
+    this.voice.conversation = on;
+    this.render({});
+  }
+
   debugToggled(on: boolean): void {
     this.render({ toggled: on });
   }
@@ -1084,7 +1104,12 @@ export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Setting
       .filter((x) => /^[a-z][a-z0-9+.-]{0,40}$/.test(x) && !['javascript', 'file', 'data', 'vbscript'].includes(x))
       .slice(0, 100);
   }
-  for (const key of ['speakResults', 'memoryEnabled', 'showAgentCursor', 'onboarded'] as const) {
+  if (typeof p.wakeWord === 'string') {
+    // Core cleans it further (cleanWakeWord); here keep it short, printable and non-empty.
+    const w = p.wakeWord.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+    if (w) out.wakeWord = w;
+  }
+  for (const key of ['speakResults', 'memoryEnabled', 'showAgentCursor', 'onboarded', 'alwaysListening'] as const) {
     if (typeof p[key] === 'boolean') out[key] = p[key] as boolean;
   }
   if (typeof p.auditRetentionDays === 'number' && Number.isFinite(p.auditRetentionDays)) {

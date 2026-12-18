@@ -383,3 +383,135 @@ test('"stop" needs no name while Kelpie is busy, even over its own voice', () =>
     mock.timers.reset();
   }
 });
+
+// ── Fluid timing ────────────────────────────────────────────────────────────
+
+test('a finished sentence sends almost at once; a short one waits longer', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness();
+    l.startAmbient();
+    say(speech(0));
+    say(final(0, 'Kelpie, open Safari and search for flights.'));
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:Open Safari and search for flights.:wake'));
+    say(speech(1));
+    say(final(1, 'Kelpie, email Dana'));
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(!log.some((x) => x.startsWith('command:Email')), 'two words: maybe more coming');
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(log.some((x) => x.startsWith('command:Email Dana')));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('live words go to speculation once there are three', () => {
+  const drafts: string[] = [];
+  const { l, say } = harness({ onDraft: (t) => drafts.push(t) });
+  l.startAmbient();
+  say(speech(0));
+  say(partial(0, 'Kelpie open'));
+  say(partial(0, 'Kelpie open Safari and'));
+  assert.deepEqual(drafts, ['Open Safari and']);
+  l.dispose();
+});
+
+test('talking over Kelpie: its own echo is dropped, the user is heard', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let speaking = true;
+    let stopped = 0;
+    const { l, log, say } = harness({
+      selfSpeaking: () => speaking,
+      expectingAnswer: () => true,
+      isEcho: (t) => /dana/i.test(t),
+      onBargeIn: () => {
+        stopped += 1;
+        speaking = false;
+      },
+    });
+    l.startAmbient();
+    say(speech(0));
+    say(final(0, 'Send email to Dana Ruiz.'));
+    assert.ok(!log.some((x) => x.startsWith('command')), 'echo of Kelpie dropped');
+    say(speech(1));
+    say(final(1, 'Yes, send it.'));
+    mock.timers.tick(TIMING.completeMs);
+    assert.equal(stopped, 1);
+    assert.ok(log.includes('command:Yes, send it.:answer'));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('answering over Kelpie shows the words live; its own echo never does', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let speaking = true;
+    let stopped = 0;
+    const { l, log, say } = harness({
+      selfSpeaking: () => speaking,
+      expectingAnswer: () => true,
+      isEcho: (t) => /dana|ruiz|who/i.test(t),
+      onBargeIn: () => {
+        stopped += 1;
+        speaking = false;
+      },
+    });
+    l.startAmbient();
+    // Kelpie's own question, picked up by the mic: never shown, never sent.
+    say(speech(0));
+    say(partial(0, 'Who is Dana'));
+    assert.ok(!log.some((x) => x.startsWith('partial')), 'echo partial hidden');
+    say(final(0, 'Who is Dana Ruiz?'));
+    assert.ok(!log.some((x) => x.startsWith('command')));
+    // The user answers while Kelpie is still talking: words show as they come.
+    speaking = true;
+    say(speech(1));
+    say(partial(1, 'The one from'));
+    assert.equal(stopped, 1, 'Kelpie stops talking');
+    assert.ok(log.includes('partial:The one from'));
+    say(final(1, 'The one from marketing.'));
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:The one from marketing.:answer'));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('words taken early over Kelpie are dropped if the final turns out to be its echo', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness({
+      selfSpeaking: () => true,
+      expectingAnswer: () => true,
+      isEcho: (t) => /dana ruiz/i.test(t),
+    });
+    l.startAmbient();
+    say(speech(0));
+    say(partial(0, 'Donna'));
+    assert.ok(log.includes('partial:Donna'));
+    say(final(0, 'Send to Dana Ruiz.'));
+    mock.timers.tick(TIMING.unfinishedMs + 100);
+    assert.ok(!log.some((x) => x.startsWith('command')), 'echo dropped at the final');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a decisive reply sends with no pause; a decline acts on live words', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness({ expectingAnswer: () => true, decisive: (t, fin) => (fin ? /yes|cancel/i.test(t) : /cancel/i.test(t)) });
+    l.startAmbient();
+    say(speech(0));
+    say(final(0, 'Yes.'));
+    assert.ok(log.includes('command:Yes.:answer'));
+    say(speech(1));
+    say(partial(1, 'cancel'));
+    assert.ok(log.includes('command:cancel:answer'));
+  } finally {
+    mock.timers.reset();
+  }
+});

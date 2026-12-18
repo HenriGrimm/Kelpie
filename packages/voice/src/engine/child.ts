@@ -153,7 +153,7 @@ function createVad(): VadLike {
       sileroVad: {
         model: vadPath,
         threshold: 0.45,
-        minSilenceDuration: 0.45,
+        minSilenceDuration: 0.3,
         minSpeechDuration: 0.2,
         maxSpeechDuration: 20,
         windowSize: 512,

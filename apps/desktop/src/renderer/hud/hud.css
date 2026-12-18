@@ -507,7 +507,8 @@ body.snapshot .hud {
   height: 18px;
 }
 
-[data-mode='listening'] .wave {
+[data-mode='listening'] .wave,
+.hud.hearing .wave {
   display: block;
 }
 

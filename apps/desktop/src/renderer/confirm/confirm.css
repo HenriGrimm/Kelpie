@@ -165,6 +165,7 @@ h1 {
 
 footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 16px;
@@ -176,6 +177,19 @@ footer {
 
 footer .btn {
   height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#cancel {
+  flex: none;
+}
+
+#approve {
+  flex: 0 1 auto;
 }
 
 footer .btn kbd {
@@ -196,11 +210,15 @@ footer .btn kbd {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   font-size: 12px;
-  margin-right: 4px;
+  /* Its own line above the buttons, so the row never runs past the card. */
+  order: -1;
+  flex-basis: 100%;
+  justify-content: flex-end;
+  margin-bottom: 2px;
 }
 
 .card.counting .countdown {
-  display: inline-flex;
+  display: flex;
 }
 
 .countdown svg {

@@ -123,10 +123,16 @@ export class Mic {
 
   handleFrame(pcm: Int16Array, level: number): void {
     if (!this.capturing && !this.flushing) return;
+    if (!this.framesSeen) log.info('mic: first audio frame');
+    this.framesSeen += 1;
     this.onFrame?.(pcm, level);
   }
 
+  private framesSeen = 0;
+
   handleState(state: 'capturing' | 'stopped' | 'released' | 'error', error?: string, name?: string): void {
+    log.info(`mic: ${state}`);
+    if (state === 'capturing') this.framesSeen = 0;
     if (state === 'stopped') this.stopWaiter?.();
     if (state === 'error') {
       log.warn(`mic error: ${name ?? ''} ${error ?? ''}`);

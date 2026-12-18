@@ -79,6 +79,8 @@ export interface HudView {
   ambient: boolean;
   /** Listening between commands of a conversation: no name needed, "stop listening" ends it. */
   conversation?: boolean;
+  /** Kelpie hears the user right now without the name (conversation, a question, a card, mid-command): show the waveform on any pill. */
+  hearing?: boolean;
   /** The user is talking over the running task (to steer it): their words so far; null when not. */
   steering?: string | null;
   /** The name Kelpie answers to ("Kelpie"), for copy like "Say “Kelpie, …”". */
@@ -224,6 +226,10 @@ export interface TierFacts {
   download: string;
   targets: string;
 }
+
+export const TIER_ORDER: TierId[] = ['compact', 'standard', 'pro', 'max'];
+/** Profiles this machine can run: the detected one and every one below it. */
+export const tiersUpTo = (best: TierId): TierId[] => TIER_ORDER.slice(0, TIER_ORDER.indexOf(best) + 1);
 
 export const TIERS: Record<TierId, TierFacts> = {
   compact: {

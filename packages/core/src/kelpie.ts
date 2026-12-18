@@ -59,6 +59,8 @@ interface PendingConfirm {
   timer: NodeJS.Timeout | null;
   /** performance.now() when the card went up: spoken approval must start listening after it. */
   shownAt: number;
+  /** Kelpie asked out loud ("Send email to Dana. Shall I?"): a plain "yes" right after answers it. */
+  asked: boolean;
 }
 
 interface VoiceEngineLike {
@@ -120,6 +122,12 @@ export class Kelpie {
 
   constructor(opts: KelpieOptions) {
     this.opts = opts;
+    // A draft finished: start on the newest words, if they changed meanwhile.
+    this.speculator.onSettled = () => {
+      const next = this.draftPending;
+      this.draftPending = null;
+      if (next && this.listener?.state === 'addressed') this.speculateDraft(next);
+    };
     fs.mkdirSync(opts.dataDir, { recursive: true });
     this.settings = new SettingsStore(opts.dataDir);
     this.audit = new AuditLog(opts.dataDir, () => this.settings.get().auditRetentionDays);
@@ -155,8 +163,14 @@ export class Kelpie {
     if (this.opts.voice !== false) void this.initVoice();
     this.opts.emit({ type: 'settings', settings: this.settings.get() });
     this.opts.emit({ type: 'ready', status: this.status() });
+    let wakeWord = this.settings.get().wakeWord;
     this.settings.onChange((s) => {
       this.opts.emit({ type: 'settings', settings: s });
+      if (s.wakeWord !== wakeWord) {
+        wakeWord = s.wakeWord;
+        this.log('info', `voice: now answering to “${s.wakeWord}”`);
+        this.listener?.refreshName();
+      }
       this.selectProfile();
       void this.registerHotkeys();
     });
@@ -166,16 +180,25 @@ export class Kelpie {
   private selectProfile(): void {
     const memBytes = this.system?.memBytes ?? os.totalmem();
     const chip = this.system?.chip ?? os.cpus()[0]?.model ?? 'unknown';
-    const override = this.settings.get().tierOverride;
     const detected = detectTier({ memBytes, chip });
+    const order: TierId[] = ['compact', 'standard', 'pro', 'max'];
+    let override = this.settings.get().tierOverride;
+    // A profile can be lowered, never raised past what this machine runs.
+    if (override && detected.tier && order.indexOf(override) > order.indexOf(detected.tier)) {
+      this.log('warn', `profile ${override} needs more memory than this Mac has; using ${detected.tier}`);
+      override = null;
+    }
     const tier: TierId = override ?? detected.tier ?? 'compact';
     const profile = adjustForMachine(loadProfile(tier, this.profilesDir()), { memBytes });
     if (this.profile?.id === profile.id && this.models) return;
+    const switching = !!this.profile;
     this.profile = profile;
     if (this.models) this.models.setProfile(profile);
     else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, settings: () => this.settings.get(), emit: this.opts.emit, log: this.log });
     this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
     this.emitStatus();
+    // The user picked this profile: get its model (download if needed) and warm it.
+    if (switching) void this.models.prepare().then(() => this.prewarm()).catch((error) => this.log('warn', `profile switch: ${(error as Error).message}`));
   }
 
   private profilesDir(): string | undefined {
@@ -364,6 +387,7 @@ export class Kelpie {
     this.emitStatus();
   }
 
+  private audioFrames = 0;
   private speechInstall: Promise<void> | null = null;
 
   /**
@@ -446,8 +470,12 @@ export class Kelpie {
         if (state === 'addressed') {
           voice.stopSpeaking();
           this.task?.suppressActivity(60_000);
+          // Talking over a running task: it takes no further action until the words arrive.
+          if (this.task && !this.task.awaitingAnswer && !this.pending) this.task.hold(6000);
           if (!this.task) this.opts.emit({ type: 'task.phase', taskId: '', phase: 'listening' });
-        } else if (!this.task) {
+        } else if (this.task) {
+          this.task.release();
+        } else {
           this.speculator.abort();
           this.opts.emit({ type: 'task.phase', taskId: '', phase: 'idle' });
         }
@@ -455,8 +483,19 @@ export class Kelpie {
       onPartial: (text) => this.opts.emit({ type: 'voice.partial', text }),
       onLevel: (rms) => this.opts.emit({ type: 'voice.level', rms }),
       onWarm: () => this.warmForCommand(),
-      onPause: (text) => void this.speculate(text),
-      onResume: () => this.speculator.abort(),
+      onPause: (text) => void this.speculate(text, true),
+      onDraft: (text) => this.speculateDraft(text),
+      onResume: () => {
+        this.speculator.abort();
+        this.draftPending = null;
+      },
+      isEcho: (text) => this.isEcho(text),
+      onBargeIn: () => {
+        this.voice?.stopSpeaking();
+        this.speakingUntil = 0;
+      },
+      decisive: (text, final) => this.isDecisive(text, final),
+      taskRunning: () => !!this.task && !this.task.awaitingAnswer && !this.pending,
       onCommand: (text, info) => this.onSpokenCommand(text, info),
       log: (level, message) => this.log(level, message),
     });
@@ -470,7 +509,9 @@ export class Kelpie {
     else listener.startSession();
   }
 
-  private onSpokenCommand(text: string, info: CommandInfo): void {
+  private onSpokenCommand(spoken: string, info: CommandInfo): void {
+    // The speculated wording when only case or punctuation differ, so the task's first call matches it.
+    const text = !this.task && this.specText && sameWords(spoken, this.specText) ? this.specText : spoken;
     this.task?.suppressActivity(1500);
     this.log('info', `heard (${info.via}): ${process.env.KELPIE_DEBUG ? text : `${text.split(/\s+/).length} words`}`);
     this.opts.emit({ type: 'voice.final', text });
@@ -502,19 +543,60 @@ export class Kelpie {
       .catch((error) => this.log('debug', `warm: ${(error as Error).message}`));
   }
 
-  /** A pause: build the first turn this command would make and start it. Nothing acts on it until the command is sent. */
-  private async speculate(text: string): Promise<void> {
+  /**
+   * Build the first turn this command would make and start it. Nothing acts
+   * on it until the command is sent; a sent command whose words match
+   * (ignoring case and punctuation) reuses it. `replace`: a pause (latest
+   * words) takes the slot from an older draft.
+   */
+  private async speculate(text: string, replace = false): Promise<void> {
     if (this.task || this.pending || !this.driver || !this.models || !this.profile) return;
     if (matchFastPath(text) || controlWord(text)) return;
+    if (sameWords(text, this.specText) && this.speculator.active) return;
+    if (!replace && (this.specBuilding || this.speculator.busy)) {
+      this.draftPending = text;
+      return;
+    }
     const seq = ++this.specSeq;
     const pilot = this.models.pilot();
+    this.specBuilding = true;
     try {
       const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev }).firstTurn(pilot);
       if (seq !== this.specSeq || this.task) return;
+      this.specText = text;
       this.speculator.start(pilot, { messages: first.messages, grammar: first.grammar, thinking: false, maxTokens: 220 });
     } catch (error) {
       this.log('debug', `speculate: ${(error as Error).message}`);
+    } finally {
+      if (seq === this.specSeq) this.specBuilding = false;
     }
+  }
+
+  /** Live words while the user talks: speculate on them when the slot is free, else keep the latest for later. */
+  private speculateDraft(text: string): void {
+    if (sameWords(text, this.specText) && this.speculator.active) return;
+    void this.speculate(text);
+  }
+
+  private specText = '';
+  private specBuilding = false;
+  private draftPending: string | null = null;
+
+  /** Was this utterance (begun while Kelpie talked) just Kelpie's own voice? */
+  private isEcho(text: string): boolean {
+    const heard = wordsOf(text);
+    if (!heard.length) return true;
+    const said = new Set(wordsOf(this.lastSaid));
+    const inSaid = heard.filter((w) => said.has(w)).length;
+    return heard.length <= 2 ? inSaid === heard.length : inSaid / heard.length >= 0.6;
+  }
+
+  /** A reply that settles what is waiting: approve on the final words, decline even on live ones. */
+  private isDecisive(text: string, final: boolean): boolean {
+    const p = this.pending;
+    if (!p) return false;
+    const v = spokenAnswer(text, p.req, Infinity, p.shownAt, p.asked);
+    return final ? v !== null : v === false;
   }
 
   /**
@@ -524,7 +606,7 @@ export class Kelpie {
    */
   routeUtterance(text: string, listenStartedAt = Infinity): void {
     if (this.pending) {
-      const verdict = spokenAnswer(text, this.pending.req, listenStartedAt, this.pending.shownAt);
+      const verdict = spokenAnswer(text, this.pending.req, listenStartedAt, this.pending.shownAt, this.pending.asked);
       if (listenStartedAt < this.pending.shownAt) this.log('info', 'speech began before the confirm card: not counted as an answer');
       if (verdict !== null) this.replyConfirm(this.pending.req.confirmId, verdict);
       return;
@@ -613,16 +695,21 @@ export class Kelpie {
         if (this.pending?.req.confirmId !== req.confirmId) return;
         this.replyConfirm(req.confirmId, req.countdownSec != null, req.countdownSec != null ? 'countdown' : 'timeout');
       }, timeoutMs);
-      this.pending = { req, resolve, timer, shownAt: performance.now() };
-      if (this.taskSource === 'voice') this.say(req.verb ? `${req.title}. Say “${req.verb} it”, or “cancel”.` : `${req.title}. Approve it on screen, or say “cancel”.`);
+      const asked = this.taskSource === 'voice';
+      this.pending = { req, resolve, timer, shownAt: performance.now(), asked };
+      // Short, and without the words of an answer, so its echo is never taken for one.
+      if (asked) this.say(`${req.title}. Shall I?`);
       signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
       this.opts.emit({ type: 'confirm.request', confirm: req });
     });
   }
 
   /** Speak; speech that starts while Kelpie talks is not heard as the user. */
+  private lastSaid = '';
+
   private say(text: string): void {
     if (!this.voice || !text) return;
+    this.lastSaid = text;
     this.voice.stopSpeaking();
     this.opts.emit({ type: 'speak', text });
     this.speakingUntil = performance.now() + 60_000;
@@ -695,9 +782,12 @@ export class Kelpie {
           this.replyConfirm(cmd.confirmId, cmd.approve);
           return;
         case 'voice.begin':
+          this.log('info', `voice: begin (${cmd.ambient ? 'always listening' : 'one command'}; engine ${this.voice ? 'ready' : 'not ready'})`);
+          this.audioFrames = 0;
           this.voiceBegin(!!cmd.ambient);
           return;
         case 'voice.audio':
+          if (this.audioFrames++ === 0) this.log('info', `voice: audio arriving (listener ${this.listener?.state ?? 'none'})`);
           this.listener?.accept(cmd.pcm);
           return;
         case 'voice.press':
@@ -764,9 +854,23 @@ export class Kelpie {
  * the utterance is neither approval nor refusal.
  */
 /** voiceApproval, counted only when listening started after the card appeared. */
-export function spokenAnswer(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>, listenStartedAt: number, shownAt: number): boolean | null {
+const wordsOf = (s: string): string[] => s.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').split(/\s+/).filter(Boolean);
+/** The same words, ignoring case and punctuation. */
+export const sameWords = (a: string, b: string): boolean => !!a && !!b && wordsOf(a).join(' ') === wordsOf(b).join(' ');
+
+export function spokenAnswer(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>, listenStartedAt: number, shownAt: number, asked = false): boolean | null {
   if (listenStartedAt < shownAt) return null;
-  return voiceApproval(text, req);
+  const v = voiceApproval(text, req);
+  // Kelpie asked out loud and the reply is a plain yes and nothing else: that answers it,
+  // even for what can't be undone. A "yes" inside a longer sentence does not.
+  if (v === null && asked && plainYes(text)) return true;
+  return v;
+}
+
+/** "Yes", "yeah, do it", "go ahead please": a whole reply that is only a yes. */
+export function plainYes(text: string): boolean {
+  const t = text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  return /^((kelpie|ok|okay) )?(yes|yeah|yep|yup|sure|do it|go ahead|go for it|confirm|approve|approved)( (yes|do it|go ahead|please|thanks|thank you))*$/.test(t);
 }
 
 export function voiceApproval(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>): boolean | null {

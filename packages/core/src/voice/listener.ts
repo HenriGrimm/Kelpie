@@ -64,6 +64,16 @@ export interface ListenerDeps {
   onWarm(): void;
   /** A pause with a command so far: speculate on it. */
   onPause(text: string): void;
+  /** The live words of the command (a partial decode): speculate when free. */
+  onDraft?(text: string): void;
+  /** An utterance that began while Kelpie talked: is it Kelpie's own voice? */
+  isEcho?(text: string): boolean;
+  /** The user talked over Kelpie (not an echo): stop talking. */
+  onBargeIn?(): void;
+  /** A reply that settles what Kelpie is waiting for ("yes", "cancel"): send at once. `final` is false for live words. */
+  decisive?(text: string, final: boolean): boolean;
+  /** A task is running and not waiting on the user: a pause may be shorter (more words steer it). */
+  taskRunning?(): boolean;
   /** Speech resumed after a pause: speculation on the old text is stale. */
   onResume(): void;
   onCommand(text: string, info: CommandInfo): void;
@@ -73,8 +83,10 @@ export interface ListenerDeps {
 export const TIMING = {
   /** Extra silence after the VAD closes an utterance before sending. */
   endpointMs: 550,
+  /** ...when it is a finished sentence of three words or more, or steers a running task. */
+  completeMs: 200,
   /** The same when the command sounds unfinished. */
-  unfinishedMs: 1600,
+  unfinishedMs: 1300,
   /** After just the name ("Kelpie?"), how long to wait for the command. */
   wakeOnlyMs: 6000,
   /** After the hotkey, how long to wait for any speech. */
@@ -102,6 +114,10 @@ export class VoiceListener {
   private mode: 'off' | 'ambient' | 'session' = 'off';
   private addressed: Addressed | null = null;
   private ignored = new Set<number>();
+  /** Utterances that began while Kelpie talked: kept until the final shows whether it was Kelpie. */
+  private overSelf = new Set<number>();
+  /** Utterances over Kelpie's voice taken as an answer from their live words; their final is checked again. */
+  private readonly earlyBarge = new Set<number>();
   private notWake = new Set<number>();
   private openUtt: number | null = null;
   private lastUtt = -1;
@@ -235,6 +251,11 @@ export class VoiceListener {
 
   // ── Internals ───────────────────────────────────────────────────────────
 
+  /** The name changed: reopen the recognizer so it is biased toward the new one. Only between utterances. */
+  refreshName(): void {
+    if (this.state === 'ambient' && this.handle) this.rotate();
+  }
+
   private openHandle(): void {
     this.handle = this.deps.open((e) => this.onEvent(e));
     this.openedAt = performance.now();
@@ -242,6 +263,8 @@ export class VoiceListener {
     this.lastUtt = -1;
     this.ignored.clear();
     this.notWake.clear();
+    this.overSelf.clear();
+    this.earlyBarge.clear();
   }
 
   private rotate(): void {
@@ -319,7 +342,9 @@ export class VoiceListener {
       case 'speech':
         this.lastUtt = Math.max(this.lastUtt, e.utterance);
         if (this.deps.selfSpeaking()) {
-          this.ignored.add(e.utterance);
+          // Maybe Kelpie's own voice, maybe the user talking over it: the final decides.
+          if (this.deps.isEcho) this.overSelf.add(e.utterance);
+          else this.ignored.add(e.utterance);
           return;
         }
         this.openUtt = e.utterance;
@@ -353,6 +378,18 @@ export class VoiceListener {
 
   private onPartialEvent(u: number, text: string): void {
     this.lastUtt = Math.max(this.lastUtt, u);
+    if (this.overSelf.has(u)) {
+      // Answering while Kelpie still asks: once the words clearly aren't its own,
+      // take them as the answer now so they show as they're said. The final checks again.
+      if (this.addressed || this.mode === 'off' || !this.deps.expectingAnswer() || !text.trim() || !this.deps.isEcho || this.deps.isEcho(text)) return;
+      this.overSelf.delete(u);
+      this.earlyBarge.add(u);
+      this.deps.onBargeIn?.();
+      this.address('answer');
+      const b = this.addressed as Addressed | null;
+      if (!b) return;
+      b.fromUtt = u;
+    }
     if (this.ignored.has(u)) return;
     if (!this.addressed) {
       if (this.mode !== 'ambient' || this.notWake.has(u)) return;
@@ -380,13 +417,42 @@ export class VoiceListener {
     } else {
       a.parts.set(u, text);
     }
-    if (this.commandText()) this.clear('quiet');
-    this.deps.onPartial(this.commandText());
+    const draft = this.commandText();
+    if (draft) this.clear('quiet');
+    this.deps.onPartial(draft);
+    // A clear "cancel" / "no" acts on the live words; approving waits for the final.
+    if (draft && this.deps.decisive?.(draft, false)) {
+      this.send();
+      return;
+    }
+    if (draft.split(/\s+/).length >= 3) this.deps.onDraft?.(draft);
   }
 
   private onFinalEvent(u: number, text: string): void {
     this.lastUtt = Math.max(this.lastUtt, u);
     if (this.openUtt === u) this.openUtt = null;
+    if (this.earlyBarge.delete(u) && this.addressed?.fromUtt === u && (!text.trim() || this.deps.isEcho?.(text))) {
+      // It was Kelpie's own voice after all: drop it.
+      this.deps.log('debug', 'voice: heard Kelpie\'s own voice; dropped');
+      this.endAddressed();
+      return;
+    }
+    if (this.overSelf.delete(u)) {
+      if (!text.trim() || this.deps.isEcho?.(text)) {
+        this.deps.log('debug', 'voice: heard Kelpie\'s own voice; dropped');
+        return;
+      }
+      // The user talked over Kelpie: treat it as if it began now.
+      this.deps.onBargeIn?.();
+      if (!this.addressed && this.mode !== 'off' && !controlWord(text) && (this.deps.expectingAnswer() || (this.mode === 'ambient' && this.conversing))) {
+        this.address(this.deps.expectingAnswer() ? 'answer' : 'conversation');
+        const a = this.addressed as Addressed | null;
+        if (a) {
+          a.fromUtt = u;
+          if (a.via === 'conversation') a.wakeUtt = u;
+        }
+      }
+    }
     // "Stop" works any time Kelpie is busy (working, asking, talking): no name,
     // even over Kelpie's own voice. Stopping is always the safe direction.
     if (!this.addressed && this.mode !== 'off' && this.deps.busy() && controlWord(text) === 'stop') {
@@ -447,7 +513,7 @@ export class VoiceListener {
       return;
     }
     this.clear('quiet');
-    if (controlWord(command)) {
+    if (controlWord(command) || this.deps.decisive?.(command, true)) {
       this.send();
       return;
     }
@@ -456,7 +522,21 @@ export class VoiceListener {
     this.endpointTimer = setTimeout(() => {
       this.endpointTimer = null;
       if (this.openUtt === null) this.send();
-    }, soundsUnfinished(command) ? TIMING.unfinishedMs : TIMING.endpointMs);
+    }, this.endpointFor(command));
+  }
+
+  /**
+   * How long to wait after an utterance closes before sending. A finished
+   * sentence goes almost at once (speech that follows steers the task it
+   * started); a short or trailing one waits for more.
+   */
+  private endpointFor(command: string): number {
+    if (soundsUnfinished(command)) return TIMING.unfinishedMs;
+    const via = this.addressed?.via;
+    if (via === 'answer' || this.deps.taskRunning?.()) return TIMING.completeMs;
+    const words = command.split(/\s+/).filter(Boolean).length;
+    if (words >= 3 && /[.?!]["')\]]?$/.test(command.trim())) return TIMING.completeMs;
+    return TIMING.endpointMs;
   }
 
   private armQuiet(ms: number): void {

@@ -202,12 +202,23 @@ export class TaskSession {
     const t = text.trim();
     if (!t || this.abort.signal.aborted) return;
     this.steers.push(t);
+    this.said.push(t);
+    this.holdUntil = 0;
+    // The latest words are what the user sees as the request now.
+    this.deps.emit({ type: 'task.request', taskId: this.taskId, text: t });
     this.deps.log('info', 'task: steered by the user');
     this.setPhase('thinking', `Got it: ${t.length > 60 ? `${t.slice(0, 59)}…` : t}`);
     this.turnAbort?.abort();
   }
 
   private steers: string[] = [];
+  /** Everything the user said to steer this task, in order. */
+  private said: string[] = [];
+
+  /** What the user asked most recently: the request, or the latest steer. */
+  get latestRequest(): string {
+    return this.said.at(-1) ?? this.request;
+  }
   private turnAbort: AbortController | null = null;
 
   /** Queued steering as one line for the model, or null. */
@@ -241,11 +252,27 @@ export class TaskSession {
   }
 
   private async waitIfPaused(): Promise<void> {
-    while (this.paused && !this.abort.signal.aborted) {
-      await new Promise<void>((r) => this.resumeWaiters.push(r));
+    while ((this.paused || performance.now() < this.holdUntil) && !this.abort.signal.aborted) {
+      if (this.paused) await new Promise<void>((r) => this.resumeWaiters.push(r));
+      else await new Promise<void>((r) => setTimeout(r, Math.min(50, this.holdUntil - performance.now())));
     }
     this.checkStop();
   }
+
+  /**
+   * The user started talking over the task: take no further action for a
+   * moment (they are probably steering it). Released by steer() or release().
+   */
+  hold(ms = 5000): void {
+    if (this.abort.signal.aborted) return;
+    this.holdUntil = performance.now() + ms;
+  }
+
+  release(): void {
+    this.holdUntil = 0;
+  }
+
+  private holdUntil = 0;
 
   // ── Observation ───────────────────────────────────────────────────────────
 
@@ -292,7 +319,8 @@ export class TaskSession {
   private safetyContext(extra: Partial<SafetyContext> = {}): SafetyContext {
     const settings = this.deps.settings();
     return {
-      request: this.request,
+      // Every word the user said for this task: a site named while steering counts as named.
+      request: [this.request, ...this.said].join('\n'),
       snapshot: this.snapshot,
       frontmost: this.snapshot?.app ?? null,
       lookup: (id) => this.known.get(id),
@@ -394,7 +422,7 @@ export class TaskSession {
       risk: decision.risk,
       title: decision.effect.length > 2 ? capitalize(decision.effect) : formatAction(action),
       facts: decision.facts,
-      request: this.request,
+      request: this.latestRequest,
       verb: decision.verb ?? 'yes',
       countdownSec: decision.countdownSec,
       app: this.snapshot?.app,

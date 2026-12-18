@@ -240,6 +240,25 @@ export async function runSnapshotTour(c: Controller, dir: string): Promise<void>
     await sleep(600);
     await shoot(c.hud.window, 'hud-10-done', theme);
 
+    // The same pills while Kelpie can hear without the name: the waveform stays up.
+    if (want('hud-13')) {
+      const t3 = `${task}-hear`;
+      c.debugHearing(true);
+      ev({ type: 'task.request', taskId: t3, text: request });
+      ev({ type: 'task.phase', taskId: t3, phase: 'acting' });
+      ev({ type: 'task.ask', taskId: t3, question: 'Which Dana: Dana Ruiz or Dana Lee?' });
+      const lv3 = levels(900);
+      await sleep(600);
+      await shoot(c.hud.window, 'hud-13a-asking-hearing', theme, { screen: false });
+      await lv3;
+      ev({ type: 'task.done', taskId: t3, ok: true, summary: 'Sent the Q4 report to Dana Ruiz.', steps: 8, elapsedMs: 9400 });
+      const lv4 = levels(900);
+      await sleep(600);
+      await shoot(c.hud.window, 'hud-13b-done-hearing', theme, { screen: false });
+      await lv4;
+      c.debugHearing(false);
+    }
+
     // Failed
     const t2 = `${task}-fail`;
     ev({ type: 'task.request', taskId: t2, text: 'Export this page as a PDF' });

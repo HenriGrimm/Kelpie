@@ -58,10 +58,11 @@ async function open(): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  forwarding = true;
   try {
     starting = open();
     await starting;
+    // After open(): opening a fresh stream calls release(), which clears forwarding.
+    forwarding = true;
     kelpie.send({ type: 'mic.state', state: 'capturing' });
   } catch (error) {
     forwarding = false;

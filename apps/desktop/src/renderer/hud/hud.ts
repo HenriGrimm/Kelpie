@@ -250,7 +250,7 @@ function renderFooter(v: HudView): void {
   } else if (v.mode === 'asking') {
     footer.append(
       h('span', null, kbd('↩', 'Return'), 'Answer'),
-      v.ambient ? h('span', null, 'or just say it') : h('span', null, 'or press', kbd(v.hotkeys.ptt), 'and say it'),
+      v.ambient || v.hearing ? h('span', null, 'or just say it') : h('span', null, 'or press', kbd(v.hotkeys.ptt), 'and say it'),
     );
   }
 }
@@ -317,6 +317,9 @@ function render(next: HudView): void {
   const compact = isCompact(next);
   hud.classList.toggle('compact', compact);
   hud.classList.toggle('failed', next.mode === 'done' && !next.ok);
+  // The waveform shows whenever Kelpie can hear without its name, on any pill.
+  const waving = next.mode === 'listening' || (!!next.hearing && next.mode !== 'entry');
+  hud.classList.toggle('hearing', waving);
 
   setBadge(next.mode, next.ok);
   renderEyebrow(next);
@@ -354,7 +357,7 @@ function render(next: HudView): void {
     lastAnnounce = a.text;
     announce(a.assertive ? alertRegion : live, a.text);
   }
-  if (next.mode === 'listening') startWave();
+  if (waving) startWave();
   else stopWave();
   measure();
   syncPointer();

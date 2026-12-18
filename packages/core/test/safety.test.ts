@@ -110,8 +110,13 @@ test('autonomy levels', () => {
   assert.equal(classifyAndDecide(parseAction('press #1'), c).countdownSec, 3);
   assert.equal(classifyAndDecide(parseAction('press #1'), { ...c, autonomy: 'full' }).verdict, 'proceed');
   assert.equal(classifyAndDecide(parseAction('press #1'), { ...c, autonomy: 'ask' }).countdownSec, null);
-  assert.equal(classifyAndDecide(parseAction('press #2'), { ...c, autonomy: 'full' }).verdict, 'confirm');
-  assert.equal(classifyAndDecide(parseAction('shortcut "Make GIF"'), { ...c, autonomy: 'full' }).verdict, 'confirm');
+  // Full asks about nothing, irreversible included; Auto still confirms those.
+  assert.equal(classifyAndDecide(parseAction('press #2'), { ...c, autonomy: 'full' }).verdict, 'proceed');
+  assert.equal(classifyAndDecide(parseAction('shortcut "Make GIF"'), { ...c, autonomy: 'full' }).verdict, 'proceed');
+  assert.equal(classifyAndDecide(parseAction('press #2'), c).verdict, 'confirm');
+  assert.equal(classifyAndDecide(parseAction('shortcut "Make GIF"'), c).countdownSec, null);
+  // The floor is refused at every level.
+  assert.equal(classifyAndDecide(parseAction('open_app "1Password"'), { ...c, autonomy: 'full' }).verdict, 'deny');
 });
 
 test('coordinate clicks classify by hit-tested element', () => {

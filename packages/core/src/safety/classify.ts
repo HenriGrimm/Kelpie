@@ -52,7 +52,7 @@ export interface Classification {
   effect: string;
   verb: string | null;
   facts: { label: string; value: string }[];
-  /** Confirm even under Full autonomy (Shortcuts). */
+  /** Confirm without a countdown under Auto (Shortcuts); Full still proceeds. */
   alwaysConfirm?: boolean;
 }
 
@@ -323,15 +323,20 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
   }
 }
 
-/** Applies the autonomy level to a classification. */
+/**
+ * Applies the autonomy level to a classification. Full asks about nothing:
+ * every action short of the floor proceeds (and is audited). The floor is
+ * never a question; it is refused at every level.
+ */
 export function decide(c: Classification, autonomy: AutonomyLevel, countdownSec = 3): Decision {
   switch (c.risk) {
     case 'floor':
       return { ...c, verdict: 'deny', countdownSec: null };
     case 'irreversible':
+      if (autonomy === 'full') return { ...c, verdict: 'proceed', countdownSec: null };
       return { ...c, verdict: 'confirm', countdownSec: null };
     case 'notable':
-      if (autonomy === 'full' && !c.alwaysConfirm) return { ...c, verdict: 'proceed', countdownSec: null };
+      if (autonomy === 'full') return { ...c, verdict: 'proceed', countdownSec: null };
       return { ...c, verdict: 'confirm', countdownSec: autonomy === 'ask' || c.alwaysConfirm ? null : countdownSec };
     case 'local':
       return { ...c, verdict: 'proceed', countdownSec: null };

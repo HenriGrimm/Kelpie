@@ -86,4 +86,10 @@ test('spoken approval only counts when listening started after the card', () => 
   assert.equal(spokenAnswer('yeah', req, 2000, 1000), null);
   assert.equal(spokenAnswer('yes, send it', req, 2000, 1000), true);
   assert.equal(spokenAnswer('yeah', { verb: 'save', risk: 'notable' }, 2000, 1000), true);
+  // Kelpie asked out loud: a plain yes answers even an irreversible card; a yes inside chatter does not.
+  assert.equal(spokenAnswer('Yes.', req, 2000, 1000, true), true);
+  assert.equal(spokenAnswer('yeah go ahead', req, 2000, 1000, true), true);
+  assert.equal(spokenAnswer('yes I think the weather is nice', req, 2000, 1000, true), null);
+  assert.equal(spokenAnswer('Yes.', req, 500, 1000, true), null, 'said before the card');
+  assert.equal(spokenAnswer('no', req, 2000, 1000, true), false);
 });

@@ -41,6 +41,8 @@ export class Speculator {
   private warming = false;
   hits = 0;
   misses = 0;
+  /** Called when a speculative call finishes (or fails), so the next draft can start. */
+  onSettled: (() => void) | null = null;
   private log: (level: 'debug' | 'info', message: string) => void;
 
   constructor(log: (level: 'debug' | 'info', message: string) => void) {
@@ -96,8 +98,9 @@ export class Speculator {
     running.promise.then(
       () => {
         running.done = true;
+        this.onSettled?.();
       },
-      () => undefined,
+      () => this.onSettled?.(),
     );
     this.spec = running;
   }
@@ -124,6 +127,11 @@ export class Speculator {
     if (!this.spec) return;
     this.spec.abort.abort();
     this.spec = null;
+  }
+
+  /** A speculative call is running (not finished): the slot is taken. */
+  get busy(): boolean {
+    return !!this.spec && !this.spec.done && !this.spec.abort.signal.aborted;
   }
 
   get active(): boolean {
