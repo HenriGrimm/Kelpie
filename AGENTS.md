@@ -12,7 +12,7 @@ A local, open-source, voice-driven desktop agent for Apple Silicon Macs. It is a
 - **Four tiers: 24 / 32 / 64 / 128 GB.** Every change that touches models, prompts or the agent loop must state its effect on the Compact (24 GB) tier. Prompt tokens and resident memory are budgets, not suggestions.
 - **Safety is deterministic.** The action classifier runs after the model and before the driver, and must not depend on model output to decide.
 - **The driver stays small.** KelpieDriver (Swift) holds Accessibility and Screen Recording grants. Keep it free of network code and third-party dependencies where possible.
-- **Licenses:** the project license is not chosen yet (Apache-2.0 is proposed). Models shipped in profiles must be Apache-2.0, MIT or CC-BY-4.0. No non-commercial weights in defaults.
+- **Licenses:** the project is Apache-2.0 ([LICENSE](LICENSE)). Models shipped in profiles must be Apache-2.0, MIT or CC-BY-4.0. No non-commercial weights in defaults.
 
 ## Layout
 
