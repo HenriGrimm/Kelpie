@@ -308,8 +308,12 @@ export class Hud {
       return;
     }
     if (!changed) return;
+    // The page reflows at once and an animated frame trails it by a few
+    // frames, clipping or padding the content meanwhile. While a task runs
+    // the height follows its steps, so snap there (issue #21).
+    const running = this.view?.mode === 'thinking' || this.view?.mode === 'acting' || this.view?.mode === 'confirming';
     try {
-      win.setBounds(frame, this.visible && this.animate);
+      win.setBounds(frame, this.visible && this.animate && !running);
     } catch (error) {
       log.warn('resize failed', error);
     }
