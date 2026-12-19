@@ -284,3 +284,24 @@ export function modifierGlyphs(e: { ctrlKey: boolean; altKey: boolean; shiftKey:
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/**
+ * VoiceOver takes every ⌃⌥ combo (its "VO" keys), so a Kelpie shortcut with
+ * both never reaches Kelpie while it runs: ⌃⌥K opens VoiceOver's keyboard
+ * help instead of the task box. Windows screen readers use Insert or Caps
+ * Lock, so Ctrl+Alt is fine there.
+ */
+export function clashesWithVoiceOver(text: string): boolean {
+  if (isWindows()) return false;
+  const combo = parseCombo(text);
+  return !!combo && combo.mods.includes('ctrl') && combo.mods.includes('alt');
+}
+
+/** The same shortcut with ⌃⇧ in place of ⌃⌥ ("ctrl+alt+k" → "ctrl+shift+k"). */
+export function voiceOverSafe(text: string): string {
+  const combo = parseCombo(text);
+  if (!combo || !clashesWithVoiceOver(text)) return text;
+  const mods = combo.mods.filter((m) => m !== 'alt');
+  if (!mods.includes('shift')) mods.push('shift');
+  return serializeCombo({ mods, key: combo.key });
+}

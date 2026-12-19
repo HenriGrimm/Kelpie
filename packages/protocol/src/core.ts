@@ -60,6 +60,20 @@ export type CoreCommand =
    * decides what to run with `task.start`.
    */
   | { type: 'voice.hold'; on: boolean }
+  /**
+   * A screen reader is running (VoiceOver, Narrator, NVDA…), as Electron
+   * detects it. While on, its speech must never answer for the user: a confirm
+   * card or a question takes a spoken reply only through the talk hotkey, no
+   * card counts down, key presses don't pause a task (they are the screen
+   * reader's own navigation), and status lines go to the screen reader.
+   */
+  | { type: 'a11y.screenReader'; on: boolean }
+  /**
+   * For a screen reader user: post `text` as an accessibility announcement,
+   * or with `speak`, say it in Kelpie's own voice (macOS ignores announcements
+   * from an app that isn't in front, and Kelpie's windows never are).
+   */
+  | { type: 'a11y.announce'; text: string; assertive?: boolean; speak?: boolean }
   | { type: 'settings.get' }
   | { type: 'settings.set'; patch: Partial<Settings> }
   | { type: 'status.get' }

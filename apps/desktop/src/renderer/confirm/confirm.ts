@@ -66,6 +66,8 @@ function show(c: ConfirmRequest, hk: HudHotkeys): void {
   chip.append(severe ? t('Can’t be undone') : t('Worth a look'));
   appEl.textContent = c.app?.name ? t('in {0}', c.app.name) : '';
   title.textContent = c.title;
+  // VoiceOver names the card by its window title: say what it's for.
+  document.title = t('Kelpie needs your OK: {0}', c.title);
   facts.replaceChildren(...c.facts.flatMap((f) => [h('dt', null, t(f.label)), h('dd', null, f.value)]), h('dt', null, t('You asked')), h('dd.asked', null, `“${c.request}”`));
 
   // The action's verb ("Send", "Don't send") is English; another language says Approve and Cancel.

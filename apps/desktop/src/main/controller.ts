@@ -17,7 +17,7 @@ import { app, clipboard, dialog, nativeTheme, powerMonitor, screen, shell } from
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
 import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
 
-import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
+import { formatCombo, speakCombo, validateCombo } from '../shared/hotkeys.ts';
 import { idleCloses, stopEffect } from '../shared/hud-task.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
 import { thisComputer } from '../shared/platform.ts';
@@ -33,6 +33,7 @@ import { cleanKey, type KeyStore } from './keys.ts';
 import { LOG_PATH, scoped, tailLog } from './log.ts';
 import { Mic, WINDOWS_MIC_SETTINGS } from './mic.ts';
 import { Overlay } from './overlay.ts';
+import { ScreenReaderWatch } from './screen-reader.ts';
 import { Panels } from './panels.ts';
 import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
 import { KelpieTray, type TrayMode } from './tray.ts';
@@ -178,7 +179,9 @@ export class Controller {
       logPath: LOG_PATH,
       update: this.updater.current,
       storedKeys: this.keys?.names() ?? [],
+      screenReader: false,
     };
+    new ScreenReaderWatch((on) => this.setScreenReader(on));
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
       entry: () => this.openEntry(),
@@ -296,7 +299,8 @@ export class Controller {
     const s = this.state.settings;
     return {
       ptt: formatCombo(s.pushToTalk),
-      wake: s.alwaysListening ? s.wakeWord : undefined,
+      // With a screen reader on, spoken answers go through the talk hotkey (core ignores the name then).
+      wake: s.alwaysListening && !this.state.screenReader ? s.wakeWord : undefined,
       stop: formatCombo(s.stopHotkey),
       approve: formatCombo(s.approveHotkey),
       entry: formatCombo(this.state.prefs.entryHotkey),
@@ -384,6 +388,7 @@ export class Controller {
     const prev = this.state.core.state;
     this.state.core = status;
     if (status.state === 'up' && prev !== 'up' && this.practice.active) this.send({ type: 'voice.hold', on: true });
+    if (status.state === 'up' && prev !== 'up') this.send({ type: 'a11y.screenReader', on: this.state.screenReader });
     this.schedulePushState();
     this.syncListening();
     if (status.state === 'restarting' && prev !== 'restarting') {
@@ -572,8 +577,7 @@ export class Controller {
     this.settingsKnown = true;
     this.prefs.rememberSettings(this.state.settings);
     applyLanguage(this.state.settings.language);
-    this.overlay.enabled = this.state.settings.showAgentCursor;
-    if (!this.state.settings.showAgentCursor) this.overlay.clear();
+    this.syncOverlay();
     if (prev.approveHotkey !== this.state.settings.approveHotkey && this.card.request) {
       this.hotkeys.set('approve', this.state.settings.approveHotkey, () => this.approveFromHotkey());
     }
@@ -1001,6 +1005,15 @@ export class Controller {
       case 'hud.resize':
         if (from('hud')) this.hud.resize(cmd.height);
         return;
+      case 'hud.announce': {
+        if (!from('hud') || !this.state.screenReader) return;
+        this.send({ type: 'a11y.announce', text: cmd.text, assertive: cmd.assertive });
+        // macOS doesn't speak announcements from a background app, and Kelpie's windows never
+        // take focus: say the moments that need the user out loud, in Kelpie's own voice.
+        const line = this.spokenLine();
+        if (line) this.send({ type: 'a11y.announce', text: line, speak: true });
+        return;
+      }
       case 'hud.hover':
         if (!from('hud')) return;
         this.hovering = cmd.on;
@@ -1220,6 +1233,47 @@ export class Controller {
     return typeof ref === 'string' && validKeyRef(ref) ? this.keys?.get(ref) : undefined;
   }
 
+  /**
+   * A screen reader came or went. The agent cursor is drawn for sighted eyes
+   * only, and its window pulled VoiceOver's cursor away mid-task, so it stays
+   * off while one runs; core gets stricter about spoken answers.
+   */
+  private setScreenReader(on: boolean): void {
+    if (this.state.screenReader === on) return;
+    this.state.screenReader = on;
+    log.info(`screen reader ${on ? 'on' : 'off'}`);
+    this.send({ type: 'a11y.screenReader', on });
+    this.syncOverlay();
+    this.schedulePushState();
+  }
+
+  /** What to say aloud for a screen reader user at this point of a task, or null: only what needs them. */
+  private spokenLine(): string | null {
+    const v = this.view;
+    const s = this.state.settings;
+    switch (v.mode) {
+      case 'confirming':
+        return `Kelpie needs your OK: ${v.headline}. Press ${speakCombo(s.approveHotkey)} to approve, or ${speakCombo(s.stopHotkey)} to decline.`;
+      case 'asking':
+        return `Kelpie asks: ${v.headline} Press ${speakCombo(s.pushToTalk)}, then answer.`;
+      case 'paused':
+        return `Paused. Press ${speakCombo(s.pushToTalk)} to resume.`;
+      case 'done':
+        // Speak results already reads the summary.
+        return s.speakResults ? null : `${v.ok ? 'Done' : 'Couldn’t finish'}: ${v.headline}`;
+      case 'error':
+        return `${v.headline}. ${v.detail}`;
+      default:
+        return null;
+    }
+  }
+
+  private syncOverlay(): void {
+    const on = this.state.settings.showAgentCursor && !this.state.screenReader;
+    this.overlay.enabled = on;
+    if (!on) this.overlay.clear();
+  }
+
   setSettings(patch: Partial<Settings>): void {
     const clean = sanitizeSettingsPatch(patch);
     if (Object.keys(clean).length === 0) return;
@@ -1227,7 +1281,7 @@ export class Controller {
     this.prefs.rememberSettings(this.state.settings);
     this.send({ type: 'settings.set', patch: clean });
     this.applyHotkeys();
-    this.overlay.enabled = this.state.settings.showAgentCursor;
+    this.syncOverlay();
     this.schedulePushState();
   }
 

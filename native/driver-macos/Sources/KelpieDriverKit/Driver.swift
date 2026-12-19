@@ -423,6 +423,21 @@ public final class Driver {
         }
 
         route("secure.status", fast: true) { _, _ in SecureInput.status() }
+
+        // Kelpie's windows never take focus, so VoiceOver skips their live regions;
+        // an announcement is spoken whichever app is in front.
+        route("a11y.announce", fast: true) { p, _ in
+            let text = try p.string("text")
+            let priority: NSAccessibilityPriorityLevel = (try p.optBool("assertive")) == true ? .high : .medium
+            DispatchQueue.main.async {
+                NSAccessibility.post(
+                    element: NSApplication.shared,
+                    notification: .announcementRequested,
+                    userInfo: [.announcement: text, .priority: priority.rawValue]
+                )
+            }
+            return ok
+        }
     }
 
     // MARK: Task internals (work queue)

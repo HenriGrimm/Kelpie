@@ -163,6 +163,8 @@ export class Kelpie {
   private commandPrev: string | null = null;
   /** Kelpie.app decides what a spoken command runs (onboarding practice): see `voice.hold`. */
   private holdSpoken = false;
+  /** A screen reader is running (Kelpie.app says so): see `a11y.screenReader` in the protocol. */
+  private screenReader = false;
   /** Endpoint API keys from Kelpie.app, by name. Memory only. */
   private secrets = new Map<string, string>();
   private readonly shutdownCtl = new AbortController();
@@ -651,7 +653,9 @@ export class Kelpie {
       wakeWord: () => this.settings.get().wakeWord,
       selfSpeaking: () => performance.now() < this.speakingUntil,
       // A question or a confirm card is up: the reply needs no name (only speech that starts after it counts).
-      expectingAnswer: () => !!this.task?.awaitingAnswer || !!this.pending,
+      // Not with a screen reader running: it reads the card aloud ("Don't Delete", "Delete"), and the mic
+      // would take that as the user's answer. Then a reply goes through the talk hotkey.
+      expectingAnswer: () => !this.screenReader && (!!this.task?.awaitingAnswer || !!this.pending),
       busy: () => !!this.task || !!this.pending || performance.now() < this.speakingUntil,
       onState: (state, via) => {
         this.opts.emit({ type: 'voice.state', state, via });
@@ -750,6 +754,13 @@ export class Kelpie {
     // still work: control words, fast-path ones, or with the name.
     if (info.via === 'conversation' && !this.task && !this.pending && strayWord(text, (t) => !!matchFastPath(t))) {
       this.log('info', 'voice: one stray word in a conversation; not a command');
+      this.emitIdleIfNothingRuns();
+      return;
+    }
+    if (this.screenReader && info.via !== 'hotkey' && (this.pending || this.task?.awaitingAnswer)) {
+      // The name alone isn't enough either: the card's own title says "Kelpie". "Stop" still stops.
+      if (controlWord(text, this.settings.get().wakeWord) === 'stop') return this.stopTask();
+      this.log('info', 'voice: a screen reader is on; answers go through the talk hotkey');
       this.emitIdleIfNothingRuns();
       return;
     }
@@ -894,10 +905,11 @@ export class Kelpie {
       emit: (e) => {
         // Hands-free: a spoken task reads its question aloud; the reply needs no name.
         if (e.type === 'task.ask') this.log('info', `task: asked the user (${e.question.split(/\s+/).length} words)`);
-        if (e.type === 'task.ask' && this.taskSource === 'voice') this.say(e.question);
+        if (e.type === 'task.ask' && this.taskSource === 'voice' && !this.screenReader) this.say(e.question); // else Kelpie.app reads it out
         this.opts.emit(e);
       },
       confirm: (req, signal) => this.askConfirm(req, signal),
+      screenReader: () => this.screenReader,
       audit: (e) => this.audit.append(e),
       memory: () => (this.settings.get().memoryEnabled ? this.memory.snippet(text) : null),
       language: () => {
@@ -951,7 +963,10 @@ export class Kelpie {
     this.task?.stop();
   }
 
-  private askConfirm(req: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
+  private askConfirm(asked0: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
+    // Nothing goes ahead on its own while someone listens to a screen reader: a
+    // few seconds of countdown is gone before the card has been read out.
+    const req = this.screenReader && asked0.countdownSec != null ? { ...asked0, countdownSec: null } : asked0;
     return new Promise((resolve) => {
       const countdownMs = req.countdownSec != null ? req.countdownSec * 1000 + 250 : null;
       const timer = this.confirmTimer(req, countdownMs);
@@ -959,7 +974,8 @@ export class Kelpie {
       const countdown = countdownMs != null ? { endsAt: performance.now() + countdownMs, heldLeftMs: null } : null;
       this.pending = { req, resolve, timer, shownAt: performance.now(), asked, countdown };
       // Short, and without the words of an answer, so its echo is never taken for one.
-      if (asked) this.say(this.spokenLanguage().code === 'en' ? `${req.title}. Shall I?` : spoken().vocab.shallI);
+      // With a screen reader on, Kelpie.app has the card read out instead (with how to answer).
+      if (asked && !this.screenReader) this.say(this.spokenLanguage().code === 'en' ? `${req.title}. Shall I?` : spoken().vocab.shallI);
       signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
       this.opts.emit({ type: 'confirm.request', confirm: req });
     });
@@ -1096,6 +1112,17 @@ export class Kelpie {
           return;
         case 'voice.hold':
           this.holdSpoken = !!cmd.on;
+          return;
+        case 'a11y.screenReader':
+          if (this.screenReader !== !!cmd.on) this.log('info', `screen reader ${cmd.on ? 'on' : 'off'}`);
+          this.screenReader = !!cmd.on;
+          return;
+        case 'a11y.announce':
+          if (!this.screenReader || !cmd.text.trim()) return;
+          if (cmd.speak) return this.say(cmd.text.slice(0, 400));
+          if (this.driver) {
+            this.driver.call('a11y.announce', { text: cmd.text.slice(0, 400), assertive: !!cmd.assertive }).catch((error) => this.log('debug', `announce: ${(error as Error).message}`));
+          }
           return;
         case 'settings.get':
           this.opts.emit({ type: 'settings', settings: this.settings.get() });
