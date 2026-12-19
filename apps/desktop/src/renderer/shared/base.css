@@ -287,3 +287,10 @@ kbd,
     background: #2a2624;
   }
 }
+
+/* Text that comes from the user, the model or another app (a task, a step, a
+   recipient) keeps its own direction inside a right-to-left window, so
+   “Dana <dana@example.com>” doesn't come out scrambled in Arabic. */
+[dir='rtl'] :is(#title, .run, .t, .facts dd, .headline) {
+  unicode-bidi: plaintext;
+}
