@@ -19,7 +19,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ListenEvent, ListenHandle, VoiceEngine, VoiceModelPaths } from './api.ts';
+import type { ListenEvent, ListenHandle, VoiceEngine, VoiceModelPaths, Voiceprint } from './api.ts';
 import { correctHotwords, normalizeHotwords } from './hotwords.ts';
 import type { ChildMessage, HostMessage } from './engine/protocol.ts';
 import { SAMPLE_RATE, concatInt16, rmsInt16 } from './pcm.ts';
@@ -212,9 +212,9 @@ export class VoiceEngineHost implements VoiceEngine {
     return warmed;
   }
 
-  listen(opts: { onEvent: (e: ListenEvent) => void; hotwords?: string[] }): ListenHandle {
+  listen(opts: { onEvent: (e: ListenEvent) => void; hotwords?: string[]; voiceprint?: Voiceprint }): ListenHandle {
     if (this.disposed) throw new Error('The voice engine was disposed.');
-    const listen = new HostListen(this, opts.onEvent, normalizeHotwords(opts.hotwords));
+    const listen = new HostListen(this, opts.onEvent, normalizeHotwords(opts.hotwords), opts.voiceprint);
     this.listens.add(listen);
     listen.open();
     return listen.handle;
@@ -498,6 +498,7 @@ class HostListen {
   private readonly host: VoiceEngineHost;
   private readonly onEvent: (e: ListenEvent) => void;
   private readonly hotwords: string[];
+  private readonly voiceprint: Voiceprint | undefined;
   private state: 'open' | 'stopping' | 'done' = 'open';
   private crashed = false;
   /** Host copy of the audio, for the fallback and crash recovery. */
@@ -513,10 +514,11 @@ class HostListen {
   private stopReject: ((error: Error) => void) | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(host: VoiceEngineHost, onEvent: (e: ListenEvent) => void, hotwords: string[]) {
+  constructor(host: VoiceEngineHost, onEvent: (e: ListenEvent) => void, hotwords: string[], voiceprint?: Voiceprint) {
     this.host = host;
     this.onEvent = onEvent;
     this.hotwords = hotwords;
+    this.voiceprint = voiceprint;
     this.handle = {
       accept: (pcm) => this.accept(pcm),
       setPartials: (mode) => {
@@ -529,7 +531,7 @@ class HostListen {
 
   open(): void {
     this.host.attach(this.sid, (message) => this.onMessage(message));
-    this.host.post({ op: 'listen.open', sid: this.sid, hotwords: this.hotwords, partialEveryMs: this.host.partialEveryMs });
+    this.host.post({ op: 'listen.open', sid: this.sid, hotwords: this.hotwords, partialEveryMs: this.host.partialEveryMs, ...(this.voiceprint ? { voiceprint: this.voiceprint } : {}) });
   }
 
   private emit(event: ListenEvent): void {
@@ -621,7 +623,15 @@ class HostListen {
         const text = this.correct(message.text);
         if (text) this.finals.set(message.utterance, { text, t1: message.t1 });
         // Empty finals too: the listener needs to know the utterance closed.
-        this.emit(message.voice ? { type: 'final', utterance: message.utterance, text, t0: message.t0, t1: message.t1, voice: message.voice } : { type: 'final', utterance: message.utterance, text, t0: message.t0, t1: message.t1 });
+        this.emit({
+          type: 'final',
+          utterance: message.utterance,
+          text,
+          t0: message.t0,
+          t1: message.t1,
+          ...(message.voice ? { voice: message.voice } : {}),
+          ...(message.focused ? { focused: true } : {}),
+        });
         return;
       }
       case 'listen.error':

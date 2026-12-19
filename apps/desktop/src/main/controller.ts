@@ -693,6 +693,15 @@ export class Controller {
       this.schedulePushState();
       return;
     }
+    // Overheard talk to someone else: no card, just go back to listening.
+    if (ok && steps === 0 && /^not for me[.!]*$/i.test(summary.trim())) {
+      if (this.hideTimer) clearTimeout(this.hideTimer);
+      this.hideTimer = null;
+      this.hideHud();
+      this.applyHotkeys();
+      this.schedulePushState();
+      return;
+    }
     const hideMs = ok ? DONE_HIDE_MS : FAIL_HIDE_MS;
     this.render({ mode: 'done', ok, headline: summary, detail: '', meta, steps: task?.steps ?? this.view.steps, hideAt: this.snapshot ? undefined : Date.now() + hideMs });
     this.scheduleHide(hideMs);
@@ -1032,6 +1041,9 @@ export class Controller {
         return;
       case 'mic.state':
         if (from('mic')) this.mic.handleState(cmd.state, cmd.error, cmd.errorName);
+        return;
+      case 'mic.info':
+        if (from('mic') && typeof cmd.text === 'string') log.info(`mic: ${cmd.text.slice(0, 200)}`);
         return;
       case 'sandbox.result':
         if (from('sandbox')) this.panels.broadcast({ kind: 'sandbox-result', ok: cmd.ok });

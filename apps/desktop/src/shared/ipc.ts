@@ -260,7 +260,9 @@ export type UiCommand =
   | { type: 'open.keyPage'; provider: string }
   | { type: 'window.close' }
   | { type: 'mic.frame'; pcm: Int16Array; level: number }
-  | { type: 'mic.state'; state: 'capturing' | 'stopped' | 'released' | 'error'; error?: string; errorName?: string };
+  | { type: 'mic.state'; state: 'capturing' | 'stopped' | 'released' | 'error'; error?: string; errorName?: string }
+  /** What audio processing the microphone got (for the log). */
+  | { type: 'mic.info'; text: string };
 
 export type ModelList = { ok: true; models: string[] } | { ok: false; error: string };
 
