@@ -65,6 +65,7 @@ export type CoreCommand =
   | { type: 'status.get' }
   | { type: 'models.prepare' }
   | { type: 'permissions.request'; kind: 'accessibility' | 'screenRecording' | 'inputMonitoring' | 'microphone' }
+  | { type: 'permissions.reset'; kind: 'accessibility' | 'screenRecording' }
   | { type: 'driver.install' }
   | { type: 'calibrate' }
   /**

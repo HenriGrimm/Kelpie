@@ -12,12 +12,13 @@
 
 import os from 'node:os';
 
-import { app, clipboard, nativeTheme, powerMonitor, screen, shell } from 'electron';
+import { app, clipboard, dialog, nativeTheme, powerMonitor, screen, shell } from 'electron';
 
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
 import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
 
 import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
+import { idleCloses, stopEffect } from '../shared/hud-task.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
 import { thisComputer } from '../shared/platform.ts';
 import { PracticeFlow } from '../shared/practice.ts';
@@ -36,7 +37,7 @@ import { Panels } from './panels.ts';
 import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
 import { KelpieTray, type TrayMode } from './tray.ts';
 import { Updater, type ManualResult } from './updater.ts';
-import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, unsupportedReasonText } from './updater-core.ts';
+import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, runningFromTemporaryCopy, unsupportedReasonText } from './updater-core.ts';
 import { push } from './windows.ts';
 
 const log = scoped('app');
@@ -67,6 +68,9 @@ function openPrivacy(pane: PrivacyPane): void {
   if (url) void shell.openExternal(url);
   else log.info(`no privacy settings page for ${pane} on ${process.platform}`);
 }
+
+/** Core normally confirms a stop at once; after this the HUD closes the task itself. */
+const STOP_CONFIRM_MS = 2000;
 
 interface TaskState {
   id: string;
@@ -118,6 +122,12 @@ export class Controller {
   private micBlockedUntil = 0;
   private screenLocked = false;
   private asking: string | null = null;
+  /** A task was sent to core and it has not answered yet: "nothing is running" from core is older than it. */
+  private starting = false;
+  /** Waits for core to confirm a stop; see stop(). */
+  private stopTimer: NodeJS.Timeout | null = null;
+  /** A task Stop closed without core's answer: its late events are ignored. */
+  private closedTask: string | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
   private hovering = false;
   private lastLocalLevelAt = 0;
@@ -419,6 +429,7 @@ export class Controller {
   // ── Core events ───────────────────────────────────────────────────────────
 
   onCoreEvent(event: CoreEvent): void {
+    if (this.closedTask && 'taskId' in event && event.taskId === this.closedTask) return;
     switch (event.type) {
       case 'ready':
         this.state.status = event.status;
@@ -465,6 +476,7 @@ export class Controller {
           // Core held the command (voice.hold): run the practice task only if this was its line.
           const run = this.practiceHeard(event.text);
           if (run) {
+            this.starting = true;
             this.send({ type: 'task.start', text: run, source: 'voice' });
             this.render({ mode: 'thinking', request: event.text, partial: '', headline: '', detail: '' });
           } else {
@@ -582,6 +594,7 @@ export class Controller {
   }
 
   private ensureTask(taskId: string): TaskState {
+    if (taskId) this.starting = false;
     if (!this.task || this.task.id !== taskId) {
       this.task = { id: taskId, request: '', phase: 'thinking', steps: [], startedAt: Date.now(), lastLabelAt: 0 };
       this.taskSeq += 1;
@@ -596,8 +609,10 @@ export class Controller {
 
   private onPhase(taskId: string, phase: TaskPhase, detail?: string): void {
     if (phase === 'idle') {
-      if (this.task?.id === taskId && ['listening', 'transcribing'].includes(this.view.mode)) {
+      // Includes "thinking" shown for words core then dropped: nothing else would take it away.
+      if (!taskId && idleCloses(this.view.mode, this.task?.id, this.starting)) {
         this.task = null;
+        this.asking = null;
         this.hideHud();
       }
       return;
@@ -660,6 +675,8 @@ export class Controller {
 
   private onDone(taskId: string, ok: boolean, summary: string, steps: number, elapsedMs: number): void {
     if (this.task && this.task.id !== taskId) return;
+    this.starting = false;
+    this.clearStopTimer();
     if (this.practice.finished(ok)) this.pushPractice();
     const pending = this.card.request;
     if (pending && pending.taskId === taskId) this.closeConfirm(pending.confirmId, false, 'stopped');
@@ -875,12 +892,33 @@ export class Controller {
     if (this.voice.addressed) this.cancelVoice();
     const pending = this.card.request;
     if (pending) this.send({ type: 'confirm.reply', confirmId: pending.confirmId, approve: false });
-    if (this.task) {
-      this.send({ type: 'task.stop' });
-      this.render({ detail: 'Stopping…' });
-    } else if (this.view.mode === 'done' || this.view.mode === 'error') {
+    const effect = stopEffect(this.view.mode, this.task?.id);
+    if (effect === 'none') return;
+    // Sent even with no task on screen: one may be starting in core.
+    this.send({ type: 'task.stop' });
+    if (effect === 'close') {
+      this.starting = false;
+      this.task = null;
+      this.asking = null;
       this.hideHud();
+      return;
     }
+    this.render({ detail: 'Stopping…' });
+    const taskId = this.task!.id;
+    this.clearStopTimer();
+    this.stopTimer = setTimeout(() => {
+      this.stopTimer = null;
+      const task = this.task;
+      if (task?.id !== taskId) return;
+      log.warn(`core did not confirm the stop in ${STOP_CONFIRM_MS} ms; closing the task`);
+      this.onDone(taskId, false, 'Stopped.', task.steps.length, Date.now() - task.startedAt);
+      this.closedTask = taskId;
+    }, STOP_CONFIRM_MS);
+  }
+
+  private clearStopTimer(): void {
+    if (this.stopTimer) clearTimeout(this.stopTimer);
+    this.stopTimer = null;
   }
 
   // ── Text entry ────────────────────────────────────────────────────────────
@@ -913,6 +951,7 @@ export class Controller {
     const trimmed = text.trim();
     if (!trimmed) return;
     log.info(`text task (${trimmed.length} chars)`);
+    this.starting = true;
     this.send({ type: 'task.start', text: trimmed, source: 'text' });
     this.render({ ...this.blankView('thinking'), request: trimmed, taskKey: `text:${Date.now()}` }, true);
   }
@@ -1023,7 +1062,14 @@ export class Controller {
       case 'permissions.request':
         this.send({ type: 'permissions.request', kind: cmd.kind });
         return;
+      case 'permissions.reset':
+        this.send({ type: 'permissions.reset', kind: cmd.kind });
+        return;
       case 'driver.install':
+        if (process.platform === 'darwin' && app.isPackaged && runningFromTemporaryCopy(process.execPath)) {
+          void this.offerMoveToApplications();
+          return;
+        }
         this.send({ type: 'driver.install' });
         return;
       case 'calibrate':
@@ -1251,6 +1297,29 @@ export class Controller {
       case 'unsupported':
         this.toast('error', 'Kelpie can’t update itself here', this.state.update.unsupported ? unsupportedReasonText(this.state.update.unsupported) : result.message);
         return;
+    }
+  }
+
+  /**
+   * KelpieDriver registered from the DMG or a translocated copy runs from a path that goes
+   * away, and macOS then won't let its Accessibility and Screen Recording switches turn on.
+   */
+  private async offerMoveToApplications(): Promise<void> {
+    log.warn(`driver setup refused: running from ${process.execPath}`);
+    const r = await dialog.showMessageBox({
+      type: 'warning',
+      message: 'Move Kelpie to Applications first',
+      detail: 'Kelpie is running from its disk image or a temporary copy. KelpieDriver set up from here stops working once that goes away, and macOS won’t let you turn its permissions on. Kelpie moves itself to Applications and opens again.',
+      buttons: ['Move to Applications', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (r.response !== 0) return;
+    try {
+      app.moveToApplicationsFolder();
+    } catch (error) {
+      log.warn(`moveToApplicationsFolder: ${(error as Error).message}`);
+      dialog.showErrorBox('Couldn’t move Kelpie', 'Drag Kelpie into your Applications folder, open it from there, and run setup again.');
     }
   }
 

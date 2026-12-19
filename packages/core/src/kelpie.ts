@@ -609,6 +609,22 @@ export class Kelpie {
     this.stopTask();
     this.voice?.stopSpeaking();
     this.speakingUntil = 0;
+    this.emitIdleIfNothingRuns();
+  }
+
+  /**
+   * The app shows "thinking" as soon as it has the words (voice.final). When they
+   * start nothing (a lone "stop", a stray word), say so, or it shows that forever.
+   */
+  private emitIdleIfNothingRuns(): void {
+    if (!this.task && !this.pending) this.opts.emit({ type: 'task.phase', taskId: '', phase: 'idle' });
+  }
+
+  /** A task that could not start at all: the app is waiting for it, so say why. */
+  private startFailed(error: unknown): void {
+    const message = (error as Error).message;
+    this.log('warn', message);
+    if (!this.task) this.opts.emit({ type: 'task.done', taskId: '', summary: message, ok: false, steps: 0, elapsedMs: 0 });
   }
 
   /** Forget the learned voice (Settings › Voice). */
@@ -629,9 +645,11 @@ export class Kelpie {
     // still work: control words, fast-path ones, or with the name.
     if (info.via === 'conversation' && !this.task && !this.pending && strayWord(text, (t) => !!matchFastPath(t))) {
       this.log('info', 'voice: one stray word in a conversation; not a command');
+      this.emitIdleIfNothingRuns();
       return;
     }
     this.routeUtterance(text, info.addressedAt);
+    this.emitIdleIfNothingRuns();
   }
 
   // ── Getting ahead while the user talks ───────────────────────────────────
@@ -754,7 +772,7 @@ export class Kelpie {
         text = whole;
       }
     }
-    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev }).catch((error) => this.log('warn', (error as Error).message));
+    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev }).catch((error) => this.startFailed(error));
   }
 
   // ── Tasks ─────────────────────────────────────────────────────────────────
@@ -921,7 +939,7 @@ export class Kelpie {
         case 'init':
           return;
         case 'task.start':
-          void this.runTask(cmd.text, cmd.source).catch((error) => this.log('warn', (error as Error).message));
+          void this.runTask(cmd.text, cmd.source).catch((error) => this.startFailed(error));
           return;
         case 'task.stop':
           this.stopTask();
@@ -983,6 +1001,11 @@ export class Kelpie {
           if (cmd.kind === 'microphone') return; // Kelpie.app asks for its own microphone access
           await this.driver?.call('permissions.request', { kind: cmd.kind });
           return;
+        case 'permissions.reset': {
+          const r = await this.driver?.call('permissions.reset', { kind: cmd.kind });
+          this.log(r?.reset === false ? 'warn' : 'info', `permissions.reset ${cmd.kind}: ${JSON.stringify(r ?? null)}`);
+          return;
+        }
         case 'driver.install':
           await this.installDriver();
           return;

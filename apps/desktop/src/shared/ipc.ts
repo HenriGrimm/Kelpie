@@ -236,6 +236,7 @@ export type UiCommand =
   | { type: 'login.set'; on: boolean }
   | { type: 'models.prepare' }
   | { type: 'permissions.request'; kind: 'accessibility' | 'screenRecording' | 'inputMonitoring' }
+  | { type: 'permissions.reset'; kind: 'accessibility' | 'screenRecording' }
   | { type: 'driver.install' }
   | { type: 'calibrate' }
   | { type: 'status.refresh' }

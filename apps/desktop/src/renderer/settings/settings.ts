@@ -662,7 +662,7 @@ function permissions(): { el: HTMLElement; update: (s: AppState) => void } {
     banner,
     h('h2.group', null, isWindows() ? 'Windows permissions' : 'macOS permissions'),
     osBox,
-    isWindows() ? null : h('p.foot-hint', null, 'System Settings lists Kelpie’s helper as “Kelpie”, so that’s the switch to turn on.'),
+    isWindows() ? null : h('p.foot-hint', null, 'System Settings lists Kelpie’s helper as “Kelpie”, so that’s the switch to turn on. If it’s on but Kelpie still says it isn’t allowed, or it won’t turn on, use Reset: Kelpie removes its entry and asks again.'),
     h('h2.group', null, `Kelpie on ${thisComputer()}`),
     parts,
     h('h2.group', null, 'Troubleshooting'),
@@ -678,6 +678,9 @@ function permissions(): { el: HTMLElement; update: (s: AppState) => void } {
   const row = (label: string, hint: string, p: HTMLElement, ...actions: (HTMLElement | null)[]) =>
     h('div.row.status-row', null, h('div.row-text', null, h('div.label', null, label), hint ? h('div.hint', null, hint) : null), h('div.actions', null, ...actions.filter(Boolean), p));
   const btn = (text: string, onclick: () => void) => h('button.btn', { type: 'button', onclick }, text);
+  /** Not granted: Allow… and Reset (removes Kelpie's entry, then asks again). Only while the driver can answer. */
+  const grantActions = (granted: boolean | undefined, kind: 'accessibility' | 'screenRecording', connected: boolean) =>
+    granted === false && connected ? [btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind })), btn('Reset', () => kelpie.send({ type: 'permissions.reset', kind }))] : [];
   return {
     el,
     update: (st) => {
@@ -700,8 +703,8 @@ function permissions(): { el: HTMLElement; update: (s: AppState) => void } {
         ...(isWindows()
           ? []
           : [
-              row('Screen Recording', 'Lets Kelpie see the window it’s working in.', pill(sr.text, sr.tone), s?.permissions && !s.permissions.screenRecording ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'screenRecording' })) : null),
-              row('Accessibility', 'Lets Kelpie read and press buttons in other apps.', pill(ax.text, ax.tone), s?.permissions && !s.permissions.accessibility ? btn('Allow…', () => kelpie.send({ type: 'permissions.request', kind: 'accessibility' })) : null),
+              row('Screen Recording', 'Lets Kelpie see the window it’s working in.', pill(sr.text, sr.tone), ...grantActions(s?.permissions?.screenRecording, 'screenRecording', s?.driver === 'connected')),
+              row('Accessibility', 'Lets Kelpie read and press buttons in other apps.', pill(ax.text, ax.tone), ...grantActions(s?.permissions?.accessibility, 'accessibility', s?.driver === 'connected')),
             ]),
         row('Microphone', 'On all the time while Always Listening is on. Otherwise only after the talk shortcut.', pill(mic.text, mic.tone), st.microphone === 'not-determined' ? btn('Allow…', () => kelpie.send({ type: 'mic.request' })) : st.microphone === 'denied' ? btn(`Open ${osSettingsName()}`, () => kelpie.send({ type: 'open.privacy', pane: 'microphone' })) : null),
       );

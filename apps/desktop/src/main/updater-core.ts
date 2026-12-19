@@ -95,6 +95,11 @@ export function isReleaseSigned(codesignOutput: string): boolean {
   return /Authority=Developer ID Application/i.test(codesignOutput) && new RegExp(`^TeamIdentifier=${RELEASE_TEAM_ID}$`, 'm').test(codesignOutput);
 }
 
+/** Running from the DMG or a copy macOS translocated: a path that goes away (or changes every launch). */
+export function runningFromTemporaryCopy(execPath: string): boolean {
+  return execPath.startsWith('/Volumes/') || execPath.includes('/AppTranslocation/');
+}
+
 /**
  * Windows: only a copy the NSIS installer put in place can update itself (the
  * update is the next installer, run silently over it). The installer writes
@@ -111,7 +116,7 @@ export function updateSupport(opts: { packaged: boolean; platform: string; execP
   }
   if (opts.platform !== 'darwin') return 'platform';
   // Squirrel.Mac can't replace an app on the read-only DMG or in a translocated copy.
-  if (opts.execPath.startsWith('/Volumes/') || opts.execPath.includes('/AppTranslocation/')) return 'not-installed';
+  if (runningFromTemporaryCopy(opts.execPath)) return 'not-installed';
   // Squirrel.Mac only accepts an update whose signature matches the running app's.
   if (!isReleaseSigned(opts.codesignOutput())) return 'unsigned';
   return null;

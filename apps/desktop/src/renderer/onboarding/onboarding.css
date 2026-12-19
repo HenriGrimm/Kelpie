@@ -380,6 +380,27 @@
   opacity: 0.55;
 }
 
+/* "Stuck?" line under a permission card's actions. */
+.perm p.stuck {
+  margin-top: 10px;
+  font-size: 11.5px;
+}
+
+.linkbtn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.linkbtn:disabled {
+  color: var(--text-2);
+  cursor: default;
+}
+
 /* Fake System Settings row: shows where to click. */
 .sysrow {
   display: flex;
