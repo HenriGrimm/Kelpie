@@ -89,54 +89,41 @@ final class Monitors {
     var onSessionAway: (() -> Void)?
 
     /// Polls every 2 s while any grant is missing (10 s otherwise, to notice revocation).
+    /// Each tick also asks a fresh process (see `Permissions`): the only way to see a grant
+    /// given or removed since this process started.
     private func schedulePermissionPoll() {
         let missing = lastPermissions?.values.contains(false) ?? true
         permissionTimer?.invalidate()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: missing ? 2 : 10, repeats: false) { [weak self] _ in
             guard let self else { return }
-            let now = Permissions.status() as? [String: Bool]
-            if let now, now != self.lastPermissions {
-                self.lastPermissions = now
-                self.emit("permissions", now)
-            }
-            if now?["screenRecording"] == false { self.restartIfScreenRecordingGranted() }
+            self.publishPermissions()
+            self.checkFreshPermissions()
             self.schedulePermissionPoll()
         }
     }
 
-    /// macOS applies a Screen Recording grant only to processes started after it, so this
-    /// process keeps reading "not granted". A fresh child (same TCC identity: we are its
-    /// responsible process) reads the real state; once it says yes, exit with a failure code
-    /// so launchd's KeepAlive starts a new driver that has the grant. The bridge sees the
-    /// interruption and core reconnects.
-    private var checkingFreshGrant = false
-    private func restartIfScreenRecordingGranted() {
-        guard !checkingFreshGrant, let exe = Bundle.main.executablePath else { return }
-        checkingFreshGrant = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let granted = Monitors.freshScreenRecordingGrant(exe)
-            DispatchQueue.main.async {
-                self?.checkingFreshGrant = false
-                guard granted else { return }
-                Log.driver.notice("Screen Recording granted: restarting so it takes effect")
-                Driver.shared.shutdown(then: 75)
-            }
+    private func publishPermissions() {
+        let now = Permissions.status() as? [String: Bool]
+        if let now, now != lastPermissions {
+            lastPermissions = now
+            emit("permissions", now)
         }
     }
 
-    static func freshScreenRecordingGrant(_ exe: String) -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = ["--preflight-screen"]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        let deadline = Date().addingTimeInterval(3)
-        while p.isRunning && Date() < deadline { usleep(20_000) }
-        if p.isRunning { p.terminate(); return false }
-        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return text.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    private var checkingFresh = false
+    private func checkFreshPermissions() {
+        guard !checkingFresh else { return }
+        checkingFresh = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fresh = Permissions.fresh()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingFresh = false
+                guard let fresh else { return }
+                self.publishPermissions()
+                Permissions.restartIfStale(fresh)
+            }
+        }
     }
 }
 
