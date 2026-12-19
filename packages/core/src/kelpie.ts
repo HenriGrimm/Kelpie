@@ -563,6 +563,8 @@ export class Kelpie {
           if (!this.task) this.opts.emit({ type: 'task.phase', taskId: '', phase: 'listening' });
         } else if (this.task) {
           this.task.release();
+          // Activity was ignored while the user talked (a held talk key repeats); a mouse grab counts again now.
+          this.task.endSuppression(1500);
         } else {
           this.speculator.abort();
           this.opts.emit({ type: 'task.phase', taskId: '', phase: 'idle' });
@@ -821,9 +823,11 @@ export class Kelpie {
     await this.setStopHotkey(true);
     this.emitStatus();
     this.taskPromise = session.run();
+    let notForMe = false;
     try {
       const outcome = await this.taskPromise;
       if (outcome.notForMe) {
+        notForMe = true;
         this.log('info', `voice: talk to someone else, not a command (${outcome.elapsedMs} ms)`);
         return outcome;
       }
@@ -832,6 +836,8 @@ export class Kelpie {
       if (this.settings.get().speakResults && outcome.summary) this.say(outcome.summary);
       return outcome;
     } finally {
+      // Said after the task last read the user's words (it was ending): run next, not dropped.
+      const unheard = session.takeUnheard();
       this.task = null;
       this.taskPromise = null;
       this.taskSource = null;
@@ -839,6 +845,10 @@ export class Kelpie {
       this.listener?.keepConversation();
       await this.setStopHotkey(false);
       this.emitStatus();
+      if (unheard.length && !notForMe && !session.signal.aborted) {
+        this.log('info', 'voice: words said as the task ended; running them next');
+        this.routeUtterance(unheard.join(' '));
+      }
     }
   }
 
