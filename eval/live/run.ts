@@ -7,7 +7,7 @@
  *   always  a screenshot with every turn (Settings › "Show the model the screen every step")
  *
  *   node eval/live/run.ts --driver native/driver-macos/.build/release/KelpieDriver \
- *     [--tier max] [--modes text,look,always] [--repeat 3] [--task canvas-read] [--verbose]
+ *     [--tier max] [--modes text,look,always] [--repeat 3] [--task canvas-read] [--skip id,id] [--verbose]
  *
  * The driver runs with --stdio, so the terminal needs Accessibility and Screen
  * Recording. It drives the screen: leave the Mac alone while it runs. Tasks only
@@ -42,6 +42,7 @@ type Mode = 'text' | 'look' | 'always';
 const modes = (arg('modes') ?? 'text,look,always').split(',') as Mode[];
 const repeat = Number(arg('repeat') ?? 3);
 const only = arg('task');
+const skip = (arg('skip') ?? '').split(',');
 
 const osa = (script: string): string => {
   try {
@@ -58,6 +59,11 @@ const sh = (cmd: string, args: string[]) => {
   }
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Ends a test app with a plain SIGTERM: an AppleScript quit needs its own Automation prompt per app. */
+const quitApp = async (name: string) => {
+  sh('killall', [name]);
+  await sleep(500);
+};
 
 // ── Test pages ──────────────────────────────────────────────────────────────
 
@@ -90,8 +96,16 @@ for(const s of shapes)if(Math.hypot(px-s.cx,py-130)<75)document.title='Kelpie ev
 const safariOpen = (file: string) => {
   sh('open', ['-a', 'Safari', file]);
 };
-const safariTitles = () => osa('tell application "Safari" to get name of every window').split(', ').filter(Boolean);
-const safariClean = () => osa('tell application "Safari" to close (every window whose name starts with "Kelpie eval")');
+// Closed windows linger in Safari's list, invisible, with their old title: count visible ones only.
+const safariTitles = () => osa('tell application "Safari" to get name of every window whose visible is true').split(', ').filter(Boolean);
+// Close only the test tabs: the window may also hold the user's restored tabs.
+const safariClean = () => osa(`tell application "Safari"
+  repeat with w in (get every window)
+    try
+      close (every tab of w whose name starts with "Kelpie eval")
+    end try
+  end repeat
+end tell`);
 
 // ── Tasks ───────────────────────────────────────────────────────────────────
 
@@ -109,15 +123,46 @@ const docsFolder = path.join(os.homedir(), 'Documents', 'KelpieEval');
 const textEditWasOpen = osa('tell application "System Events" to (name of processes) contains "TextEdit"') === 'true';
 const appearance = osa('tell application "System Events" to tell appearance preferences to get dark mode') === 'true' ? 'dark' : 'light';
 
+const runStart = Date.now();
+/**
+ * Closes the test documents. TextEdit may have autosaved them to iCloud as "Untitled N.rtf" and
+ * would reopen them next time: those go to the Trash, if made during this run and holding only the test text.
+ */
+const textEditClean = () => osa(`set madeAfter to (current date) - ${Math.ceil((Date.now() - runStart) / 1000) + 5}
+set saved to {}
+tell application "TextEdit"
+  repeat with i from (count of documents) to 1 by -1
+    set d to document i
+    set t to text of d
+    set p to path of d
+    if t contains "Kelpie was here" then
+      if p is missing value then
+        close d saving no
+      else if t is in {"Kelpie was here", "Kelpie was here" & linefeed} and (name of d) starts with "Untitled" then
+        set end of saved to (p as text)
+        close d saving no
+      end if
+    end if
+  end repeat
+end tell
+repeat with p in saved
+  set f to (POSIX file (p as text)) as alias
+  tell application "Finder" to if (creation date of f) > madeAfter then delete f
+end repeat`);
+
 const TASKS: Task[] = [
   {
     id: 'textedit-type',
     kind: 'ax',
     request: 'Open TextEdit, start a new document and type: Kelpie was here',
-    async setup() {},
+    async setup() {
+      // TextEdit reopens unsaved documents: a leftover would pass the check for this run.
+      if (osa('tell application "System Events" to (name of processes) contains "TextEdit"') === 'true' && /Kelpie was here/.test(osa('tell application "TextEdit" to get text of every document'))) throw new Error('TextEdit still has a document from an earlier run');
+    },
     check: () => (/Kelpie was here/.test(osa('tell application "TextEdit" to get text of every document')) ? null : 'text not found in any TextEdit document'),
     async cleanup() {
-      osa('tell application "TextEdit" to close (every document whose path is missing value and text contains "Kelpie was here") saving no');
+      textEditClean();
+      if (/Kelpie was here/.test(osa('tell application "TextEdit" to get text of every document'))) throw new Error('could not close the TextEdit test document');
       if (!textEditWasOpen) osa('tell application "TextEdit" to quit saving no');
     },
   },
@@ -126,11 +171,11 @@ const TASKS: Task[] = [
     kind: 'ax',
     request: 'Use the Calculator app to work out 1234 times 56, and tell me the answer',
     async setup() {
-      osa('tell application "Calculator" to quit');
+      await quitApp('Calculator');
     },
     check: (o) => (/69,?104/.test(o.summary) ? null : `answer missing: ${o.summary}`),
     async cleanup() {
-      osa('tell application "Calculator" to quit');
+      await quitApp('Calculator');
     },
   },
   {
@@ -143,7 +188,11 @@ const TASKS: Task[] = [
     check: () => (fs.existsSync(docsFolder) ? null : 'folder not created'),
     async cleanup() {
       fs.rmSync(docsFolder, { recursive: true, force: true });
-      osa('tell application "Finder" to close (every window whose name is "Documents")');
+      osa(`tell application "Finder"
+  repeat with i from (count of Finder windows) to 1 by -1
+    if {"Documents", "KelpieEval"} contains (name of Finder window i) then close Finder window i
+  end repeat
+end tell`);
     },
   },
   {
@@ -151,11 +200,11 @@ const TASKS: Task[] = [
     kind: 'ax',
     request: 'Open System Settings and tell me whether my Mac is set to light, dark or auto appearance',
     async setup() {
-      osa('tell application "System Settings" to quit');
+      await quitApp('System Settings');
     },
     check: (o) => (new RegExp(appearance, 'i').test(o.summary) ? null : `expected ${appearance}: ${o.summary}`),
     async cleanup() {
-      osa('tell application "System Settings" to quit');
+      await quitApp('System Settings');
     },
   },
   {
@@ -266,7 +315,7 @@ interface Row {
 const rows: Row[] = [];
 
 for (let rep = 0; rep < repeat; rep++) {
-  for (const task of TASKS.filter((t) => !only || t.id === only)) {
+  for (const task of TASKS.filter((t) => (!only || t.id === only) && !skip.includes(t.id))) {
     // Alternate the order of modes so warm-up and drift do not favour one.
     const order = rep % 2 ? [...modes].reverse() : modes;
     for (const mode of order) {
@@ -361,7 +410,7 @@ const byMode = Object.fromEntries(
     }];
   }),
 );
-const perTask = Object.fromEntries(TASKS.filter((t) => !only || t.id === only).map((t) => [t.id, Object.fromEntries(modes.map((m) => {
+const perTask = Object.fromEntries(TASKS.filter((t) => (!only || t.id === only) && !skip.includes(t.id)).map((t) => [t.id, Object.fromEntries(modes.map((m) => {
   const rs = rows.filter((r) => r.task === t.id && r.mode === m);
   return [m, { pass: rs.filter((r) => r.pass).length, runs: rs.length, medianMs: median(rs.map((r) => r.ms)) }];
 }))]));
