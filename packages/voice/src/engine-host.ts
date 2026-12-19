@@ -68,6 +68,8 @@ export interface CreateVoiceEngineOptions {
   readyTimeoutMs?: number;
   /** System voice options (voice name, rate). */
   speech?: Omit<SpeakerOptions, 'spawn'>;
+  /** The language spoken (BCP 47); the system voice speaks it. */
+  language?: string;
   /** Test hook. */
   spawn?: (entry: string, options: ForkOptions) => ChildProcess;
 }
@@ -170,7 +172,7 @@ export class VoiceEngineHost implements VoiceEngine {
     this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.log = options.log ?? (() => {});
     this.spawnChild = options.spawn ?? ((entry, forkOptions) => fork(entry, [], forkOptions));
-    this.speaker = new SystemSpeaker(options.speech);
+    this.speaker = new SystemSpeaker({ ...options.speech, ...(options.language ? { language: options.language } : {}) });
   }
 
   /** True while a child process is alive. */
@@ -227,6 +229,11 @@ export class VoiceEngineHost implements VoiceEngine {
 
   stopSpeaking(): void {
     this.speaker.stop();
+  }
+
+  /** Speak this language from now on. */
+  setLanguage(code: string): void {
+    this.speaker.setLanguage(code);
   }
 
   setSpeakerModel(path: string): void {
@@ -366,6 +373,8 @@ export class VoiceEngineHost implements VoiceEngine {
         op: 'init',
         threads: this.threads,
         dictationDir: this.models.dictationDir,
+        ...(this.models.dictationKind === 'qwen3' ? { dictationKind: 'qwen3' as const } : {}),
+        ...(this.models.asrLanguage ? { asrLanguage: this.models.asrLanguage } : {}),
         vadPath: this.models.vadPath,
         hotwordsScore: this.hotwordsScore,
         maxActivePaths: this.maxActivePaths,

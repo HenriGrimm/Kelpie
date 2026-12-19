@@ -7,7 +7,7 @@
 import './settings.css';
 
 import type { Settings, TierId } from '@kelpie/protocol';
-import { PROVIDERS, providerById, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
+import { LANGUAGES, PROVIDERS, providerById, resolveLanguage, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
@@ -166,6 +166,27 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
     checked: s.settings.voiceMatch !== false,
     onChange: (on) => set({ voiceMatch: on }),
   });
+  const langSel = h('select.input', { id: 'language', 'aria-label': 'Language' }) as HTMLSelectElement;
+  const langHint = h('div.hint');
+  const fillLanguages = (): void => {
+    // The system's language, as Automatic picks it (the same list core gets from Electron).
+    const autoName = resolveLanguage('auto', navigator.languages).native;
+    langSel.replaceChildren(
+      h('option', { value: 'auto' }, `Automatic (${autoName})`),
+      ...LANGUAGES.map((l) => h('option', { value: l.code }, l.native === l.name ? l.name : `${l.native} — ${l.name}`)),
+    );
+  };
+  fillLanguages();
+  langSel.value = s.settings.language ?? 'auto';
+  langSel.addEventListener('change', () => set({ language: langSel.value }));
+  const languageHint = (st: AppState): string => {
+    const lang = resolveLanguage(st.settings.language === 'auto' ? st.status?.language : st.settings.language);
+    if (st.status?.voiceDownloading) return `Downloading the speech model for ${lang.name}. Kelpie listens in English until it’s ready.`;
+    const model = lang.speech === 'en' ? 'English' : lang.speech === 'eu' ? 'European (25 languages, 490 MB download)' : 'multilingual (880 MB download, a little slower)';
+    return `Say commands, “stop” and “yes” in ${lang.name}; Kelpie answers in it too. Speech model: ${model}.`;
+  };
+  langHint.textContent = languageHint(s);
+  const language = h('div.row', null, h('div.row-text', null, h('div.label', null, 'Language'), langHint), langSel);
   const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice when a task ends.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
   const talkKey = h('kbd');
   const talk = h(
@@ -179,7 +200,7 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
     null,
     h('h1.title', null, 'Voice'),
     h('p.lede', null, `Talk to Kelpie by name or with a shortcut. Everything you say is understood on ${thisComputer()}.`),
-    ...group('Listening', listen.el, wake, match.el),
+    ...group('Listening', language, listen.el, wake, match.el),
     ...group('Talking', talk, speak.el),
   );
   return {
@@ -189,6 +210,8 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
       match.set(st.settings.voiceMatch !== false);
       if (document.activeElement !== wakeInput) wakeInput.value = st.settings.wakeWord;
       wakeHint.textContent = wakeHintText(st.settings.wakeWord);
+      if (document.activeElement !== langSel) langSel.value = st.settings.language ?? 'auto';
+      langHint.textContent = languageHint(st);
       speak.set(st.settings.speakResults);
       talkKey.textContent = formatCombo(st.settings.pushToTalk);
     },

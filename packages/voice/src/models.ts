@@ -1,9 +1,12 @@
 /**
  * Finding and installing the speech models.
  *
- * - The dictation model is Parakeet TDT 0.6B v2 (`dictation-en-0.6b`),
- *   downloaded on first use. Parakeet TDT 110M (`dictation-en`) is the
- *   fallback: a Kelpie install of it, or Minnow's, reused in place.
+ * - The dictation model is chosen by language (`dictationModelFor`):
+ *   English is Parakeet TDT 0.6B v2 (`dictation-en-0.6b`), downloaded on
+ *   first use, with Parakeet TDT 110M (`dictation-en`) as the fallback (a
+ *   Kelpie install of it, or Minnow's, reused in place). 25 European
+ *   languages use Parakeet TDT 0.6B v3 (`dictation-eu`); Chinese, Hindi,
+ *   Arabic, Japanese, Korean and the rest use Qwen3-ASR 0.6B (`dictation-multi`).
  * - The voice activity model (Silero VAD) ships with the app.
  *
  * Catalog entry and install steps ported from Minnow `server/voice/catalog.js`
@@ -38,8 +41,13 @@ export interface ArchiveSpec {
   files: ModelFile[];
 }
 
+/** How the child process loads a model: a Parakeet transducer, or Qwen3-ASR (an audio encoder and a small LLM decoder). */
+export type DictationKind = 'transducer' | 'qwen3';
+
 export interface DictationModel {
   id: string;
+  /** Default 'transducer'. */
+  kind?: DictationKind;
   label: string;
   detail: string;
   license: string;
@@ -98,6 +106,69 @@ export const DICTATION_EN_06B: DictationModel = Object.freeze({
     ],
   }),
 });
+
+/**
+ * 25 European languages (bg, cs, da, de, el, en, es, et, fi, fr, hr, hu, it,
+ * lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk): Parakeet TDT 0.6B v3
+ * (int8). Same layout, recognizer and hotwords as the English 0.6B, about
+ * the same speed and memory (~0.1 of real time on 2 CPU cores, ~0.9 GB).
+ */
+export const DICTATION_EU: DictationModel = Object.freeze({
+  id: 'dictation-eu',
+  label: 'European dictation',
+  detail: 'Parakeet TDT 0.6B v3',
+  license: 'CC-BY-4.0',
+  attribution: 'NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0), ONNX export by k2-fsa sherpa-onnx',
+  archive: Object.freeze({
+    urls: [`${SHERPA_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`],
+    sha256: 'a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1',
+    bytes: 488_251_891,
+    root: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+    files: [
+      { name: 'encoder.int8.onnx', bytes: 653_312_901 },
+      { name: 'decoder.int8.onnx', bytes: 11_845_274 },
+      { name: 'joiner.int8.onnx', bytes: 6_355_277 },
+      { name: 'tokens.txt', bytes: 93_939 },
+    ],
+  }),
+});
+
+/**
+ * Chinese (and Cantonese), Hindi, Arabic, Japanese, Korean, Indonesian,
+ * Turkish, Vietnamese, Thai, Persian, Malay, Filipino, Macedonian: Qwen3-ASR
+ * 0.6B (int8, Apache-2.0). An audio encoder and a 0.6B LLM decoder; slower
+ * than Parakeet (~0.4 of real time on 2 CPU cores) and ~1.2–1.7 GB resident.
+ * Hotwords go into its prompt as plain words; the language is a per-stream hint.
+ */
+export const DICTATION_MULTI: DictationModel = Object.freeze({
+  id: 'dictation-multi',
+  kind: 'qwen3',
+  label: 'Multilingual dictation',
+  detail: 'Qwen3-ASR 0.6B',
+  license: 'Apache-2.0',
+  attribution: 'Qwen3-ASR 0.6B by Alibaba Qwen (Apache-2.0), ONNX export by k2-fsa sherpa-onnx',
+  archive: Object.freeze({
+    urls: [`${SHERPA_RELEASES}/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2`],
+    sha256: '393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96',
+    bytes: 878_702_423,
+    root: 'sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25',
+    files: [
+      { name: 'conv_frontend.onnx', bytes: 44_148_281 },
+      { name: 'encoder.int8.onnx', bytes: 182_491_662 },
+      { name: 'decoder.int8.onnx', bytes: 755_914_231 },
+      { name: 'tokenizer/merges.txt', bytes: 1_671_853 },
+      { name: 'tokenizer/tokenizer_config.json', bytes: 12_487 },
+      { name: 'tokenizer/vocab.json', bytes: 2_776_833 },
+    ],
+  }),
+});
+
+/** The dictation model for a speech family (protocol LANGUAGES[].speech). */
+export function dictationModelFor(family: 'en' | 'eu' | 'multi' | undefined): DictationModel {
+  if (family === 'eu') return DICTATION_EU;
+  if (family === 'multi') return DICTATION_MULTI;
+  return DICTATION_EN_06B;
+}
 
 /** The English dictation model an install downloads. */
 export const DICTATION_EN: DictationModel = DICTATION_EN_06B;
@@ -201,7 +272,7 @@ export type ResolveVoiceModelsResult =
       status: 'ready';
       models: VoiceModelPaths;
       source: VoiceModelSource;
-      /** Id of the dictation model found (`dictation-en-0.6b` or `dictation-en`). */
+      /** Id of the dictation model found (`dictation-en-0.6b`, `dictation-en`, `dictation-eu`, `dictation-multi`). */
       model: string;
       /**
        * Set when a fallback was found but the default model is not installed:
@@ -228,6 +299,8 @@ export interface ResolveVoiceModelsOptions {
   minnowDir?: string | null;
   /** Override the VAD path. Default: bundledVadPath(). */
   vadPath?: string;
+  /** The dictation model wanted (dictationModelFor the language). Default: DICTATION_EN. */
+  model?: DictationModel;
 }
 
 /** True when every model file is in `dir` at its pinned size (default: the 0.6B's files). */
@@ -242,17 +315,21 @@ export function hasDictationFiles(dir: string, files: readonly ModelFile[] = DIC
 }
 
 /**
- * Find the speech models. Search order for the dictation model:
- * `<dataDir>/models/speech/dictation-en-0.6b` (the default), then the 110M
- * fallback in `<dataDir>/models/speech/dictation-en`, then Minnow's 110M
- * (used in place, never copied); otherwise a structured "missing" result.
- * A fallback comes back `ready` with `upgrade` set.
+ * Find the speech models for `options.model` (default: English). For English
+ * the search order is `<dataDir>/models/speech/dictation-en-0.6b` (the
+ * default), then the 110M fallback in `<dataDir>/models/speech/dictation-en`,
+ * then Minnow's 110M (used in place, never copied). For another language's
+ * model, an installed English model is the fallback until it is downloaded.
+ * A fallback comes back `ready` with `upgrade` set; nothing at all is a
+ * structured "missing" result.
  */
 export function resolveVoiceModels(options: ResolveVoiceModelsOptions): ResolveVoiceModelsResult {
-  const installDir = kelpieDictationDir(options.dataDir);
+  const want = options.model ?? DICTATION_EN;
+  const installDir = kelpieDictationDir(options.dataDir, want);
   const minnowDir = options.minnowDir === undefined ? minnowDictationDir() : options.minnowDir;
   const vadPath = options.vadPath ?? bundledVadPath();
-  const candidates: Array<{ dir: string; source: VoiceModelSource; model: DictationModel }> = DICTATION_MODELS.map((model) => ({
+  const english = DICTATION_MODELS.includes(want) ? DICTATION_MODELS : [want, ...DICTATION_MODELS];
+  const candidates: Array<{ dir: string; source: VoiceModelSource; model: DictationModel }> = english.map((model) => ({
     dir: kelpieDictationDir(options.dataDir, model),
     source: 'kelpie' as const,
     model,
@@ -264,12 +341,12 @@ export function resolveVoiceModels(options: ResolveVoiceModelsOptions): ResolveV
   if (found && vadOk) {
     const ready: ResolveVoiceModelsResult = {
       status: 'ready',
-      models: { dictationDir: found.dir, vadPath },
+      models: { dictationDir: found.dir, vadPath, ...(found.model.kind === 'qwen3' ? { dictationKind: 'qwen3' as const } : {}) },
       source: found.source,
       model: found.model.id,
     };
-    if (found.model !== DICTATION_EN) {
-      ready.upgrade = { model: DICTATION_EN.id, installDir, downloadBytes: DICTATION_EN.archive.bytes };
+    if (found.model !== want) {
+      ready.upgrade = { model: want.id, installDir, downloadBytes: want.archive.bytes };
     }
     return ready;
   }
@@ -277,13 +354,13 @@ export function resolveVoiceModels(options: ResolveVoiceModelsOptions): ResolveV
   if (!found) missing.push('dictation');
   if (!vadOk) missing.push('vad');
   const parts: string[] = [];
-  if (!found) parts.push(`The ${DICTATION_EN.label.toLowerCase()} model is not installed (${formatMb(DICTATION_EN.archive.bytes)} download).`);
+  if (!found) parts.push(`The ${want.label.toLowerCase()} model is not installed (${formatMb(want.archive.bytes)} download).`);
   if (!vadOk) parts.push(`The voice activity model is missing at ${vadPath}.`);
   return {
     status: 'missing',
     missing,
     installDir,
-    downloadBytes: found ? 0 : DICTATION_EN.archive.bytes,
+    downloadBytes: found ? 0 : want.archive.bytes,
     searched: candidates.map((c) => c.dir),
     message: parts.join(' '),
   };
@@ -321,7 +398,7 @@ export class InstallError extends Error {
 }
 
 /**
- * Download, verify and install an English dictation model (default: the
+ * Download, verify and install a dictation model (default: the English
  * 0.6B) into `<dataDir>/models/speech/<model id>`. Resolves with that folder.
  *
  * Steps: check free space; download to `<staging>/<model id>.tar.bz2.part`
@@ -379,6 +456,7 @@ export async function installDictationModel(options: InstallDictationModelOption
   const members = archive.files.map((file) => `${archive.root}/${file.name}`);
   await extractTarBz2(archivePath, raw, members, signal);
   for (const file of archive.files) {
+    await fsp.mkdir(path.dirname(path.join(work, file.name)), { recursive: true });
     await fsp.rename(path.join(raw, archive.root, file.name), path.join(work, file.name)).catch(() => {});
   }
   await fsp.rm(raw, { recursive: true, force: true });

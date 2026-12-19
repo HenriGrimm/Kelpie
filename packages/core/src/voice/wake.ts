@@ -12,6 +12,8 @@
  * a sentence that merely mentions Kelpie in the middle never wakes it.
  */
 
+import { nameVariants, normalize as normalizeWord, spoken, spokenWords, type SpokenWord } from './lang.ts';
+
 const GREETINGS = new Set(['hey', 'hi', 'hay', 'ok', 'okay', 'yo', 'hello', 'oi', 'a', 'eh']);
 const FILLERS = new Set(['um', 'uh', 'er', 'erm', 'so', 'oh', 'well', 'and']);
 
@@ -20,26 +22,15 @@ export interface WakeMatch {
   rest: string;
 }
 
-interface Word {
-  raw: string;
-  norm: string;
-}
+type Word = SpokenWord;
 
-function words(text: string): Word[] {
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((raw) => ({ raw, norm: normalize(raw) }))
-    .filter((w) => w.norm);
-}
+/** Words of a transcript; Chinese, Japanese and Thai are split by the system's word segmenter. */
+const words = spokenWords;
 
-export function normalize(word: string): string {
-  return word
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^\p{L}\p{N}]/gu, '');
-}
+export const normalize = normalizeWord;
+
+const isGreeting = (w: string): boolean => GREETINGS.has(w) || spoken().words.greet.has(w);
+const isFiller = (w: string): boolean => FILLERS.has(w) || spoken().words.fillers.has(w);
 
 export function editDistance(a: string, b: string): number {
   if (a === b) return 0;
@@ -73,9 +64,16 @@ function fold(s: string): string {
     .replace(/(.)\1+/g, '$1');
 }
 
+/** Han, kana and Hangul: each character carries a syllable, so one wrong one in three is a near miss ("泰尔皮"). */
+const SYLLABIC = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
 /** Edit distance after folding, or null when too far to count as the name. */
 function distance(heard: string, want: string): number | null {
   if (heard === want) return 0;
+  if (SYLLABIC.test(want)) {
+    const d = editDistance(heard, want);
+    return want.length >= 3 && d <= 1 ? d : null;
+  }
   const a = fold(heard);
   const b = fold(want);
   if (a === b) return 0;
@@ -86,8 +84,19 @@ function distance(heard: string, want: string): number | null {
 /** The name's words, without a leading greeting the user typed ("Hey Jarvis" → ["jarvis"]). */
 export function wakeWords(wakeWord: string): string[] {
   const ws = words(wakeWord).map((w) => w.norm);
-  while (ws.length > 1 && GREETINGS.has(ws[0])) ws.shift();
+  while (ws.length > 1 && isGreeting(ws[0])) ws.shift();
+  // A name written without spaces ("凯尔皮") is one word, however the segmenter splits it.
+  if (ws.length > 1 && ws.every((w) => SYLLABIC.test(w))) return [ws.join('')];
   return ws;
+}
+
+/** True when `w` is heard for a one-word name, or how the chosen language writes it ("ケルピー"). */
+function isNameWord(w: string, name?: string): boolean {
+  if (!name) return false;
+  return nameVariants(name).some((variant) => {
+    const ws = wakeWords(variant);
+    return ws.length === 1 && distance(w, ws[0]) !== null;
+  });
 }
 
 /**
@@ -98,6 +107,18 @@ function matchAt(ws: Word[], i: number, name: string[]): number | null {
   let k = i;
   for (const part of name) {
     if (k >= ws.length) return null;
+    if (SYLLABIC.test(part)) {
+      // Written without spaces, the segmenter may split the name ("凯尔 皮"): join up to its length in words.
+      let joined = '';
+      let end: number | null = null;
+      for (let j = k; j < ws.length && joined.length < part.length + 1; j += 1) {
+        joined += ws[j].norm;
+        if (distance(joined, part) !== null) end = j + 1;
+      }
+      if (end === null) return null;
+      k = end;
+      continue;
+    }
     const one = distance(ws[k].norm, part);
     const two = k + 1 < ws.length ? distance(ws[k].norm + ws[k + 1].norm, part) : null;
     // "kelp e": the joined pair is closer than "kelp" alone.
@@ -110,24 +131,26 @@ function matchAt(ws: Word[], i: number, name: string[]): number | null {
 }
 
 export function matchWake(text: string, wakeWord: string): WakeMatch | null {
-  const name = wakeWords(wakeWord);
-  if (!name.length) return null;
   const ws = words(text);
   // Skip at most one filler and one greeting before the name: "uh, hey Kelpie".
   const starts = [0];
   let i = 0;
-  if (i < ws.length && FILLERS.has(ws[i].norm)) starts.push(++i);
-  if (i < ws.length && GREETINGS.has(ws[i].norm)) starts.push(++i);
-  for (const start of starts) {
-    const end = matchAt(ws, start, name);
-    if (end === null) continue;
-    const rest = ws
-      .slice(end)
-      .map((w) => w.raw)
-      .join(' ')
-      .replace(/^[\s,.;:!?-]+/, '')
-      .trim();
-    return { rest: rest ? rest[0].toUpperCase() + rest.slice(1) : '' };
+  if (i < ws.length && isFiller(ws[i].norm)) starts.push(++i);
+  if (i < ws.length && isGreeting(ws[i].norm)) starts.push(++i);
+  for (const variant of nameVariants(wakeWord)) {
+    const name = wakeWords(variant);
+    if (!name.length) continue;
+    for (const start of starts) {
+      const end = matchAt(ws, start, name);
+      if (end === null) continue;
+      // The rest of the text as written (Chinese and Japanese have no spaces to rebuild it from).
+      const rest = text
+        .slice(ws[end - 1].end)
+        .replace(/^[\s\p{P}\p{S}]+/u, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return { rest: rest ? rest[0].toUpperCase() + rest.slice(1) : '' };
+    }
   }
   return null;
 }
@@ -150,7 +173,7 @@ const DANGLING = new Set([
 /** The command so far ends mid-thought ("email Dana that"), so wait longer before sending. */
 export function soundsUnfinished(text: string): boolean {
   const last = words(text).at(-1)?.norm ?? '';
-  return DANGLING.has(last) || /[,;:-]\s*$/.test(text.trim());
+  return DANGLING.has(last) || spoken().words.dangling.has(last) || /[,;:、，-]\s*$/.test(text.trim());
 }
 
 /** A word heard for "stop": the word itself, or a lone mishearing of it. */
@@ -178,7 +201,42 @@ export function controlWord(text: string, name?: string): 'stop' | 'pause' | 're
   if (/^(pause|hold on|wait|hang on)( a (sec|second|moment|minute))?( please)?$/.test(t)) return 'pause';
   if (/^(resume|continue|go on|keep going|carry on|go ahead)( please)?$/.test(t)) return 'resume';
   if (isStop(t, name)) return 'stop';
+  return spokenControl(text, name);
+}
+
+/**
+ * The chosen language's control words: the whole utterance is one of its
+ * phrases, perhaps with the name before or after it and said twice
+ * ("stopp, stopp", "Kelpie, 停下来").
+ */
+function spokenControl(text: string, name?: string): 'stop' | 'pause' | 'resume' | 'sleep' | null {
+  const { sets } = spoken();
+  if (!sets.stop.size) return null;
+  let ws = words(text).map((w) => w.norm);
+  while (ws.length > 1 && isNameWord(ws[0], name)) ws = ws.slice(1);
+  while (ws.length > 1 && isNameWord(ws.at(-1)!, name)) ws = ws.slice(0, -1);
+  if (!ws.length || ws.length > 8) return null;
+  const whole = ws.join('');
+  const half = ws.length % 2 === 0 ? ws.slice(0, ws.length / 2).join('') : null;
+  const once = half !== null && half + half === whole ? half : whole;
+  if (sets.sleep.has(once)) return 'sleep';
+  if (sets.stop.has(once)) return 'stop';
+  if (sets.pause.has(once)) return 'pause';
+  if (sets.resume.has(once)) return 'resume';
+  // One word a letter away from a stop word of four or more ("Pari" for "pare",
+  // "Топ" for "стоп"): as with English, erring toward stop is the safe side.
+  if (ws.length === 1 && [...sets.stop].some((w) => [...w].length >= 4 && Math.abs(w.length - once.length) <= 1 && editDistance(once, w) === 1)) return 'stop';
   return null;
+}
+
+/** The utterance says "stop" (in English or the chosen language), not only "cancel" or "no". */
+export function hasStopWord(text: string): boolean {
+  if (/\bstop\b/i.test(text)) return true;
+  const stops = spoken().sets.stop;
+  if (!stops.size) return false;
+  const ws = words(text).map((w) => w.norm);
+  // A stop phrase of one or two words anywhere in it.
+  return ws.some((w, i) => stops.has(w) || (i > 0 && stops.has(ws[i - 1] + w)));
 }
 
 /**
@@ -189,8 +247,7 @@ export function controlWord(text: string, name?: string): 'stop' | 'pause' | 're
 function isStop(t: string, name?: string): boolean {
   let ws = t.split(' ').filter(Boolean);
   if (!ws.length || ws.length > 6) return false;
-  const nameWords = name ? wakeWords(name) : [];
-  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
+  const isName = (w: string) => isNameWord(w, name);
   while (ws.length > 1 && (STOP_LEAD.has(ws[0]) || isName(ws[0]))) ws = ws.slice(1);
   while (ws.length > 1 && (STOP_TAIL.has(ws.at(-1)!) || isName(ws.at(-1)!))) ws = ws.slice(0, -1);
   if (ws.length === 1) return stopWord(ws[0]);
@@ -208,10 +265,11 @@ const LIVE_STOP_EXTRA = new Set(['no', 'ok', 'okay', 'hey', 'oh', 'wait', 'pleas
  */
 export function liveStop(text: string, name?: string): boolean {
   const ws = words(text).map((w) => w.norm);
-  if (!ws.length || ws.length > 6 || !ws.includes('stop')) return false;
-  const nameWords = name ? wakeWords(name) : [];
-  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
-  return ws.every((w) => w === 'stop' || LIVE_STOP_EXTRA.has(w) || isName(w));
+  if (!ws.length || ws.length > 6) return false;
+  const isName = (w: string) => isNameWord(w, name);
+  if (ws.includes('stop') && ws.every((w) => w === 'stop' || LIVE_STOP_EXTRA.has(w) || isName(w))) return true;
+  // The chosen language's own stop phrases, said alone (with the name, or twice).
+  return spokenControl(text, name) === 'stop' && !ws.some((w) => CANCELS.has(w));
 }
 
 /**
@@ -222,16 +280,21 @@ export function liveStop(text: string, name?: string): boolean {
  */
 export function stopPair(text: string, name?: string): boolean {
   const ws = words(text).map((w) => w.norm);
-  const nameWords = name ? wakeWords(name) : [];
-  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
+  const isName = (w: string) => isNameWord(w, name);
+  // The chosen language's one-word stops count like "stop" ("stopp stopp", "停 停").
+  const stops = spoken().sets.stop;
+  const isStopWord = (w: string) => w === 'stop' || (stops.has(w) && !CANCELS.has(w));
   for (let i = 1; i < ws.length; i += 1) {
     const prev = ws[i - 1];
     const cur = ws[i];
-    if (cur === 'stop' && (prev === 'stop' || isName(prev))) return true;
-    if (prev === 'stop' && isName(cur)) return true;
+    if (isStopWord(cur) && (isStopWord(prev) || isName(prev))) return true;
+    if (isStopWord(prev) && isName(cur)) return true;
   }
   return false;
 }
+
+/** Words that cancel rather than stop: in a live partial, often the start of something else ("cancel my 3 pm"). */
+const CANCELS = new Set(['cancel', 'abbrechen', 'annuler', 'annule', 'cancelar', 'cancela', 'annulla', 'anuluj', 'iptal', 'отмена', 'отмени', '取消', 'キャンセル', '취소']);
 
 /**
  * One word that is no command: not a control word and not something the
@@ -250,7 +313,9 @@ const JOINERS = /^(and|and then|then|also|plus|and also|after that)\b[\s,]*/i;
  */
 export function continuation(first: string, rest: string): string | null {
   const r = rest.trim();
-  if (!JOINERS.test(r) || words(r).length < 2) return null;
+  const ws = words(r);
+  const joined = JOINERS.test(r) || (!!ws.length && spoken().words.joiners.has(ws[0].norm));
+  if (!joined || ws.length < 2) return null;
   const head = first.trim().replace(/[.!?…]+$/, '');
   if (!head) return null;
   const tail = r.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase());

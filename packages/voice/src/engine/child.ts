@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { encodeHotwords, parseTokens } from '../hotwords.ts';
+import { encodeHotwords, parseTokens, qwen3Hotwords } from '../hotwords.ts';
 import { focusUser } from './focus.ts';
 import { ListenSession, SAMPLE_RATE, int16ToFloat32 } from './listen-session.ts';
 import type { DecodeResult, VadLike } from './listen-session.ts';
@@ -28,6 +28,8 @@ const nodeRequire: NodeJS.Require = import.meta.url ? createRequire(import.meta.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface SherpaStream {
   acceptWaveform(wave: { samples: Float32Array; sampleRate: number }): void;
+  /** Qwen3-ASR per-stream options ("language", "hotwords"). */
+  setOption?(key: string, value: string): void;
 }
 interface SherpaRecognizer {
   createStream(hotwords?: string): SherpaStream;
@@ -51,6 +53,8 @@ interface SherpaModule {
 let sherpa: SherpaModule | null = null;
 let threads = 2;
 let dictationDir = '';
+let dictationKind: 'transducer' | 'qwen3' = 'transducer';
+let asrLanguage = '';
 let vadPath = '';
 let hotwordsScore = 1.5;
 let maxActivePaths = 4;
@@ -99,34 +103,62 @@ function modelFile(name: string): string {
  * The Parakeet recognizer. `modified_beam_search` (4 paths) rather than
  * Minnow's greedy search: it is what enables per-stream hotwords, costs about
  * 10 ms more per utterance, and keeps a single copy of the model resident.
+ *
+ * Qwen3-ASR (`dictationKind` 'qwen3') decodes greedily with an LLM; its
+ * hotwords and language hint are set per stream (`decoderFor`).
  */
 function getRecognizer(): Promise<SherpaRecognizer> {
   if (!recognizer) {
     const { OfflineRecognizer } = loadSherpa();
-    const pending = OfflineRecognizer.createAsync({
-      featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
-      modelConfig: {
-        transducer: {
-          encoder: modelFile('encoder.int8.onnx'),
-          decoder: modelFile('decoder.int8.onnx'),
-          joiner: modelFile('joiner.int8.onnx'),
-        },
-        tokens: modelFile('tokens.txt'),
-        numThreads: threads,
-        provider: 'cpu',
-        debug: 0,
-        modelType: 'nemo_transducer',
-      },
-      decodingMethod: 'modified_beam_search',
-      maxActivePaths,
-      hotwordsScore,
-    });
+    const pending = OfflineRecognizer.createAsync(dictationKind === 'qwen3' ? qwen3Config() : transducerConfig());
     recognizer = pending;
     pending.catch(() => {
       if (recognizer === pending) recognizer = null;
     });
   }
   return recognizer;
+}
+
+function transducerConfig(): unknown {
+  return {
+    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
+    modelConfig: {
+      transducer: {
+        encoder: modelFile('encoder.int8.onnx'),
+        decoder: modelFile('decoder.int8.onnx'),
+        joiner: modelFile('joiner.int8.onnx'),
+      },
+      tokens: modelFile('tokens.txt'),
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+      modelType: 'nemo_transducer',
+    },
+    decodingMethod: 'modified_beam_search',
+    maxActivePaths,
+    hotwordsScore,
+  };
+}
+
+function qwen3Config(): unknown {
+  return {
+    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 128 },
+    modelConfig: {
+      qwen3Asr: {
+        convFrontend: modelFile('conv_frontend.onnx'),
+        encoder: modelFile('encoder.int8.onnx'),
+        decoder: modelFile('decoder.int8.onnx'),
+        tokenizer: modelFile('tokenizer'),
+        hotwords: '',
+        // A spoken command is short; a runaway decode should end quickly.
+        maxNewTokens: 96,
+      },
+      tokens: '',
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+    },
+  };
 }
 
 function getVocabulary(): Map<string, number> {
@@ -136,6 +168,7 @@ function getVocabulary(): Map<string, number> {
 
 function hotwordsArg(hotwords: string[]): string {
   if (!hotwords.length) return '';
+  if (dictationKind === 'qwen3') return qwen3Hotwords(hotwords);
   const key = hotwords.join('\u0000');
   let encoded = hotwordCache.get(key);
   if (encoded === undefined) {
@@ -151,7 +184,14 @@ function decoderFor(rec: SherpaRecognizer, hotwords: string) {
     const next = decodeChain
       .catch(() => undefined)
       .then(async () => {
-        const stream = hotwords ? rec.createStream(hotwords) : rec.createStream();
+        let stream: SherpaStream;
+        if (dictationKind === 'qwen3') {
+          stream = rec.createStream();
+          if (asrLanguage) stream.setOption?.('language', asrLanguage);
+          if (hotwords) stream.setOption?.('hotwords', hotwords);
+        } else {
+          stream = hotwords ? rec.createStream(hotwords) : rec.createStream();
+        }
         stream.acceptWaveform({ samples, sampleRate: SAMPLE_RATE });
         return rec.decodeAsync(stream);
       });
@@ -313,7 +353,7 @@ async function warm(msg: Extract<HostMessage, { op: 'warm' }>): Promise<void> {
   try {
     if (!fs.existsSync(vadPath)) throw new Error(`Voice activity model not found: ${vadPath}`);
     createVad();
-    getVocabulary();
+    if (dictationKind === 'transducer') getVocabulary();
     await getRecognizer();
     send({ ev: 'warmed', id: msg.id, loadMs: Math.round(performance.now() - started) });
   } catch (error) {
@@ -328,6 +368,8 @@ async function handle(msg: HostMessage): Promise<void> {
     case 'init':
       threads = Math.max(1, Math.min(8, Number(msg.threads) || 2));
       dictationDir = String(msg.dictationDir ?? '');
+      dictationKind = msg.dictationKind === 'qwen3' ? 'qwen3' : 'transducer';
+      asrLanguage = String(msg.asrLanguage ?? '');
       vadPath = String(msg.vadPath ?? '');
       hotwordsScore = Number.isFinite(msg.hotwordsScore) ? msg.hotwordsScore : 1.5;
       maxActivePaths = Math.max(1, Math.min(16, Number(msg.maxActivePaths) || 4));

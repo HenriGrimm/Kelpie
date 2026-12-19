@@ -4,8 +4,15 @@
  * utterance, not core.
  */
 export interface VoiceModelPaths {
-  /** Parakeet transducer directory: encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt */
+  /**
+   * Dictation model directory. Parakeet ('transducer', the default):
+   * encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt.
+   * Qwen3-ASR ('qwen3'): conv_frontend.onnx, encoder.int8.onnx, decoder.int8.onnx, tokenizer/.
+   */
   dictationDir: string;
+  dictationKind?: 'transducer' | 'qwen3';
+  /** Qwen3-ASR's language hint ("Chinese"); without it the model detects the language itself. */
+  asrLanguage?: string;
   /** silero_vad.onnx */
   vadPath: string;
   /** Speaker embedding model (optional): finals then carry the speaker's voiceprint. */

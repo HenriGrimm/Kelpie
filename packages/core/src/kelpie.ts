@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { resolveLanguage, type LanguageInfo } from '@kelpie/protocol';
 import type {
   ConfirmRequest,
   CoreCommand,
@@ -34,6 +35,8 @@ import { adjustForMachine, detectTier, loadProfile, type Profile } from './model
 import { AuditLog, MemoryStore, SettingsStore } from './store.ts';
 import { VoiceListener, type CommandInfo, type ListenEventIn } from './voice/listener.ts';
 import { continuation, controlWord, strayWord } from './voice/wake.ts';
+import { compact, setSpokenLanguage, spoken, spokenLanguage, spokenWords } from './voice/lang.ts';
+import { IRREVERSIBLE_WORDS, NOTABLE_WORDS } from './safety/lists.ts';
 import { Voiceprint } from './voice/voiceprint.ts';
 
 const run = promisify(execFile);
@@ -105,7 +108,24 @@ interface VoiceEngineLike {
   speak(text: string): Promise<void>;
   stopSpeaking(): void;
   setSpeakerModel?(path: string): void;
+  /** Speak in this language's system voice from now on. */
+  setLanguage?(code: string): void;
   dispose(): Promise<void>;
+}
+
+/**
+ * The system's preferred languages: Kelpie.app passes them (KELPIE_LOCALES,
+ * from Electron), else the process locale.
+ */
+export function systemLocales(env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = (env.KELPIE_LOCALES ?? '').split(',').map((l) => l.trim()).filter(Boolean);
+  for (const v of [env.LC_ALL, env.LC_MESSAGES, env.LANG]) if (v && !/^(c|posix)(\.|$)/i.test(v)) out.push(v.split('.')[0]);
+  try {
+    out.push(Intl.DateTimeFormat().resolvedOptions().locale);
+  } catch {
+    // no ICU
+  }
+  return out;
 }
 
 const FALLBACK_SCRIPTS: ScriptInfo[] = [];
@@ -204,6 +224,7 @@ export class Kelpie {
     void warmAppIndex().catch(() => undefined);
     await this.connectDriver();
     this.selectProfile();
+    this.onLanguage();
     if (this.opts.voice !== false) void this.initVoice();
     this.opts.emit({ type: 'settings', settings: this.settings.get() });
     this.opts.emit({ type: 'ready', status: this.status() });
@@ -215,6 +236,7 @@ export class Kelpie {
         this.log('info', `voice: now answering to “${s.wakeWord}”`);
         this.listener?.refreshName();
       }
+      this.onLanguage();
       // Turning voice match off forgets the learned voice.
       if (s.voiceMatch === false && this.voiceprint.size) this.forgetVoice();
       this.selectProfile();
@@ -424,22 +446,48 @@ export class Kelpie {
 
   // ── Voice ─────────────────────────────────────────────────────────────────
 
+  /** The language spoken to Kelpie: the setting, or the system's language when it is "auto". */
+  spokenLanguage(): LanguageInfo {
+    return resolveLanguage(this.settings.get().language, systemLocales());
+  }
+
+  /** The engine's model folder and language hint, to tell whether a language change needs a new engine. */
+  private voiceKey = '';
+
+  /**
+   * The speech models for the current language. A language whose model isn't
+   * downloaded yet runs on the English model meanwhile, and its download starts.
+   */
+  private resolveVoice(mod: any): { models: any | null; key: string } {
+    const lang = this.spokenLanguage();
+    const model = mod.dictationModelFor?.(lang.speech);
+    const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir, ...(model ? { model } : {}) });
+    const found = resolved?.models ?? (resolved?.dictationDir ? resolved : null);
+    if (resolved?.upgrade || (resolved?.status === 'missing' && resolved.missing?.includes('dictation'))) void this.installSpeechModel(mod, model);
+    if (!found) return { models: null, key: '' };
+    const asrLanguage = found.dictationKind === 'qwen3' ? lang.asr : undefined;
+    const speakerPath: string | null = mod.resolveSpeakerModel?.(this.opts.dataDir) ?? null;
+    const models = { ...found, ...(asrLanguage ? { asrLanguage } : {}), ...(speakerPath ? { speakerPath } : {}) };
+    return { models, key: `${found.dictationDir}|${asrLanguage ?? ''}` };
+  }
+
+  private createVoice(mod: any, models: any): VoiceEngineLike {
+    return mod.createVoiceEngine({ models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions(), language: this.spokenLanguage().code }) as VoiceEngineLike;
+  }
+
   private async initVoice(): Promise<void> {
     try {
       const mod: any = await import('@kelpie/voice');
-      const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
-      const found = resolved?.models ?? (resolved?.dictationDir ? resolved : null);
-      const speakerPath: string | null = mod.resolveSpeakerModel?.(this.opts.dataDir) ?? null;
-      const models = found && speakerPath ? { ...found, speakerPath } : found;
-      if (!speakerPath && mod.installSpeakerModel) void this.installVoiceMatch(mod);
-      if (resolved?.upgrade || (resolved?.status === 'missing' && resolved.missing?.includes('dictation'))) void this.installSpeechModel(mod);
+      if (!mod.resolveSpeakerModel?.(this.opts.dataDir) && mod.installSpeakerModel) void this.installVoiceMatch(mod);
+      const { models, key } = this.resolveVoice(mod);
       if (!models) {
         this.voiceState = 'absent';
         this.log('warn', 'dictation model not found; voice is off until the download finishes');
         this.emitStatus();
         return;
       }
-      this.voice = mod.createVoiceEngine({ models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
+      this.voice = this.createVoice(mod, models);
+      this.voiceKey = key;
       await this.voice.warm();
       this.voiceState = 'ready';
     } catch (error) {
@@ -447,6 +495,63 @@ export class Kelpie {
       this.log('error', `voice: ${(error as Error).message}`);
     }
     this.emitStatus();
+  }
+
+  private languageCode = '';
+
+  /** The language changed (setting or system): switch words, voice and model. */
+  private onLanguage(): void {
+    const lang = this.spokenLanguage();
+    if (lang.code === this.languageCode) return;
+    const first = !this.languageCode;
+    this.languageCode = lang.code;
+    setSpokenLanguage(lang.code);
+    this.voice?.setLanguage?.(lang.code);
+    if (!first) {
+      this.log('info', `voice: language is now ${lang.name}`);
+      void this.reloadVoice();
+    }
+    this.emitStatus();
+  }
+
+  private reloading: Promise<void> | null = null;
+
+  /** Use the current language's model: right away if it is on disk, else after its download. */
+  private reloadVoice(): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (this.opts.voice === false) return;
+      try {
+        const mod: any = await import('@kelpie/voice');
+        const { models, key } = this.resolveVoice(mod);
+        if (!models || key === this.voiceKey) return;
+        await this.swapVoice(mod, models, key);
+      } catch (error) {
+        this.log('warn', `voice: switching model: ${(error as Error).message}`);
+      }
+    };
+    this.reloading = (this.reloading ?? Promise.resolve()).then(run, run);
+    return this.reloading;
+  }
+
+  /** Replace the engine once Kelpie is idle (not mid-task or mid-command). */
+  private async swapVoice(mod: any, models: any, key: string): Promise<void> {
+    const next = this.createVoice(mod, models);
+    await next.warm();
+    while (this.task || this.listener?.state === 'addressed') {
+      if (this.shuttingDown) return void next.dispose();
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    const old = this.voice;
+    const wasAmbient = this.listener?.ambient ?? false;
+    this.listener?.dispose();
+    this.listener = null;
+    this.voice = next;
+    this.voiceKey = key;
+    if (wasAmbient) this.ensureListener()?.startAmbient();
+    this.voiceState = 'ready';
+    this.emitStatus();
+    this.log('info', `voice: now using ${models.dictationDir.split(/[\\/]/).pop()}`);
+    await old?.dispose();
   }
 
   /** Windows has no `say`: the driver speaks (`kelpie-driver.exe --say … -- text`). macOS: the defaults. */
@@ -457,7 +562,9 @@ export class Kelpie {
   }
 
   private audioFrames = 0;
-  private speechInstall: Promise<void> | null = null;
+  private speechInstalls = new Map<string, Promise<void>>();
+  /** The speech model being downloaded, for Settings. */
+  private voiceDownloading: string | null = null;
   private speakerInstall: Promise<void> | null = null;
 
   /** Download the speaker model for voice match (40 MB, a model download), then hand it to the engine. */
@@ -477,41 +584,34 @@ export class Kelpie {
   }
 
   /**
-   * Download the preferred dictation model (a model download, the one network
-   * use besides configured endpoints). Resumes across restarts. Once it is in,
-   * a fresh engine replaces the fallback the next time Kelpie is idle.
+   * Download a dictation model (a model download, the one network use besides
+   * configured endpoints): the English 0.6B, or the current language's model.
+   * Resumes across restarts. Once it is in, a fresh engine replaces the
+   * fallback the next time Kelpie is idle.
    */
-  private installSpeechModel(mod: any): Promise<void> {
-    this.speechInstall ??= (async () => {
+  private installSpeechModel(mod: any, model?: any): Promise<void> {
+    const id: string = model?.id ?? 'default';
+    let install = this.speechInstalls.get(id);
+    if (install) return install;
+    install = (async () => {
       try {
-        this.log('info', 'voice: downloading the better dictation model in the background');
-        await mod.installDictationModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal });
-        const resolved = mod.resolveVoiceModels({ dataDir: this.opts.dataDir });
-        if (resolved?.status !== 'ready' || resolved.upgrade) return;
-        const speakerPath: string | null = mod.resolveSpeakerModel?.(this.opts.dataDir) ?? null;
-        const next = mod.createVoiceEngine({ models: speakerPath ? { ...resolved.models, speakerPath } : resolved.models, childEntry: process.env.KELPIE_VOICE_CHILD || undefined, log: this.log, speech: this.speechOptions() }) as VoiceEngineLike;
-        await next.warm();
-        while (this.task || this.listener?.state === 'addressed') {
-          if (this.shuttingDown) return void next.dispose();
-          await new Promise((r) => setTimeout(r, 2000));
-        }
-        const old = this.voice;
-        const wasAmbient = this.listener?.ambient ?? false;
-        this.listener?.dispose();
-        this.listener = null;
-        this.voice = next;
-        if (wasAmbient) this.ensureListener()?.startAmbient();
-        this.voiceState = 'ready';
+        this.log('info', `voice: downloading the ${model?.label?.toLowerCase() ?? 'better dictation'} model in the background`);
+        this.voiceDownloading = model?.label ?? 'Dictation';
         this.emitStatus();
-        this.log('info', 'voice: switched to the better dictation model');
-        await old?.dispose();
+        await mod.installDictationModel({ dataDir: this.opts.dataDir, signal: this.shutdownSignal, ...(model ? { model } : {}) });
+        this.log('info', `voice: ${model?.label?.toLowerCase() ?? 'dictation'} model ready`);
       } catch (error) {
         this.log('warn', `voice: dictation model download: ${(error as Error).message}`);
+        return;
       } finally {
-        this.speechInstall = null;
+        this.speechInstalls.delete(id);
+        if (this.voiceDownloading === (model?.label ?? 'Dictation')) this.voiceDownloading = null;
+        this.emitStatus();
       }
+      await this.reloadVoice();
     })();
-    return this.speechInstall;
+    this.speechInstalls.set(id, install);
+    return install;
   }
 
   private async refreshHotwords(): Promise<void> {
@@ -800,6 +900,10 @@ export class Kelpie {
       confirm: (req, signal) => this.askConfirm(req, signal),
       audit: (e) => this.audit.append(e),
       memory: () => (this.settings.get().memoryEnabled ? this.memory.snippet(text) : null),
+      language: () => {
+        const lang = this.spokenLanguage();
+        return lang.code === 'en' ? null : lang.name;
+      },
       protectedPaths: this.protectedPaths,
       log: this.log,
     };
@@ -855,7 +959,7 @@ export class Kelpie {
       const countdown = countdownMs != null ? { endsAt: performance.now() + countdownMs, heldLeftMs: null } : null;
       this.pending = { req, resolve, timer, shownAt: performance.now(), asked, countdown };
       // Short, and without the words of an answer, so its echo is never taken for one.
-      if (asked) this.say(`${req.title}. Shall I?`);
+      if (asked) this.say(this.spokenLanguage().code === 'en' ? `${req.title}. Shall I?` : spoken().vocab.shallI);
       signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
       this.opts.emit({ type: 'confirm.request', confirm: req });
     });
@@ -935,6 +1039,8 @@ export class Kelpie {
       profile: this.profile?.label ?? null,
       models: this.models?.status() ?? [],
       voice: this.voiceState,
+      language: this.spokenLanguage().code,
+      ...(this.voiceDownloading ? { voiceDownloading: this.voiceDownloading } : {}),
       task: this.task ? { taskId: this.task.taskId, phase: this.task.currentPhase, request: this.task.request } : null,
     };
   }
@@ -1066,18 +1172,53 @@ export function spokenAnswer(text: string, req: Pick<ConfirmRequest, 'verb' | 'r
   return v;
 }
 
-/** "Yes", "yeah, do it", "go ahead please": a whole reply that is only a yes. */
+/** "Yes", "yeah, do it", "go ahead please": a whole reply that is only a yes (in English or the chosen language). */
 export function plainYes(text: string): boolean {
   const t = text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  return /^((kelpie|ok|okay) )?(yes|yeah|yep|yup|sure|do it|go ahead|go for it|confirm|approve|approved)( (yes|do it|go ahead|please|thanks|thank you))*$/.test(t);
+  if (/^((kelpie|ok|okay) )?(yes|yeah|yep|yup|sure|do it|go ahead|go for it|confirm|approve|approved)( (yes|do it|go ahead|please|thanks|thank you))*$/.test(t)) return true;
+  return localYes(text);
+}
+
+/** The chosen language's yes, alone or said twice ("ja, ja", "はい"), perhaps after "okay". */
+function localYes(text: string): boolean {
+  const yes = spoken().sets.yes;
+  if (!yes.size) return false;
+  let ws = spokenWords(text).map((w) => w.norm);
+  while (ws.length > 1 && (ws[0] === 'ok' || ws[0] === 'okay' || ws[0] === 'kelpie')) ws = ws.slice(1);
+  if (!ws.length || ws.length > 6) return false;
+  const whole = ws.join('');
+  if (yes.has(whole)) return true;
+  // Each part a yes: "ja, mach", "sí, hazlo", "はい お願いします".
+  for (let i = 1; i < ws.length; i += 1) if (yes.has(ws.slice(0, i).join('')) && yes.has(ws.slice(i).join(''))) return true;
+  return false;
 }
 
 export function voiceApproval(text: string, req: Pick<ConfirmRequest, 'verb' | 'risk'>): boolean | null {
   const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
   if (/ (no|nope|cancel|stop|don't|do not|abort|wait|never ?mind|nicht|non|nein) /.test(t)) return false;
+  if (localNo(text)) return false;
   const verbWords = req.verb.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
   const saysVerb = verbWords.length > 0 && verbWords.every((w) => t.includes(` ${w} `) || t.includes(` ${w}s `) || t.includes(` ${w}d `) || t.includes(` ${w}ed `));
   if (saysVerb) return true;
+  // The verb in another language, as the risk lists know it ("senden", "envoyer", "送信").
+  if (localVerb(text, req.verb)) return true;
   if (req.risk === 'notable' && / (yes|yeah|yep|ok|okay|sure|go ahead|do it|approve|confirm|ja|oui|sí|si) /.test(t)) return true;
+  if (req.risk === 'notable' && localYes(text)) return true;
   return null;
+}
+
+/** A refusal word of the chosen language anywhere in the reply ("nein, warte", "不要"). */
+function localNo(text: string): boolean {
+  const no = spoken().words.no;
+  if (!no.size) return false;
+  const ws = spokenWords(text).map((w) => w.norm);
+  if (ws.some((w) => no.has(w))) return true;
+  // A whole short reply that is a refusal phrase ("하지 마", "لا شكرا").
+  return ws.length <= 3 && spoken().sets.no.has(compact(text));
+}
+
+function localVerb(text: string, verb: string): boolean {
+  if (spokenLanguage().code === 'en') return false;
+  const word = IRREVERSIBLE_WORDS.find((w) => w.verb === verb) ?? NOTABLE_WORDS.find((w) => w.verb === verb);
+  return !!word && word.pattern.test(text);
 }
