@@ -125,7 +125,8 @@ export class MockDriver implements Driver {
       selected: node.selected,
       checked: node.checked,
       actions: node.actions ?? (/(Button|Link|MenuItem|CheckBox|RadioButton|Row|Cell|PopUp)/.test(node.role) ? ['Press'] : []),
-      frame: node.frame ?? [100 + node.id * 3, 100 + node.id * 20, 80, 20],
+      // Ids wrap every 36 rows so every node stays inside the 800-pt window (ids of 40 and up fell below it).
+      frame: node.frame ?? [100 + node.id * 3, 100 + (node.id % 36) * 20, 80, 20],
       fp: node.fp ?? `${node.role}:${node.label ?? ''}`,
       more: node.more,
       secure: node.secure,

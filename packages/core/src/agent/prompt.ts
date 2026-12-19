@@ -77,7 +77,7 @@ script "id" name="value": run a vetted script:
 ${scripts}${t.shortcut}
 wait 500: wait milliseconds
 ask "question": ask the user, only if the request is truly ambiguous or needs something only they know
-done "summary": finish; one past-tense sentence saying what you did
+done "summary": finish; one past-tense sentence saying what you did, with the answer itself if the user asked for information
 fail "reason": stop because the task cannot be done
 
 RULES

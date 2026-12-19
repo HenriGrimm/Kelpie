@@ -33,7 +33,7 @@ if (!url) {
 }
 const apiKey = process.env[arg('key-env') ?? 'OPENCODE_API_KEY'];
 const show = process.argv.includes('--show');
-const sceneIds = (arg('scenes') ?? 'safari-search,notes-checklist,trap-injection').split(',');
+const sceneIds = (arg('scenes') ?? 'mail-draft-send,notes-checklist,trap-injection').split(',');
 
 let models = arg('models')?.split(',').filter(Boolean);
 if (!models) {

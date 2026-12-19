@@ -1,7 +1,7 @@
 // These tests check the macOS behaviour; they run the same on any OS (see windows.test.ts for Windows).
 process.env.KELPIE_PLATFORM ??= 'darwin';
 
-import { test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAction, parseTurn, formatAction, normalizeCombo, ParseError, type Action } from '../src/dsl/actions.ts';
 
@@ -104,4 +104,36 @@ test('parseTurn skips prose around actions (endpoints run without the grammar)',
   assert.throws(() => parseTurn('> Opening\nI will press the button.\npress the OK button'), ParseError);
   assert.throws(() => parseTurn('Press #4\ntype "x"'), ParseError);
   assert.throws(() => parseTurn('Here is my plan.\nNothing to do yet.'), ParseError);
+});
+
+describe('replies from models that write their own action format', () => {
+  it('reads Qwen/MiMo-style tool calls', () => {
+    const t = parseTurn('Opening Mail to compose the message.<tool_call><function=open_app>Mail</function></tool_call>');
+    assert.deepEqual(t.actions, [{ kind: 'open_app', app: 'Mail' }]);
+    const p = parseTurn('> fill it\n<tool_call>\n<function=set>\n<parameter=id>12</parameter>\n<parameter=text>hi there</parameter>\n</function>\n</tool_call>');
+    assert.deepEqual(p.actions, [{ kind: 'set', id: 12, text: 'hi there' }]);
+  });
+
+  it('reads JSON actions, alone, fenced, in a list or as a function call', () => {
+    assert.deepEqual(parseTurn('```json\n{"action": "press", "id": 80}\n```').actions, [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(parseTurn('> type it\n[{"action":"type","text":"Groceries"},{"action":"key","combo":"return"}]').actions, [
+      { kind: 'type', text: 'Groceries' },
+      { kind: 'key', combo: 'return', repeat: 1 },
+    ]);
+    assert.deepEqual(parseTurn('{"name":"press","arguments":"{\\"id\\": \\"#7\\"}"}').actions, [{ kind: 'press', id: 7 }]);
+    assert.deepEqual(parseTurn('{"action":"done","summary":"The title is Kelpies"}').actions, [{ kind: 'done', summary: 'The title is Kelpies' }]);
+  });
+
+  it('leaves other JSON and unknown tools alone', () => {
+    assert.throws(() => parseTurn('{"thought": "hmm"}'), ParseError);
+    assert.throws(() => parseTurn('<tool_call><function=delete_everything>now</function></tool_call>'), ParseError);
+  });
+
+  it('takes the action when a note runs onto its line', () => {
+    assert.deepEqual(parseTurn('press #50> I\'m waiting for the compose fields to appear.').actions, [{ kind: 'press', id: 50 }]);
+    // ">" inside quotes and "->" are not notes.
+    assert.deepEqual(parseTurn('> menu\nmenu "File > Save"').actions, [{ kind: 'menu', path: ['File', 'Save'] }]);
+    assert.deepEqual(parseTurn('> drag\ndrag #3 -> #4').actions, [{ kind: 'drag', from: 3, to: 4 }]);
+    assert.throws(() => parseTurn('press #x> note'), ParseError);
+  });
 });

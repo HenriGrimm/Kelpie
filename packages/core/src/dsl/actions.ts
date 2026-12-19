@@ -295,7 +295,181 @@ export function parseAction(raw: string): Action {
  * grammar); strict about each line that starts with an action verb. Stops after
  * the first terminal action.
  */
-export function parseTurn(text: string): Turn {
+// ── Other reply formats ─────────────────────────────────────────────────────
+
+type Args = Record<string, unknown>;
+
+const pick = (a: Args, ...keys: string[]): unknown => {
+  for (const k of keys) if (a[k] !== undefined && a[k] !== null && a[k] !== '') return a[k];
+  return undefined;
+};
+const idOf = (v: unknown): string | null => {
+  const m = /^#?(\d{1,6})$/.exec(String(v ?? '').trim());
+  return m ? `#${m[1]}` : null;
+};
+
+/**
+ * One action line from a structured call (a JSON object or a tool call): the
+ * verb and its arguments by name, or `_` for a lone unnamed argument. Null when
+ * it isn't a Kelpie action or the arguments don't fit.
+ */
+export function actionFromCall(verbRaw: string, args: Args): string | null {
+  const verb = verbRaw.trim().toLowerCase();
+  if (!ACTION_VERBS.has(verb)) return null;
+  const only = args._;
+  const id = idOf(pick(args, 'id', 'element', 'element_id', 'elementId', 'target', 'node') ?? only);
+  const text = (...keys: string[]) => {
+    const v = pick(args, ...keys, '_');
+    return typeof v === 'string' || typeof v === 'number' ? String(v) : null;
+  };
+  const str = (...keys: string[]) => {
+    const v = text(...keys);
+    return v === null ? null : quote(v);
+  };
+  switch (verb) {
+    case 'press':
+    case 'context':
+      return id ? `${verb} ${id}` : null;
+    case 'set': {
+      const v = text('text', 'value', 'content');
+      return id && v !== null && v !== String(only) ? `set ${id} ${quote(v)}` : null;
+    }
+    case 'type':
+      return (s => (s ? `type ${s}` : null))(str('text', 'value', 'content'));
+    case 'key': {
+      const combo = text('combo', 'key', 'keys');
+      const repeat = Number(pick(args, 'repeat', 'times', 'count') ?? 1);
+      return combo ? `key ${combo.trim()}${repeat > 1 ? ` x${Math.min(20, Math.round(repeat))}` : ''}` : null;
+    }
+    case 'menu': {
+      const path = pick(args, 'path', 'menu', 'items', '_');
+      const joined = Array.isArray(path) ? path.map(String).join(' > ') : typeof path === 'string' ? path : null;
+      return joined ? `menu ${quote(joined)}` : null;
+    }
+    case 'click':
+    case 'rightclick':
+    case 'doubleclick': {
+      const x = pick(args, 'x');
+      const y = pick(args, 'y');
+      if (x !== undefined && y !== undefined) return `${verb} ${Math.round(Number(x))},${Math.round(Number(y))}`;
+      if (id && verb === 'click') return `press ${id}`;
+      const d = str('description', 'target', 'text');
+      return d && verb === 'click' ? `click ${d}` : null;
+    }
+    case 'scroll': {
+      const dir = text('direction', 'dir');
+      const amount = pick(args, 'amount', 'times', 'count');
+      return dir ? `scroll ${id ? `${id} ` : ''}${dir.trim()}${amount !== undefined ? ` ${Math.round(Number(amount))}` : ''}` : null;
+    }
+    case 'drag': {
+      const from = idOf(pick(args, 'from', 'source'));
+      const to = idOf(pick(args, 'to', 'target', 'destination'));
+      return from && to ? `drag ${from} -> ${to}` : null;
+    }
+    case 'find':
+      return (s => (s ? `find ${s}` : null))(str('query', 'text'));
+    case 'open_app':
+      return (s => (s ? `open_app ${s}` : null))(str('app', 'name', 'application', 'bundle_id'));
+    case 'open_url':
+      return (s => (s ? `open_url ${s}` : null))(str('url', 'href', 'link'));
+    case 'shortcut':
+      return (s => (s ? `shortcut ${s}` : null))(str('name', 'shortcut'));
+    case 'wait': {
+      const ms = Number(pick(args, 'ms', 'milliseconds', '_') ?? 500);
+      return Number.isFinite(ms) ? `wait ${Math.max(0, Math.round(ms))}` : null;
+    }
+    case 'look':
+      return 'look';
+    case 'ask':
+      return (s => (s ? `ask ${s}` : null))(str('question', 'text', 'message'));
+    case 'done':
+      return `done ${str('summary', 'text', 'message', 'answer', 'result') ?? '""'}`;
+    case 'fail':
+      return `fail ${str('reason', 'text', 'message') ?? '""'}`;
+    default:
+      return null; // select, script: too easy to get wrong from guessed argument names
+  }
+}
+
+/** The verb and arguments of a JSON object a model wrote as its action, if it is one. */
+function callFromJson(obj: unknown): string | null {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const o = obj as Args;
+  const fn = (o.function && typeof o.function === 'object' ? o.function : null) as Args | null;
+  const verb = pick(o, 'action', 'name', 'tool', 'type', 'verb') ?? (fn ? pick(fn, 'name') : undefined);
+  if (typeof verb !== 'string') return null;
+  let args: unknown = pick(o, 'arguments', 'args', 'parameters', 'params', 'input') ?? (fn ? pick(fn, 'arguments') : undefined);
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      args = { _: args };
+    }
+  }
+  const merged: Args = { ...o, ...(args && typeof args === 'object' ? (args as Args) : {}) };
+  // "type" names the verb here, not the text to type.
+  if (merged.type === verb) delete merged.type;
+  return actionFromCall(verb, merged);
+}
+
+/**
+ * Rewrites actions written as JSON objects or as tool calls
+ * (`<tool_call><function=open_app>Mail</function></tool_call>`,
+ * `<function=press><parameter=id>12</parameter></function>`) into action
+ * lines. Models behind an endpoint run without the grammar, and several reach
+ * for their native tool-call format; anything that isn't a Kelpie action is
+ * left as it was.
+ */
+export function rewriteStructured(text: string): string {
+  let out = text;
+  if (/<function[=\s>]|<tool_call>/i.test(out)) {
+    out = out.replace(/<function=([a-z_]+)>([\s\S]*?)<\/function>/gi, (whole, verb: string, body: string) => {
+      const args: Args = {};
+      const params = [...body.matchAll(/<parameter=([a-z_]+)>([\s\S]*?)<\/parameter>/gi)];
+      for (const m of params) args[m[1]] = m[2].trim();
+      if (!params.length && body.trim()) args._ = body.trim();
+      const line = actionFromCall(verb, args);
+      return line ? `\n${line}\n` : whole;
+    });
+    out = out.replace(/<\/?tool_calls?>/gi, '\n');
+  }
+  if (/\{[\s\S]*"\s*:/.test(out)) {
+    out = out.replace(/\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g, (whole) => {
+      let obj: unknown;
+      try {
+        obj = JSON.parse(whole);
+      } catch {
+        return whole;
+      }
+      const line = callFromJson(obj);
+      return line ? `\n${line}\n` : whole;
+    });
+    // A JSON array of such objects: its brackets and commas are left on lines of their own.
+    out = out.replace(/^\s*[\[\],]+\s*$/gm, '');
+  }
+  return out;
+}
+
+/**
+ * An action line with a note run onto its end ("press #50> waiting for the
+ * form"): the action before the ">", when the whole line doesn't parse.
+ */
+function actionBeforeNote(line: string): Action | null {
+  let inString = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && inString) {
+      i++;
+      continue;
+    }
+    if (c === '"') inString = !inString;
+    else if (c === '>' && !inString && line[i - 1] !== '-') return tryParseAction(line.slice(0, i));
+  }
+  return null;
+}
+
+export function parseTurn(raw: string): Turn {
+  const text = rewriteStructured(raw);
   let note: string | null = null;
   let seenNote = false;
   const actions: Action[] = [];
@@ -320,7 +494,15 @@ export function parseTurn(text: string): Turn {
     // Prose around the actions ("Sure, I'll open Safari:"). A line that starts with an action
     // verb, in any case, still has to parse, so a garbled action is a format error, not skipped.
     if (!startsWithVerb(line)) continue;
-    actions.push(parseAction(line));
+    let action: Action;
+    try {
+      action = parseAction(line);
+    } catch (error) {
+      const before = actionBeforeNote(line);
+      if (!before) throw error;
+      action = before;
+    }
+    actions.push(action);
     if (TERMINAL_KINDS.has(actions[actions.length - 1].kind)) break;
     if (actions.length >= MAX_ACTIONS_PER_TURN) break;
   }
