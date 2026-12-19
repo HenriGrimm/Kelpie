@@ -263,7 +263,7 @@ export class MockDriver implements Driver {
       case 'screen.displays':
         return r([{ id: 1, frame: [0, 0, 1440, 900], scale: 2, main: true }]);
       case 'screen.capture':
-        return r({ jpegBase64: '', width: 1, height: 1, region: [0, 0, 1, 1] });
+        return r({ jpegBase64: '/9j/', width: 1, height: 1, region: [0, 0, 1, 1] });
       case 'screen.settle':
         return r({ settled: true, elapsedMs: 1 });
       case 'hotkeys.register':

@@ -386,6 +386,33 @@ test('a row wider than its list is drawn clipped to the list', async () => {
   assert.equal(cursor?.x, Math.round(200 + 465 / 2));
 });
 
+test('with "always send the screen" every turn carries one screenshot, and older ones are dropped', async () => {
+  const driver = mailScene();
+  const pilot = { ...scriptedPilot(['> Fill in To\nset #1 "dana@example.com"', '> Subject\nset #2 "Hi"', 'done "Filled in"']), vision: true };
+  const h = harness(driver, pilot, { settings: { alwaysSendScreen: true } });
+  const outcome = await new TaskSession(h.deps, 'start an email to dana').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  const images = (m: { content: unknown }) => (Array.isArray(m.content) ? m.content.filter((p: { type: string }) => p.type === 'image_url').length : 0);
+  for (const call of pilot.calls) {
+    const all = call.messages.reduce((n, m) => n + images(m), 0);
+    assert.equal(all, 1, 'exactly one screenshot per call');
+    assert.equal(images(call.messages.at(-1)!), 1, 'the screenshot is on the newest message');
+  }
+  assert.match(JSON.stringify(pilot.calls[0].messages[1].content), /A screenshot of the front window comes with this message/);
+  // The system prompt does not change with the setting, so its cached KV is kept.
+  const plain = scriptedPilot(['done "x"']);
+  await new TaskSession(harness(mailScene(), { ...plain, vision: true }).deps, 'x').run();
+  assert.equal(plain.calls[0].messages[0].content, pilot.calls[0].messages[0].content);
+});
+
+test('without the setting a vision pilot gets a screenshot only after look', async () => {
+  const driver = mailScene();
+  const pilot = { ...scriptedPilot(['> Fill in To\nset #1 "dana@example.com"', 'done "Filled in"']), vision: true };
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'start an email to dana').run();
+  assert.ok(pilot.calls.every((c) => c.messages.every((m) => typeof m.content === 'string')));
+});
+
 test('overheard talk the pilot calls "not for me" ends quietly; with the name it is never asked', async () => {
   const pilot = scriptedPilot(['done "not for me"']);
   const h = harness(mailScene(), pilot);

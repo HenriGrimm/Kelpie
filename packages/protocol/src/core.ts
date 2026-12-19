@@ -182,6 +182,11 @@ export interface Settings {
   memoryEnabled: boolean;
   auditRetentionDays: number;
   showAgentCursor: boolean;
+  /**
+   * Attach a screenshot of the front window to every pilot turn, not only after
+   * `look`. Needs a vision model; costs prompt time each turn (docs/research/always-screen.md).
+   */
+  alwaysSendScreen?: boolean;
   onboarded: boolean;
 }
 
@@ -202,6 +207,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryEnabled: true,
   auditRetentionDays: 30,
   showAgentCursor: true,
+  alwaysSendScreen: false,
   onboarded: false,
 };
 

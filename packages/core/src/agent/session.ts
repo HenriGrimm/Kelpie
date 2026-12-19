@@ -171,22 +171,29 @@ export class TaskSession {
       throw error;
     });
     const running = await runningP;
+    const every = this.screenEveryTurn(pilot);
+    const shot = every ? await this.capture() : null;
+    let text = firstUserMessage({
+      request: this.request,
+      now: this.now ?? new Date(),
+      runningApps: running.filter((a) => !a.hidden).slice(0, 12).map((a) => (a.active ? `${a.name} (front)` : a.name)),
+      memory: this.deps.memory(),
+      observation: this.observationText(snap),
+      previous: this.previous,
+      overheard: this.overheard,
+    });
+    // Said here, not in the system prompt, so toggling it keeps the cached system KV.
+    if (every) text = `${SCREEN_EVERY_TURN_NOTE}\n${text}`;
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt({ vision: pilot.vision, scripts: this.deps.scripts }) },
-      {
-        role: 'user',
-        content: firstUserMessage({
-          request: this.request,
-          now: this.now ?? new Date(),
-          runningApps: running.filter((a) => !a.hidden).slice(0, 12).map((a) => (a.active ? `${a.name} (front)` : a.name)),
-          memory: this.deps.memory(),
-          observation: this.observationText(snap),
-          previous: this.previous,
-          overheard: this.overheard,
-        }),
-      },
+      { role: 'user', content: withImage(text, shot?.jpegBase64 ?? null) },
     ];
     return { messages, grammar: actionGrammar({ vision: pilot.vision }), snapshot: snap };
+  }
+
+  /** Settings › "Show the model the screen every step", when the pilot can read images. */
+  private screenEveryTurn(pilot: Pilot): boolean {
+    return pilot.vision && this.deps.settings().alwaysSendScreen === true;
   }
 
   get currentPhase(): TaskPhase {
@@ -1063,7 +1070,15 @@ export class TaskSession {
         if (stuckTurns >= 6) extras.push('Six turns without progress. Reply with ask or fail now.');
         if (stuckTurns >= 9) return finish(false, 'Kelpie got stuck and stopped instead of guessing.');
         const text = resultsMessage(results, diff.text, extras);
-        messages.push({ role: 'user', content: withImage(text, this.pendingImage) });
+        if (this.screenEveryTurn(pilot)) {
+          // A look this turn already captured the screen as it is now.
+          const image = this.pendingImage ?? (await this.capture())?.jpegBase64 ?? null;
+          // Only the newest screenshot stays: older ones cost prompt tokens and describe a screen that is gone.
+          if (image) dropImages(messages);
+          messages.push({ role: 'user', content: withImage(text, image) });
+        } else {
+          messages.push({ role: 'user', content: withImage(text, this.pendingImage) });
+        }
         this.pendingImage = null;
       }
       return finish(false, `Stopped after ${MAX_TURNS} turns without finishing.`);
@@ -1076,6 +1091,16 @@ export class TaskSession {
       this.deps.emit({ type: 'overlay.clear' });
       await driver.call('task.end', { taskId: this.taskId }).catch(() => undefined);
     }
+  }
+}
+
+const SCREEN_EVERY_TURN_NOTE = 'A screenshot of the front window comes with this message and with every result. Use it with the tree: ids for elements in the tree, click x,y for things only the screenshot shows.';
+
+/** Replace the screenshots in earlier messages with a short note. */
+function dropImages(messages: ChatMessage[]): void {
+  for (const m of messages) {
+    if (typeof m.content === 'string' || !m.content.some((p) => p.type === 'image_url')) continue;
+    m.content = m.content.map((p) => (p.type === 'image_url' ? { type: 'text' as const, text: '(earlier screenshot removed)' } : p));
   }
 }
 
