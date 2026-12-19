@@ -1,4 +1,4 @@
-export type { ListenEvent, ListenHandle, VoiceEngine, VoiceModelPaths } from './api.ts';
+export type { ListenEvent, ListenHandle, VoiceEngine, VoiceModelPaths, Voiceprint } from './api.ts';
 export { createVoiceEngine, defaultChildEntry, engineThreadCount, VoiceEngineHost, DEFAULT_IDLE_MS } from './engine-host.ts';
 export type { CreateVoiceEngineOptions, LogLevel, VoiceLog } from './engine-host.ts';
 export {

@@ -27,7 +27,7 @@ import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
 import { onDenyList } from '../platform.ts';
 import { matchFastPath } from './fastpath.ts';
-import { firstUserMessage, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
+import { firstUserMessage, NOT_FOR_ME, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
 
 export interface PilotCall {
   messages: ChatMessage[];
@@ -80,6 +80,8 @@ export interface TaskOutcome {
   promptTokens: number;
   evaluatedTokens: number;
   fastPath: string | null;
+  /** The words were talk to someone else (overheard, and the pilot said so): nothing was done. */
+  notForMe?: boolean;
 }
 
 const SETTLE = {
@@ -141,13 +143,19 @@ export class TaskSession {
   private started = performance.now();
   private now: Date | undefined;
   private previous: string | null;
+  private readonly overheard: boolean;
 
-  /** `previous`: the task just before, for follow-ups ("now reply to her"). */
-  constructor(deps: SessionDeps, request: string, opts: { now?: Date; previous?: string | null } = {}) {
+  /**
+   * `previous`: the task just before, for follow-ups ("now reply to her").
+   * `overheard`: spoken in a conversation without the name; the pilot may
+   * decide it was talk to someone else.
+   */
+  constructor(deps: SessionDeps, request: string, opts: { now?: Date; previous?: string | null; overheard?: boolean } = {}) {
     this.deps = deps;
     this.request = request.trim();
     this.now = opts.now;
     this.previous = opts.previous ?? null;
+    this.overheard = !!opts.overheard;
   }
 
   /**
@@ -174,6 +182,7 @@ export class TaskSession {
           memory: this.deps.memory(),
           observation: this.observationText(snap),
           previous: this.previous,
+          overheard: this.overheard,
         }),
       },
     ];
@@ -857,6 +866,7 @@ export class TaskSession {
     });
     const finish = (ok: boolean, summary: string): TaskOutcome => {
       const outcome: TaskOutcome = { taskId: this.taskId, ok, summary, steps: this.steps, elapsedMs: Math.round(performance.now() - this.started), turns, promptTokens, evaluatedTokens, fastPath };
+      if (this.overheard && ok && this.steps === 0 && summary.trim().replace(/[.!]+$/, '').toLowerCase() === NOT_FOR_ME) outcome.notForMe = true;
       this.setPhase(ok ? 'done' : this.abort.signal.aborted ? 'stopped' : 'failed', summary);
       emit({ type: 'task.done', taskId: this.taskId, summary, ok, steps: this.steps, elapsedMs: outcome.elapsedMs });
       this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'outcome', outcome: ok ? 'done' : 'failed', detail: summary });

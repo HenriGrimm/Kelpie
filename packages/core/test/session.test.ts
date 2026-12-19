@@ -385,3 +385,18 @@ test('a row wider than its list is drawn clipped to the list', async () => {
   const cursor = h.events.find((e) => e.type === 'overlay.cursor') as { x: number } | undefined;
   assert.equal(cursor?.x, Math.round(200 + 465 / 2));
 });
+
+test('overheard talk the pilot calls "not for me" ends quietly; with the name it is never asked', async () => {
+  const pilot = scriptedPilot(['done "not for me"']);
+  const h = harness(mailScene(), pilot);
+  const outcome = await new TaskSession(h.deps, 'did you see the game last night', { overheard: true }).run();
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.notForMe, true);
+  assert.match(pilot.calls[0].messages.at(-1)!.content as string, /Heard without your name/);
+
+  const named = scriptedPilot(['done "not for me"']);
+  const h2 = harness(mailScene(), named);
+  const outcome2 = await new TaskSession(h2.deps, 'did you see the game last night').run();
+  assert.equal(outcome2.notForMe, undefined);
+  assert.doesNotMatch(named.calls[0].messages.at(-1)!.content as string, /Heard without your name/);
+});

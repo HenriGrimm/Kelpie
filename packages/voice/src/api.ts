@@ -12,13 +12,25 @@ export interface VoiceModelPaths {
   speakerPath?: string;
 }
 
+/**
+ * The user's voice, for a listen: a long utterance where both it and another
+ * voice are heard is transcribed from the user's parts only. `other` and
+ * `user` are similarity cutoffs (cosine to `centroid`).
+ */
+export interface Voiceprint {
+  centroid: number[];
+  other: number;
+  user: number;
+}
+
 /** `utterance` numbers VAD utterances within one listen; times are ms of that listen's audio. */
 export type ListenEvent =
   | { type: 'speech'; utterance: number; t0: number } // the VAD heard speech start
   // tail: only the latest moments of a long utterance (while Kelpie works, for "stop")
   | { type: 'partial'; utterance: number; text: string; tail?: boolean }
-  // one per VAD utterance; voice: the speaker's voiceprint when a speaker model is loaded
-  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; voice?: Float32Array }
+  // one per VAD utterance; voice: the speaker's voiceprint when a speaker model is loaded;
+  // focused: other voices were heard too, and only the user's parts were transcribed
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; voice?: Float32Array; focused?: boolean }
   | { type: 'level'; rms: number }
   | { type: 'error'; message: string };
 
@@ -35,7 +47,7 @@ export interface ListenHandle {
 export interface VoiceEngine {
   /** Loads models in the child; idempotent. */
   warm(): Promise<void>;
-  listen(opts: { onEvent: (e: ListenEvent) => void; hotwords?: string[] }): ListenHandle;
+  listen(opts: { onEvent: (e: ListenEvent) => void; hotwords?: string[]; voiceprint?: Voiceprint }): ListenHandle;
   /** System voice (`say`); resolves when finished. */
   speak(text: string): Promise<void>;
   stopSpeaking(): void;

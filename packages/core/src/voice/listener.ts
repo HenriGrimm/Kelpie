@@ -39,7 +39,7 @@ import { clearlyNotWake, controlWord, liveStop, matchWake, soundsUnfinished, sto
 export type ListenEventIn =
   | { type: 'speech'; utterance: number; t0: number }
   | { type: 'partial'; utterance: number; text: string; tail?: boolean }
-  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; voice?: Float32Array }
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; voice?: Float32Array; focused?: boolean }
   | { type: 'level'; rms: number }
   | { type: 'error'; message: string };
 
@@ -160,6 +160,11 @@ export class VoiceListener {
 
   constructor(deps: ListenerDeps) {
     this.deps = deps;
+  }
+
+  /** How the command being spoken began, while addressed. */
+  get addressedVia(): Via | null {
+    return this.addressed?.via ?? null;
   }
 
   get state(): ListenerState {
@@ -422,6 +427,7 @@ export class VoiceListener {
         return;
       case 'final':
         if (e.voice) this.voices.set(e.utterance, e.voice);
+        if (e.focused) this.deps.log('info', 'voice: another voice in the same breath; kept only yours');
         this.onFinalEvent(e.utterance, e.text, e.t1);
         return;
       default:

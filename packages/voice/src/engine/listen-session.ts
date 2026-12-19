@@ -67,7 +67,7 @@ export type SessionEvent =
   /** `tail`: the text is only the last moments of a long utterance (heard for "stop"), not all of it. */
   | { type: 'partial'; utterance: number; text: string; tail?: boolean }
   /** `voice`: the speaker's voiceprint for this utterance, when a speaker model is loaded and it was long enough. */
-  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; words?: WordTime[]; voice?: Float32Array }
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; words?: WordTime[]; voice?: Float32Array; focused?: boolean }
   | { type: 'segment'; utterance: number; t0: number; t1: number; samples: Float32Array }
   | { type: 'done' }
   | { type: 'error'; message: string };
@@ -75,11 +75,17 @@ export type SessionEvent =
 export type Decoder = (samples: Float32Array) => Promise<DecodeResult>;
 /** A voiceprint for one utterance's audio, or null (no speaker model, or too short to tell). */
 export type Embedder = (samples: Float32Array) => Promise<Float32Array | null>;
+/**
+ * The user's parts of an utterance where another voice is heard too, joined
+ * (with a little silence between), or null when it isn't such a mix.
+ */
+export type Focuser = (samples: Float32Array) => Promise<Float32Array | null>;
 
 export interface ListenSessionOptions {
   vad: VadLike;
   decode?: Decoder | null;
   embed?: Embedder | null;
+  focus?: Focuser | null;
   emit: (event: SessionEvent) => void;
   words?: boolean;
   partialEveryMs?: number;
@@ -122,6 +128,13 @@ export function wordsFromResult(result: DecodeResult, offsetMs: number): WordTim
   return words.filter((word) => /[\p{L}\p{N}]/u.test(word.w));
 }
 
+/** Silence on both sides, as a final decode gets. */
+function padded(samples: Float32Array): Float32Array {
+  const out = new Float32Array(FINAL_PAD_SAMPLES + samples.length + FINAL_PAD_SAMPLES);
+  out.set(samples, FINAL_PAD_SAMPLES);
+  return out;
+}
+
 /** Int16 PCM to float samples in [-1, 1]. */
 export function int16ToFloat32(pcm: Int16Array): Float32Array {
   const out = new Float32Array(pcm.length);
@@ -133,6 +146,7 @@ export class ListenSession {
   readonly vad: VadLike;
   readonly decode: Decoder | null;
   readonly embed: Embedder | null;
+  readonly focus: Focuser | null;
   readonly emit: (event: SessionEvent) => void;
   readonly words: boolean;
   readonly partialEverySamples: number;
@@ -165,6 +179,7 @@ export class ListenSession {
     this.vad = options.vad;
     this.decode = options.decode ?? null;
     this.embed = options.embed ?? null;
+    this.focus = options.focus ?? null;
     this.emit = options.emit;
     this.words = options.words ?? false;
     const every = options.partialEveryMs ?? DEFAULT_PARTIAL_EVERY_MS;
@@ -268,13 +283,17 @@ export class ListenSession {
         this.emit({ type: 'segment', utterance, t0, t1, samples: segment.samples });
         return;
       }
-      const result = await this.decode(audio.samples);
+      // Someone else talked in this utterance too: transcribe only the user's parts.
+      const focused = this.focus ? await this.focus(segment.samples).catch(() => null) : null;
+      const heard = focused ? padded(focused) : audio.samples;
+      const result = await this.decode(heard);
       const text = String(result?.text ?? '').trim();
       // An empty final still tells listeners the utterance closed (a cough, noise).
       const event: SessionEvent = { type: 'final', utterance, text, t0, t1 };
-      if (this.words && text) event.words = wordsFromResult(result, toMs(audio.start) - toMs(FINAL_PAD_SAMPLES));
+      if (focused) event.focused = true;
+      else if (this.words && text) event.words = wordsFromResult(result, toMs(audio.start) - toMs(FINAL_PAD_SAMPLES));
       if (this.embed && text) {
-        const voice = await this.embed(segment.samples).catch(() => null);
+        const voice = await this.embed(focused ?? segment.samples).catch(() => null);
         if (voice) event.voice = voice;
       }
       if (text) this.finals += 1;

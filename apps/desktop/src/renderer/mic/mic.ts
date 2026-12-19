@@ -15,15 +15,38 @@ let source: MediaStreamAudioSourceNode | null = null;
 let forwarding = false;
 let starting: Promise<void> | null = null;
 
+/**
+ * The microphone with echo cancellation against *everything* this computer
+ * plays ('all', Chromium 141+): Kelpie's own voice, and a video or music
+ * playing here, which would otherwise reach the speech model as talk. Falls
+ * back to the usual canceller (Kelpie's echo is then caught by its echo check).
+ */
+async function openStream(): Promise<MediaStream> {
+  const base = { channelCount: 1, noiseSuppression: true, autoGainControl: true };
+  let s: MediaStream;
+  try {
+    s = await navigator.mediaDevices.getUserMedia({ audio: { ...base, echoCancellation: 'all' as unknown as boolean } });
+  } catch {
+    s = await navigator.mediaDevices.getUserMedia({ audio: { ...base, echoCancellation: true } });
+  }
+  try {
+    const track = s.getAudioTracks()[0];
+    const st = track?.getSettings() as Record<string, unknown> | undefined;
+    const caps = (track?.getCapabilities?.() ?? {}) as Record<string, unknown>;
+    kelpie.send({ type: 'mic.info', text: `echoCancellation=${String(st?.echoCancellation)} (can: ${JSON.stringify(caps.echoCancellation ?? null)}), noiseSuppression=${String(st?.noiseSuppression)}, autoGainControl=${String(st?.autoGainControl)}` });
+  } catch {
+    // settings are only for the log
+  }
+  return s;
+}
+
 async function open(): Promise<void> {
   if (stream && context && node && stream.getAudioTracks().some((t) => t.readyState === 'live')) {
     if (context.state === 'suspended') await context.resume();
     return;
   }
   release();
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
+  stream = await openStream();
   try {
     context = new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
   } catch {

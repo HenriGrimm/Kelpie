@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { encodeHotwords, parseTokens } from '../hotwords.ts';
+import { focusUser } from './focus.ts';
 import { ListenSession, SAMPLE_RATE, int16ToFloat32 } from './listen-session.ts';
 import type { DecodeResult, VadLike } from './listen-session.ts';
 import type { ChildMessage, HostMessage } from './protocol.ts';
@@ -182,10 +183,14 @@ function getEmbedder(): SherpaEmbedder | null {
 /** The speaker's voiceprint for one utterance (TitaNet small: 192 numbers, ~25 ms for 4 s on one core). */
 async function embed(samples: Float32Array): Promise<Float32Array | null> {
   if (samples.length < MIN_VOICE_SAMPLES) return null;
+  return embedRaw(samples.length > MAX_VOICE_SAMPLES ? samples.subarray(samples.length - MAX_VOICE_SAMPLES) : samples);
+}
+
+async function embedRaw(samples: Float32Array): Promise<Float32Array | null> {
   const ex = getEmbedder();
   if (!ex) return null;
   const stream = ex.createStream();
-  stream.acceptWaveform({ samples: samples.length > MAX_VOICE_SAMPLES ? samples.subarray(samples.length - MAX_VOICE_SAMPLES) : samples, sampleRate: SAMPLE_RATE });
+  stream.acceptWaveform({ samples, sampleRate: SAMPLE_RATE });
   stream.inputFinished();
   if (!ex.isReady(stream)) return null;
   return Float32Array.from(ex.compute(stream, false));
@@ -223,6 +228,7 @@ async function openListen(msg: Extract<HostMessage, { op: 'listen.open' }>): Pro
       vad: createVad(),
       decode,
       embed,
+      focus: msg.voiceprint?.centroid?.length ? (samples) => focusUser(samples, embedRaw, msg.voiceprint!) : null,
       partialEveryMs: msg.partialEveryMs,
       emit: (event) => {
         if (entry.closed) return;
@@ -234,7 +240,7 @@ async function openListen(msg: Extract<HostMessage, { op: 'listen.open' }>): Pro
             send(event.tail ? { ev: 'listen.partial', sid: msg.sid, utterance: event.utterance, text: event.text, tail: true } : { ev: 'listen.partial', sid: msg.sid, utterance: event.utterance, text: event.text });
             return;
           case 'final':
-            send({ ev: 'listen.final', sid: msg.sid, utterance: event.utterance, text: event.text, t0: event.t0, t1: event.t1, ...(event.voice ? { voice: event.voice } : {}) });
+            send({ ev: 'listen.final', sid: msg.sid, utterance: event.utterance, text: event.text, t0: event.t0, t1: event.t1, ...(event.voice ? { voice: event.voice } : {}), ...(event.focused ? { focused: true } : {}) });
             return;
           case 'done':
             listens.delete(msg.sid);

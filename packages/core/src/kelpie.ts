@@ -96,7 +96,7 @@ const MIN_RESUME_MS = 1500;
 
 interface VoiceEngineLike {
   warm(): Promise<void>;
-  listen(opts: { onEvent: (e: ListenEventIn) => void; hotwords?: string[] }): {
+  listen(opts: { onEvent: (e: ListenEventIn) => void; hotwords?: string[]; voiceprint?: { centroid: number[]; other: number; user: number } }): {
     accept(pcm: Int16Array): void;
     setPartials?(mode: 'all' | 'head' | 'tail'): void;
     stop(): Promise<string>;
@@ -545,7 +545,8 @@ export class Kelpie {
     this.listener = new VoiceListener({
       open: (onEvent) => {
         this.hotwords.add(this.settings.get().wakeWord);
-        return voice.listen({ hotwords: [this.settings.get().wakeWord, ...[...this.hotwords].slice(0, 80)], onEvent });
+        const voiceprint = this.settings.get().voiceMatch === false ? null : this.voiceprint.forEngine();
+        return voice.listen({ hotwords: [this.settings.get().wakeWord, ...[...this.hotwords].slice(0, 80)], onEvent, ...(voiceprint ? { voiceprint } : {}) });
       },
       wakeWord: () => this.settings.get().wakeWord,
       selfSpeaking: () => performance.now() < this.speakingUntil,
@@ -587,7 +588,11 @@ export class Kelpie {
       onStop: () => this.onSpokenStop(),
       voiceOf: (v) => (this.settings.get().voiceMatch === false ? 'unknown' : this.voiceprint.verdict(v)),
       enroll: (vs, strong) => {
-        if (this.settings.get().voiceMatch !== false) this.voiceprint.enroll(vs, strong);
+        if (this.settings.get().voiceMatch === false) return;
+        const was = this.voiceprint.ready;
+        this.voiceprint.enroll(vs, strong);
+        // Just learned: reopen the stream (between utterances) so the engine gets the voice too.
+        if (!was && this.voiceprint.ready) setTimeout(() => this.listener?.refreshName(), 0);
       },
       log: (level, message) => this.log(level, message),
     });
@@ -631,7 +636,7 @@ export class Kelpie {
       this.log('info', 'voice: one stray word in a conversation; not a command');
       return;
     }
-    this.routeUtterance(text, info.addressedAt);
+    this.routeUtterance(text, info.addressedAt, info.via === 'conversation');
   }
 
   // ── Getting ahead while the user talks ───────────────────────────────────
@@ -677,7 +682,8 @@ export class Kelpie {
     const pilot = this.models.pilot();
     this.specBuilding = true;
     try {
-      const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev }).firstTurn(pilot);
+      const overheard = this.listener?.addressedVia === 'conversation';
+      const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard }).firstTurn(pilot);
       if (seq !== this.specSeq || this.task) return;
       this.specText = text;
       this.speculator.start(pilot, { messages: first.messages, grammar: first.grammar, thinking: false, maxTokens: 220 });
@@ -720,7 +726,7 @@ export class Kelpie {
    * Listening can outlive the moment a confirm card appears, so speech only
    * approves if Kelpie was addressed after the card did.
    */
-  routeUtterance(text: string, listenStartedAt = Infinity): void {
+  routeUtterance(text: string, listenStartedAt = Infinity, overheard = false): void {
     if (this.pending) {
       const verdict = spokenAnswer(text, this.pending.req, listenStartedAt, this.pending.shownAt, this.pending.asked);
       if (listenStartedAt < this.pending.shownAt) this.log('info', 'speech began before the confirm card: not counted as an answer');
@@ -754,7 +760,7 @@ export class Kelpie {
         text = whole;
       }
     }
-    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev }).catch((error) => this.log('warn', (error as Error).message));
+    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard }).catch((error) => this.log('warn', (error as Error).message));
   }
 
   // ── Tasks ─────────────────────────────────────────────────────────────────
@@ -781,7 +787,7 @@ export class Kelpie {
     };
   }
 
-  async runTask(text: string, source: 'voice' | 'text' | 'mcp' | 'cli', opts: { now?: Date; previous?: string | null } = {}): Promise<TaskOutcome> {
+  async runTask(text: string, source: 'voice' | 'text' | 'mcp' | 'cli', opts: { now?: Date; previous?: string | null; overheard?: boolean } = {}): Promise<TaskOutcome> {
     if (this.task) {
       if (this.task.answer(text)) return this.taskPromise!;
       throw new Error('a task is already running');
@@ -790,7 +796,7 @@ export class Kelpie {
     if (!this.models || !this.profile) throw new Error('models are not configured');
     if (source !== 'voice') this.speculator.abort();
     this.taskSource = source;
-    const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp() });
+    const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp(), overheard: source === 'voice' && !!opts.overheard });
     this.task = session;
     this.listener?.syncPartials();
     this.log('info', `task (${source}): ${text}`);
@@ -799,6 +805,10 @@ export class Kelpie {
     this.taskPromise = session.run();
     try {
       const outcome = await this.taskPromise;
+      if (outcome.notForMe) {
+        this.log('info', `voice: talk to someone else, not a command (${outcome.elapsedMs} ms)`);
+        return outcome;
+      }
       this.lastTask = { request: text, ok: outcome.ok, summary: outcome.summary, endedAt: Date.now(), source, fastPath: !!outcome.fastPath };
       this.log('info', `task ${outcome.ok ? 'done' : 'failed'} in ${outcome.elapsedMs} ms, ${outcome.turns} turns, ${outcome.steps} steps, prompt ${outcome.promptTokens} (evaluated ${outcome.evaluatedTokens}): ${outcome.summary}`);
       if (this.settings.get().speakResults && outcome.summary) this.say(outcome.summary);
