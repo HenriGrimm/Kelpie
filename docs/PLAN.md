@@ -367,6 +367,8 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 - It lets 16 GB Macs participate today, and lets small tiers escalate.
 - Screens and observations only go to a host the user configured. It is off by default.
 - It also lets Phase 0 eval VMs use host models.
+- A primary endpoint is text-only unless the user marks it as a vision model (Settings › Screens); then it gets screenshots as OpenAI `image_url` parts, like a local mmproj (decided 2026-12-19).
+- Endpoints get no GBNF grammar, so `parseTurn` skips lines of prose around the actions and reads an action written on a later `>` line. A line that starts with an action verb, in any case, must still parse or the turn is a format error, so a garbled action is never silently dropped. **Effect on Compact:** none; grammar-constrained local output never contains prose.
 
 ### 5.11 Shipping essentials
 

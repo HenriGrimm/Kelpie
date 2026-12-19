@@ -355,7 +355,7 @@ export class ModelManager {
 
   get vision(): boolean {
     const endpoint = this.opts.settings().endpoint;
-    if (endpoint?.role === 'primary') return false;
+    if (endpoint?.role === 'primary') return endpoint.vision === true;
     return !!this.located?.mmproj;
   }
 

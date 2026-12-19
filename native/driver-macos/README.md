@@ -95,13 +95,15 @@ text, values or clipboard contents.
 
 Source builds signed ad-hoc (`KELPIE_SIGN_IDENTITY=-`) get a new identity on every build, so macOS asks for the
 grants again. Ad-hoc builds also fail peer pinning unless both sides run with `KELPIE_DRIVER_INSECURE_DEV=1`
-(honoured only when the binary itself is ad-hoc signed).
+(honoured only when the binary itself is ad-hoc signed). A build signed with your own certificate
+(`KELPIE_SIGN_IDENTITY="Apple Development: …"`) works without it: each side pins the team that signed it.
 
 ## Security model
 
 - **XPC only, both ends pinned.** Driver and bridge each call
-  `setCodeSigningRequirement("anchor apple generic and certificate leaf[subject.OU] = \"9JX6P6RFB6\"")` on the
-  connection. Verified: an ad-hoc-signed copy of the bridge is rejected by the driver.
+  `setCodeSigningRequirement("anchor apple generic and certificate leaf[subject.OU] = \"<team>\"")` on the
+  connection, where `<team>` is the team that signed the binary itself (`9JX6P6RFB6` for releases; ad-hoc builds keep
+  `9JX6P6RFB6`). Verified: an ad-hoc-signed copy of the bridge is rejected by the driver.
 - **Floor in the driver** (`KelpieLogic/FloorRules.swift`, `KelpieDriverKit/Guards.swift`): every `ax.*`, `input.*`
   and `apps.activate`/`apps.open`/`apps.openURL` checks the target app (frontmost app, element owner, or the
   app under the point) and returns error `floor` for TCC/SecurityAgent/notification/auth UI, password managers and

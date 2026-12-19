@@ -155,7 +155,14 @@ export interface Settings {
   approveHotkey: string; // default "ctrl+alt+return"
   tierOverride: TierId | null;
   /** OpenAI-compatible endpoint used instead of / in addition to local models. */
-  endpoint: { url: string; model: string; apiKeyRef?: string; role: 'escalation' | 'primary' } | null;
+  endpoint: {
+    url: string;
+    model: string;
+    apiKeyRef?: string;
+    role: 'escalation' | 'primary';
+    /** The model accepts OpenAI image_url parts, so a primary endpoint is sent screenshots. */
+    vision?: boolean;
+  } | null;
   denyApps: string[]; // bundle ids
   allowedUrlSchemes: string[]; // beyond http/https/mailto
   speakResults: boolean;

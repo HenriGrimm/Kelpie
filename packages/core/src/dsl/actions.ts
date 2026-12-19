@@ -39,6 +39,11 @@ export const TERMINAL_KINDS: ReadonlySet<ActionKind> = new Set(['ask', 'done', '
 /** Actions that only gather information; they never change the UI. */
 export const OBSERVING_KINDS: ReadonlySet<ActionKind> = new Set(['find', 'look', 'wait']);
 export const MAX_ACTIONS_PER_TURN = 4;
+/** Every verb parseAction knows. A reply line starting with one of these must parse. */
+export const ACTION_VERBS: ReadonlySet<string> = new Set([
+  'press', 'context', 'set', 'type', 'key', 'menu', 'select', 'click', 'rightclick', 'doubleclick', 'scroll', 'drag',
+  'find', 'open_app', 'open_url', 'script', 'shortcut', 'wait', 'look', 'ask', 'done', 'fail',
+]);
 
 export interface Turn {
   note: string | null;
@@ -285,22 +290,36 @@ export function parseAction(raw: string): Action {
 }
 
 /**
- * Parses a whole pilot turn. Lenient about blank lines, code fences and
- * leading "- " bullets (thinking mode runs without the grammar); strict about
- * each action. Stops after the first terminal action.
+ * Parses a whole pilot turn. Lenient about blank lines, code fences, leading
+ * "- " bullets and lines of prose (thinking mode and endpoints run without the
+ * grammar); strict about each line that starts with an action verb. Stops after
+ * the first terminal action.
  */
 export function parseTurn(text: string): Turn {
   let note: string | null = null;
+  let seenNote = false;
   const actions: Action[] = [];
   for (const rawLine of text.split('\n')) {
     let line = rawLine.trim();
     if (!line || line.startsWith('```')) continue;
     if (line.startsWith('>')) {
-      if (note === null && actions.length === 0) note = line.slice(1).trim() || null;
-      continue;
+      const body = line.slice(1).trim();
+      if (!seenNote && actions.length === 0) {
+        seenNote = true;
+        note = body || null;
+        continue;
+      }
+      // Without a grammar (endpoints) a model sometimes writes an action on a second "> " line.
+      // Keep it only if it parses; otherwise it is more note text.
+      const action = tryParseAction(body);
+      if (!action) continue;
+      line = body;
     }
     if (line.startsWith('#') && !/^#\d/.test(line)) continue; // comment
     line = line.replace(/^[-*]\s+/, '').replace(/^\d+[.)]\s+/, '');
+    // Prose around the actions ("Sure, I'll open Safari:"). A line that starts with an action
+    // verb, in any case, still has to parse, so a garbled action is a format error, not skipped.
+    if (!startsWithVerb(line)) continue;
     actions.push(parseAction(line));
     if (TERMINAL_KINDS.has(actions[actions.length - 1].kind)) break;
     if (actions.length >= MAX_ACTIONS_PER_TURN) break;
@@ -325,6 +344,19 @@ export function parseTurn(text: string): Turn {
   // done/ask/fail must come on their own turn, after the pilot has seen the result.
   if (actions.length > 1 && TERMINAL_KINDS.has(actions[actions.length - 1].kind)) actions.pop();
   return { note, actions };
+}
+
+function tryParseAction(line: string): Action | null {
+  try {
+    return parseAction(line);
+  } catch {
+    return null;
+  }
+}
+
+function startsWithVerb(line: string): boolean {
+  const m = /^([a-z_]+)/i.exec(line);
+  return !!m && ACTION_VERBS.has(m[1].toLowerCase());
 }
 
 // ── Format ──────────────────────────────────────────────────────────────────
