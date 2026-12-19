@@ -365,3 +365,22 @@ test('when ScrollToVisible is refused, the list holding the row is scrolled towa
   assert.equal(presses.length, 1);
   for (const b of h.events.filter((e) => e.type === 'overlay.highlight')) assert.equal((b as { rect: number[] }).rect[1], 260);
 });
+
+test('a row wider than its list is drawn clipped to the list', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 80, bundleId: 'explorer.exe', name: 'File Explorer', active: true, hidden: false },
+    window: { title: 'Pictures', frame: [0, 0, 1200, 800] },
+    nodes: [
+      { id: 5, role: 'AXList', label: 'Items View', frame: [200, 100, 465, 600] },
+      { id: 1, role: 'AXRow', label: 'Wallpaper', parent: 5, frame: [200, 150, 1013, 24] },
+    ],
+  });
+  const pilot = scriptedPilot(['> Open it\npress #1', 'done "ok"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'open wallpaper').run();
+  const box = h.events.find((e) => e.type === 'overlay.highlight') as { rect: number[] } | undefined;
+  assert.deepEqual(box?.rect, [200, 150, 465, 24]);
+  const cursor = h.events.find((e) => e.type === 'overlay.cursor') as { x: number } | undefined;
+  assert.equal(cursor?.x, Math.round(200 + 465 / 2));
+});

@@ -401,6 +401,28 @@ export class TaskSession {
     return `#${id} is scrolled out of view${where}; scroll ${list ? `#${list.id}` : 'to it'} first`;
   }
 
+  /**
+   * The part of a node that can be seen: clipped to its scrolling list and its window. A list row
+   * can report the list's full scroll width (1013 px wide with 465 visible in Explorer), and its
+   * box and center then fell on the preview pane beside the list.
+   */
+  private visibleFrame(node: AXNode): [number, number, number, number] {
+    let [x1, y1, w, h] = node.frame;
+    let x2 = x1 + w;
+    let y2 = y1 + h;
+    const clips = [this.scrollContainer(node)?.frame, this.snapshot?.window?.frame];
+    for (const c of clips) {
+      if (!c || c[2] <= 0 || c[3] <= 0) continue;
+      const nx1 = Math.max(x1, c[0]);
+      const ny1 = Math.max(y1, c[1]);
+      const nx2 = Math.min(x2, c[0] + c[2]);
+      const ny2 = Math.min(y2, c[1] + c[3]);
+      if (nx2 <= nx1 || ny2 <= ny1) continue; // no overlap: keep what we have rather than draw nothing
+      [x1, y1, x2, y2] = [nx1, ny1, nx2, ny2];
+    }
+    return [x1, y1, x2 - x1, y2 - y1];
+  }
+
   /** The nearest scrollable list or area holding a node, from the parents in the latest observation. */
   private scrollContainer(node: AXNode): AXNode | null {
     let cur = node.parent != null ? this.known.get(node.parent) : undefined;
@@ -468,9 +490,10 @@ export class TaskSession {
     // A frame read before the UI last changed may point at the wrong place (scrolled, moved), and one
     // outside its window would be drawn over another app: draw nothing then.
     if (!node || !this.deps.settings().showAgentCursor || !this.freshFrames.has(node.id) || !this.inWindow(node)) return;
-    const [x, y, w, h] = node.frame;
+    const frame = this.visibleFrame(node);
+    const [x, y, w, h] = frame;
     if (w <= 0 || h <= 0) return;
-    const c = this.center(node.frame);
+    const c = this.center(frame);
     this.deps.emit({ type: 'overlay.cursor', x: c.x, y: c.y, label, click });
     this.deps.emit({ type: 'overlay.highlight', rect: [x, y, w, h], label: node.label ?? undefined, ttlMs: 900 });
   }
