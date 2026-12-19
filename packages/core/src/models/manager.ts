@@ -36,6 +36,13 @@ const hubUrl = (repo: string, file: string, dir?: string) => `https://huggingfac
 
 const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
 
+/** About 2k tokens that look like a first screen reading: one full GPU batch, with the words windows are made of. */
+export function warmUpText(): string {
+  const roles = ['button', 'link', 'textfield', 'menuitem', 'tab', 'checkbox', 'row', 'text'];
+  const names = ['Close', 'Search', 'Settings', 'New tab', 'Back', 'File', 'Edit', 'Save', 'Open', 'Home', 'Address and search bar', 'Send', 'Cancel', 'Downloads', 'Name', 'Date'];
+  return Array.from({ length: 220 }, (_, i) => `#${i + 1} ${roles[i % roles.length]} "${names[(i * 7) % names.length]}"`).join('\n');
+}
+
 export class ModelManager {
   private opts: ModelManagerOptions;
   private located: LocatedModel | null = null;
@@ -347,12 +354,36 @@ export class ModelManager {
     if (await server.restoreSlot(key)) {
       this.prefixKey = key;
       this.opts.log('info', 'restored cached system prefix');
+      await this.warmUp(server, systemText, signal);
       return;
     }
     const t = performance.now();
     await chat(server.endpoint, { messages: [{ role: 'system', content: systemText }, { role: 'user', content: 'ready' }], maxTokens: 1, signal });
     this.opts.log('info', `prefilled system prefix in ${Math.round(performance.now() - t)} ms`);
     if (await server.saveSlot(key)) this.prefixKey = key;
+    await this.warmUp(server, systemText, signal);
+  }
+
+  /**
+   * PC only: run one screen-sized prompt right after the load. A restored prefix
+   * evaluates nothing, so the first real request paid the one-time costs itself
+   * (GPU setup for a full batch, token tables read from disk): 10–28 s measured
+   * on an RTX 4090. Here they are paid while the app still says it is loading.
+   * Skipped on the Mac, where 2k tokens of prefill cost more than they save.
+   */
+  private async warmUp(server: LlamaServer, systemText: string, signal?: AbortSignal): Promise<void> {
+    if (currentOS() !== 'win32' || this.server !== server) return;
+    const ready = this.detail;
+    this.setState('loading', 'Warming up');
+    const t = performance.now();
+    try {
+      await chat(server.endpoint, { messages: [{ role: 'system', content: systemText }, { role: 'user', content: warmUpText() }], maxTokens: 4, signal });
+      this.opts.log('info', `warmed up in ${Math.round(performance.now() - t)} ms`);
+    } catch (error) {
+      this.opts.log('debug', `warm-up: ${(error as Error).message}`);
+    } finally {
+      if (this.server === server) this.setState('warm', ready);
+    }
   }
 
   get vision(): boolean {
