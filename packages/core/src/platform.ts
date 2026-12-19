@@ -54,14 +54,34 @@ function order(mods: string[], key: string): string {
   return [...unique, key].join('+');
 }
 
+/** An app as the driver reports it, or a bare id. */
+export type AppRef = string | { bundleId: string; exe?: string | null };
+
+/** Windows programs that only start another one, which is the one that shows the window. */
+const WIN_LAUNCHERS: Record<string, string> = {
+  'wt.exe': 'windowsterminal.exe',
+  'calc.exe': 'calculatorapp.exe',
+  'chrome_proxy.exe': 'chrome.exe', // web apps installed from the browser
+  'msedge_proxy.exe': 'msedge.exe',
+};
+
 /**
- * A stable key for an app id. macOS bundle ids pass through. On Windows the
- * driver reports an AUMID ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") or an
- * exe path ("C:\…\OUTLOOK.EXE"); the tables use "pkg:<package name>" and
- * "exe:<file name>", lower case.
+ * Stable keys for an app. macOS bundle ids pass through. On Windows an id is an
+ * AUMID ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), an exe path
+ * ("C:\…\OUTLOOK.EXE") or a Start menu id ("appsfolder:Chrome"); the tables use
+ * "pkg:<package name>" and "exe:<file name>", lower case. A desktop app may set
+ * an AUMID that does not name its program ("Chrome", "Microsoft.Office.OUTLOOK.EXE.15"),
+ * so pass the whole app where there is one: its exe counts as well as its id.
  */
-export function appKeys(id: string): string[] {
+export function appKeys(app: AppRef): string[] {
+  if (typeof app === 'string') return idKeys(app);
+  return app.exe ? [...new Set([...idKeys(app.bundleId), ...idKeys(app.exe)])] : idKeys(app.bundleId);
+}
+
+function idKeys(id: string): string[] {
   const keys = [id];
+  const shell = /^appsfolder:(.+)$/i.exec(id);
+  if (shell) keys.push(shell[1]!);
   const bang = id.indexOf('!');
   if (bang > 0 && !/[\\/]/.test(id)) {
     const family = id.slice(0, bang);
@@ -69,6 +89,7 @@ export function appKeys(id: string): string[] {
   } else if (/[\\/]/.test(id) || /\.exe$/i.test(id)) {
     const file = id.split(/[\\/]/).pop()!.toLowerCase();
     keys.push(`exe:${file}`);
+    if (Object.hasOwn(WIN_LAUNCHERS, file)) keys.push(`exe:${WIN_LAUNCHERS[file]}`);
   }
   return keys;
 }
@@ -80,9 +101,9 @@ export class AppSet {
     this.ids = new Set();
     for (const list of lists) for (const id of list) this.ids.add(id);
   }
-  has(id: string | undefined | null): boolean {
-    if (!id) return false;
-    return appKeys(id).some((k) => this.ids.has(k));
+  has(app: AppRef | undefined | null): boolean {
+    if (!app) return false;
+    return appKeys(app).some((k) => this.ids.has(k));
   }
   [Symbol.iterator](): Iterator<string> {
     return this.ids[Symbol.iterator]();
@@ -96,12 +117,11 @@ export class AppSet {
  * True when an app is on the user's deny list. Entries are app ids as macOS reports
  * them, or on Windows also an exe name ("notepad.exe") as the app's picker stores it.
  */
-export function onDenyList(list: readonly string[], id: string | undefined | null): boolean {
-  if (!id) return false;
-  if (list.includes(id)) return true;
-  const keys = appKeys(id);
+export function onDenyList(list: readonly string[], app: AppRef | undefined | null): boolean {
+  if (!app || !list.length) return false;
+  const keys = new Set(appKeys(app).map((k) => k.toLowerCase()));
   return list.some((d) => {
     const entry = d.trim().toLowerCase();
-    return keys.includes(entry) || keys.includes(`exe:${entry}`) || keys.includes(`pkg:${entry}`) || id.toLowerCase() === entry;
+    return keys.has(entry) || keys.has(`exe:${entry}`) || keys.has(`pkg:${entry}`);
   });
 }

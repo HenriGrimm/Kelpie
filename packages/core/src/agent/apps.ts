@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AppInfo } from '@kelpie/protocol';
+import type { AppInfo, InstalledApp } from '@kelpie/protocol';
 import { currentOS } from '../platform.ts';
 
 const run = promisify(execFile);
@@ -136,16 +136,12 @@ const WIN_ALIASES: Record<string, string> = {
   'microsoft store': 'Microsoft.WindowsStore_8wekyb3d8bbwe!App',
 };
 
-let winIndex: { name: string; id: string }[] | null = null;
+let winIndex: InstalledApp[] | null = null;
 let winIndexAt = 0;
 
-/** Windows: running apps, then the Start menu's apps (from the driver), then aliases. */
-async function resolveWindowsApp(raw: string, running: AppInfo[], installed?: () => Promise<{ name: string; id: string }[]>): Promise<{ bundleId: string; name: string } | null> {
-  // An id the driver gave out: an AUMID, an exe path or a shell id.
-  if (/^[a-z]:\\|!|^appsfolder:/i.test(raw)) return { bundleId: raw, name: running.find((a) => a.bundleId === raw)?.name ?? raw };
-  const n = normalize(raw.replace(/\.exe$/i, ''));
-  const hit = running.find((a) => normalize(a.name) === n);
-  if (hit) return { bundleId: hit.bundleId, name: hit.name };
+type InstalledApps = () => Promise<InstalledApp[]>;
+
+async function windowsIndex(installed?: InstalledApps): Promise<InstalledApp[]> {
   if (installed && (!winIndex || Date.now() - winIndexAt > 5 * 60_000)) {
     try {
       winIndex = await installed();
@@ -154,7 +150,27 @@ async function resolveWindowsApp(raw: string, running: AppInfo[], installed?: ()
       winIndex ??= [];
     }
   }
-  const apps = (winIndex ?? []).map((a) => ({ ...a, n: normalize(a.name) }));
+  return winIndex ?? [];
+}
+
+/** Windows: the app, and the program its id starts, so the safety lists can match an id that does not name it. */
+async function resolveWindowsApp(raw: string, running: AppInfo[], installed?: InstalledApps): Promise<{ bundleId: string; name: string; exe?: string | null } | null> {
+  const found = await findWindowsApp(raw, running, installed);
+  if (!found || /\.exe$/i.test(found.bundleId)) return found;
+  const bare = (id: string) => id.replace(/^appsfolder:/i, '').toLowerCase();
+  const id = bare(found.bundleId);
+  const exe = running.find((a) => bare(a.bundleId) === id)?.exe ?? (await windowsIndex(installed)).find((a) => bare(a.id) === id)?.exe;
+  return { ...found, exe };
+}
+
+/** Windows: running apps, then the Start menu's apps (from the driver), then aliases. */
+async function findWindowsApp(raw: string, running: AppInfo[], installed?: InstalledApps): Promise<{ bundleId: string; name: string } | null> {
+  // An id the driver gave out: an AUMID, an exe path or a shell id.
+  if (/^[a-z]:\\|!|^appsfolder:/i.test(raw)) return { bundleId: raw, name: running.find((a) => a.bundleId === raw)?.name ?? raw };
+  const n = normalize(raw.replace(/\.exe$/i, ''));
+  const hit = running.find((a) => normalize(a.name) === n);
+  if (hit) return { bundleId: hit.bundleId, name: hit.name };
+  const apps = (await windowsIndex(installed)).map((a) => ({ ...a, n: normalize(a.name) }));
   const exact = apps.find((a) => a.n === n);
   if (exact) return { bundleId: exact.id, name: exact.name };
   if (WIN_ALIASES[n]) return { bundleId: WIN_ALIASES[n], name: raw };
@@ -172,8 +188,8 @@ const looksLikeBundleId = (s: string) => /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+){2,}$/.
 export async function resolveApp(
   name: string,
   running: AppInfo[],
-  installed?: () => Promise<{ name: string; id: string }[]>,
-): Promise<{ bundleId: string; name: string } | null> {
+  installed?: InstalledApps,
+): Promise<{ bundleId: string; name: string; exe?: string | null } | null> {
   const raw = name.trim();
   if (currentOS() === 'win32') return resolveWindowsApp(raw, running, installed);
   if (looksLikeBundleId(raw)) return { bundleId: raw, name: running.find((a) => a.bundleId === raw)?.name ?? raw };

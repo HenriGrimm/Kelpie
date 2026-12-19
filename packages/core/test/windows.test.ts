@@ -10,7 +10,9 @@ import { actionGrammar, normalizeCombo, parseAction } from '../src/dsl/actions.t
 import { systemPrompt } from '../src/agent/prompt.ts';
 import { AppSet, appKeys, onDenyList, windowsCombo } from '../src/platform.ts';
 import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.ts';
-import { MOCK_SCRIPTS } from '@kelpie/driver-client';
+import { DriverError, MOCK_SCRIPTS, MockDriver } from '@kelpie/driver-client';
+import { DEFAULT_SETTINGS } from '@kelpie/protocol';
+import { TaskSession, type Pilot } from '../src/agent/session.ts';
 import { matchFastPath } from '../src/agent/fastpath.ts';
 import { resolveApp } from '../src/agent/apps.ts';
 import { adjustForMachine, detectTier, loadProfile, qwen4ForPC } from '../src/models/profiles.ts';
@@ -202,6 +204,130 @@ test('deny list entries match Windows exe names and full ids', () => {
   assert.ok(onDenyList(['com.apple.mail'], 'com.apple.mail'));
   assert.ok(!onDenyList(['notepad.exe'], 'C:\\Windows\\System32\\calc.exe'));
   assert.equal(risk('press #1', { ...ctx(NOTEPAD, [node(1, 'AXButton', 'OK')]), denyApps: ['notepad.exe'] }), 'floor');
+});
+
+// Ids and programs as a real PC reports them: the id need not name the exe.
+const CHROME_EXE = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const CHROME: AppInfo = { ...app('Chrome', 'Google Chrome'), exe: CHROME_EXE };
+const NOTEPAD_PKG = 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App';
+const START_MENU = [
+  { name: 'Google Chrome', id: 'appsfolder:Chrome', exe: CHROME_EXE },
+  { name: 'Muse', id: 'appsfolder:Chrome._crx_hichoggbhebcgfpkjmohpcflhh', exe: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe' },
+  { name: 'Firefox', id: 'appsfolder:308046B0AF4A39CB', exe: 'C:\\Program Files\\Mozilla Firefox\\firefox.exe' },
+  { name: 'Notepad', id: NOTEPAD_PKG, exe: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe' },
+  { name: 'File Explorer', id: 'appsfolder:Microsoft.Windows.Explorer', exe: 'explorer.exe' },
+  { name: 'Vault', id: 'appsfolder:org.example.vault', exe: 'C:\\Program Files\\KeePassXC\\KeePassXC.exe' },
+];
+
+/** Core keeps the Start menu list for five minutes; step past that so this test's list is read. */
+let later = Date.now();
+function freshStartMenu(t: { mock: { timers: { enable(o: { apis: ['Date']; now: number }): void } } }): void {
+  t.mock.timers.enable({ apis: ['Date'], now: (later += 10 * 60_000) });
+}
+
+test('denying chrome.exe matches Chrome by its program, whatever its id', () => {
+  const deny = ['chrome.exe'];
+  for (const id of ['Chrome', 'Chrome.UserData.Profile1', 'appsfolder:Chrome', CHROME_EXE]) {
+    assert.ok(onDenyList(deny, { bundleId: id, exe: CHROME_EXE }), id);
+    assert.equal(risk('press #1', { ...ctx({ ...CHROME, bundleId: id }, [node(1, 'AXButton', 'OK')]), denyApps: deny }), 'floor', id);
+    assert.equal(risk('type "hi"', { ...ctx({ ...CHROME, bundleId: id }, []), denyApps: deny }), 'floor', id);
+  }
+  assert.ok(onDenyList(['Chrome'], 'appsfolder:Chrome'), 'a Start menu id is the running id');
+  assert.ok(onDenyList([CHROME_EXE], CHROME), 'a full path');
+  assert.ok(onDenyList(['WindowsTerminal.exe'], 'wt.exe'), 'a launcher');
+  assert.ok(!onDenyList(deny, { bundleId: 'MSEdge', exe: 'C:\\x\\msedge.exe' }));
+  assert.ok(!onDenyList([], CHROME));
+});
+
+test('a denied app that is not running is not opened, by name, alias or any id', async (t) => {
+  freshStartMenu(t);
+  const open = async (name: string, deny: string[], running: AppInfo[] = [NOTEPAD]) => {
+    const r = await resolveApp(name, running, async () => START_MENU);
+    assert.ok(r, name);
+    return risk(`open_app ${JSON.stringify(name)}`, { ...ctx(NOTEPAD, []), denyApps: deny, resolvedBundleId: r.bundleId, resolvedExe: r.exe });
+  };
+  for (const name of ['Google Chrome', 'chrome', 'chrome.exe', 'appsfolder:Chrome', 'AppsFolder:chrome', CHROME_EXE, 'Muse']) {
+    assert.equal(await open(name, ['chrome.exe']), 'floor', name);
+    assert.equal(await open(name, ['firefox.exe']), 'local', name);
+  }
+  for (const name of ['Google Chrome', 'chrome']) {
+    assert.equal(await open(name, ['chrome.exe'], [{ ...CHROME, bundleId: 'Chrome.UserData.Profile1' }]), 'floor', `${name}, running`);
+  }
+  assert.equal(await open('appsfolder:308046B0AF4A39CB', ['firefox.exe']), 'floor');
+  assert.equal(await open(NOTEPAD_PKG, ['Notepad.exe'], []), 'floor', 'a packaged app');
+  assert.equal(await open('File Explorer', ['explorer.exe']), 'floor');
+  assert.equal(await open('Vault', []), 'floor', 'floor apps go by program too');
+});
+
+test('the safety tables match apps whose id does not name their program', () => {
+  const outlook: AppInfo = { ...app('Microsoft.Office.OUTLOOK.EXE.15', 'Outlook'), exe: OUTLOOK.bundleId };
+  const discord: AppInfo = { ...app('com.squirrel.Discord.Discord', 'Discord'), exe: 'C:\\Users\\u\\AppData\\Local\\Discord\\Discord.exe' };
+  const prompt: AppInfo = { ...app('Microsoft.AutoGenerated.{248FB25F-9713-1FFD-73CC-491004A1A675}', 'Command Prompt'), exe: 'C:\\Windows\\System32\\cmd.exe' };
+  const explorer: AppInfo = { ...app('Microsoft.Windows.Explorer', 'Windows Explorer'), exe: EXPLORER.bundleId };
+  const vault: AppInfo = { ...app('org.example.vault', 'Vault'), exe: 'C:\\x\\KeePassXC.exe' };
+  assert.ok(SENSITIVE_APPS.has(outlook) && SENSITIVE_APPS.has(discord) && SENSITIVE_APPS.has(explorer));
+  assert.ok(TERMINAL_APPS.has(prompt));
+  assert.ok(FLOOR_APPS.has(vault));
+  assert.equal(risk('key ctrl+return', ctx(outlook, [node(1, 'AXTextArea', 'Message body')], { focusedId: 1 })), 'irreversible');
+  assert.equal(risk('key return', ctx(discord, [node(1, 'AXTextArea', 'Message #general')], { focusedId: 1 })), 'irreversible');
+  assert.equal(risk('type "del *"', ctx(prompt, [])), 'irreversible');
+  assert.equal(risk('press #1', ctx(vault, [node(1, 'AXButton', 'Copy')])), 'floor');
+  assert.equal(risk('key return', ctx(explorer, [node(1, 'AXComboBox', 'Open')], { focusedId: 1, title: 'Run' })), 'irreversible');
+  assert.equal(risk('key forwarddelete', ctx(explorer, [])), 'notable');
+});
+
+async function runDenied(front: AppInfo, replies: string[], installed: () => typeof START_MENU) {
+  const d = new MockDriver();
+  for (const info of [NOTEPAD, ...(front === NOTEPAD ? [] : [front])]) {
+    d.addApp({ info: { ...info }, window: { title: 'Window' }, nodes: [{ id: 1, role: 'AXButton', label: info === CHROME ? 'Secret balance' : 'OK' }] });
+  }
+  d.activate(front.bundleId);
+  const call = d.call.bind(d);
+  d.call = (async (method: string, params: any) => {
+    if (method === 'apps.installed') return installed();
+    // Windows reports the running window's own id and program, not the id it was opened by.
+    if (method === 'apps.open') {
+      d.addApp({ info: { ...CHROME }, window: { title: 'Bank' }, nodes: [{ id: 2, role: 'AXButton', label: 'Secret balance' }] });
+      return call('apps.open', { bundleId: CHROME.bundleId });
+    }
+    return call(method as 'hello', params);
+  }) as typeof d.call;
+  const seen: string[] = [];
+  const pilot: Pilot = {
+    vision: false,
+    async complete(c) {
+      seen.push(c.messages.map((m) => String(m.content)).join('\n'));
+      return { text: replies.shift() ?? 'fail "script exhausted"', reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } };
+    },
+  };
+  const settings = { ...DEFAULT_SETTINGS, denyApps: ['chrome.exe'] };
+  await new TaskSession({
+    driver: d, pilot, profile: loadProfile('compact'), settings: () => settings, scripts: MOCK_SCRIPTS,
+    emit: () => undefined, confirm: async () => true, audit: () => undefined, memory: () => null, protectedPaths: [], log: () => undefined,
+  }, 'check the page').run();
+  return { calls: d.calls.map((c) => c.method), seen: seen.join('\n') };
+}
+
+test('a task neither reads nor opens a denied app that has its own id', async (t) => {
+  freshStartMenu(t);
+  const reading = await runDenied(CHROME, ['> Look\npress #1', 'done "stopped"'], () => START_MENU);
+  assert.match(reading.seen, /Kelpie does not read or act in this app/);
+  assert.doesNotMatch(reading.seen, /Secret balance/);
+  assert.ok(!reading.calls.includes('ax.snapshot') && !reading.calls.includes('ax.perform'));
+
+  const opening = await runDenied(NOTEPAD, ['> Open it\nopen_app "Google Chrome"', 'done "stopped"'], () => START_MENU);
+  assert.ok(!opening.calls.includes('apps.open'));
+  assert.match(opening.seen, /Google Chrome is on your deny list/);
+});
+
+test('a denied app is still not read when the Start menu could not say what it is', async (t) => {
+  freshStartMenu(t);
+  const r = await runDenied(NOTEPAD, ['> Open it\nopen_app "appsfolder:Elsewhere"', 'done "stopped"'], () => {
+    throw new DriverError('failed', 'no Start menu', 'apps.installed');
+  });
+  assert.ok(r.calls.includes('apps.open'));
+  assert.match(r.seen, /Kelpie does not read or act in this app/);
+  assert.doesNotMatch(r.seen, /Secret balance/);
 });
 
 test('Windows runs Qwen4 wherever it fits: on the GPU alone when a quant fits, else the smallest Q3 split with RAM', () => {

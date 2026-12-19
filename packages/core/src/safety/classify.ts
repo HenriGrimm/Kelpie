@@ -47,6 +47,8 @@ export interface SafetyContext {
   hit?: { node: AXNode | null; app: AppInfo | null };
   /** For app opens: the resolved bundle id, when known. */
   resolvedBundleId?: string;
+  /** For app opens on Windows: the program that id starts, when known. */
+  resolvedExe?: string | null;
 }
 
 export interface Classification {
@@ -79,7 +81,7 @@ const SCHEMES_NEVER = [
 ];
 
 const isWindows = () => currentOS() === 'win32';
-const isExe = (app: AppInfo | null, exe: string) => !!app && appKeys(app.bundleId).includes(`exe:${exe}`);
+const isExe = (app: AppInfo | null, exe: string) => !!app && appKeys(app).includes(`exe:${exe}`);
 
 /** Windows places where typed text runs as a command: the Run box and File Explorer's address bar. */
 function commandBox(app: AppInfo | null, ctx: SafetyContext, target: AXNode | undefined): string | null {
@@ -100,11 +102,11 @@ function windowTitle(ctx: SafetyContext): string {
 /** Floor checks that apply to any action acting inside an app. */
 function floorForApp(app: AppInfo | null, ctx: SafetyContext): Classification | null {
   if (!app) return null;
-  if (FLOOR_APPS.has(app.bundleId) || /tcc|securityagent/i.test(app.name) || (isWindows() && /^(user account control|windows security)$/i.test(app.name))) {
+  if (FLOOR_APPS.has(app) || /tcc|securityagent/i.test(app.name) || (isWindows() && /^(user account control|windows security)$/i.test(app.name))) {
     return floor(`Kelpie never acts in ${app.name}`);
   }
-  if (onDenyList(ctx.denyApps, app.bundleId)) return floor(`${app.name} is on your deny list`);
-  if (SETTINGS_APPS.has(app.bundleId)) {
+  if (onDenyList(ctx.denyApps, app)) return floor(`${app.name} is on your deny list`);
+  if (SETTINGS_APPS.has(app)) {
     const title = windowTitle(ctx);
     const paneText = `${title} ${ctx.snapshot?.nodes.filter((n) => n.role === 'AXHeading' || n.selected).map((n) => n.label ?? '').join(' ') ?? ''}`;
     const panes = isWindows() ? WIN_FLOOR_SETTINGS_PANES : FLOOR_SETTINGS_PANES;
@@ -136,7 +138,7 @@ function gatherFacts(ctx: SafetyContext, effect: string, target?: AXNode | null)
   if (cc) facts.push({ label: 'Cc', value: cc });
   const subject = field(/^(subject|betreff|objet|asunto|oggetto|onderwerp|件名|主题)\b/i);
   if (subject) facts.push({ label: 'Subject', value: subject });
-  if (app && RETURN_SENDS.has(app.bundleId) && ctx.snapshot?.window?.title) facts.push({ label: 'Conversation', value: ctx.snapshot.window.title });
+  if (app && RETURN_SENDS.has(app) && ctx.snapshot?.window?.title) facts.push({ label: 'Conversation', value: ctx.snapshot.window.title });
   if (/trash|delete|remove|archive/i.test(effect)) {
     const selected = nodes.filter((n) => n.selected && (n.role === 'AXRow' || n.role === 'AXCell')).length;
     if (selected > 0) facts.push({ label: 'Items', value: String(selected) });
@@ -159,7 +161,7 @@ function classifyControl(node: AXNode | null | undefined, ctx: SafetyContext, ho
   if (f) return f;
   if (!node) {
     // A coordinate click that hit nothing accessible: confirm in apps where clicks can do damage.
-    if (app && (SENSITIVE_APPS.has(app.bundleId) || BROWSERS.has(app.bundleId) || SETTINGS_APPS.has(app.bundleId))) {
+    if (app && (SENSITIVE_APPS.has(app) || BROWSERS.has(app) || SETTINGS_APPS.has(app))) {
       return { risk: 'notable', reason: `${how} on an unlabelled spot in ${app.name}`, effect: `Click in ${app.name}`, verb: 'click', facts: gatherFacts(ctx, 'click') };
     }
     return local(`${how} on an unlabelled spot`);
@@ -176,7 +178,7 @@ function classifyControl(node: AXNode | null | undefined, ctx: SafetyContext, ho
     const effect = node.label ?? notable.verb;
     return { risk: 'notable', reason: `"${effect}" changes things you may want back`, effect, verb: notable.verb, facts: gatherFacts(ctx, effect, node) };
   }
-  if (app && SETTINGS_APPS.has(app.bundleId) && /CheckBox|Switch|PopUp|Slider|RadioButton|Button/.test(`${node.role}${node.subrole ?? ''}`)) {
+  if (app && SETTINGS_APPS.has(app) && /CheckBox|Switch|PopUp|Slider|RadioButton|Button/.test(`${node.role}${node.subrole ?? ''}`)) {
     return { risk: 'notable', reason: 'changes a system setting', effect: `Change "${node.label ?? 'setting'}"`, verb: 'change', facts: gatherFacts(ctx, 'setting', node) };
   }
   return local(`${how} "${node.label ?? node.role}"`);
@@ -190,14 +192,16 @@ function resolveKey(combo: string, ctx: SafetyContext): { label: string; node: A
   const table = (isWindows() ? SHORTCUTS_WIN : SHORTCUTS)[combo];
   const sendCombo = isWindows() ? 'ctrl+return' : 'cmd+return';
   if (table && app) {
+    const keys = appKeys(app);
     for (const entry of table) {
-      if (entry.apps === 'any' || entry.apps?.has(app.bundleId)) return { label: entry.label, node: null };
+      const { apps } = entry;
+      if (apps === 'any' || keys.some((k) => apps?.has(k))) return { label: entry.label, node: null };
     }
   }
   if (combo === 'return' || combo === 'space' || combo === sendCombo) {
     if (focused && /Button|MenuItem|Link|CheckBox|RadioButton|Row/.test(focused.role)) return { label: focused.label ?? focused.role, node: focused };
     if (combo !== 'space') {
-      if (app && RETURN_SENDS.has(app.bundleId) && isTextEntry(focused) && combo === 'return') return { label: 'Send message', node: null };
+      if (app && RETURN_SENDS.has(app) && isTextEntry(focused) && combo === 'return') return { label: 'Send message', node: null };
       const multiLine = focused?.role === 'AXTextArea';
       if (!multiLine || combo === sendCombo) {
         const def = snap?.window?.defaultButton != null ? ctx.lookup(snap.window.defaultButton) : undefined;
@@ -291,10 +295,10 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
       if (box) {
         return { risk: 'irreversible', reason: `text typed into ${box} runs as a command`, effect: `Type into ${box}`, verb: 'type', facts: [{ label: 'App', value: app!.name }, { label: 'Text', value: action.text.slice(0, 200) }] };
       }
-      if (app && TERMINAL_APPS.has(app.bundleId)) {
+      if (app && TERMINAL_APPS.has(app)) {
         return { risk: 'irreversible', reason: 'text typed into a terminal can run commands', effect: `Type into ${app.name}`, verb: 'type', facts: [{ label: 'App', value: app.name }, { label: 'Text', value: action.text.slice(0, 200) }] };
       }
-      if (action.kind === 'type' && /\n/.test(action.text) && app && RETURN_SENDS.has(app.bundleId)) {
+      if (action.kind === 'type' && /\n/.test(action.text) && app && RETURN_SENDS.has(app)) {
         return { risk: 'irreversible', reason: 'a newline sends the message', effect: 'Send message', verb: 'send', facts: gatherFacts(ctx, 'send') };
       }
       if (app && ctx.sensitiveSources.size && !ctx.sensitiveSources.has(app.bundleId)) {
@@ -312,7 +316,7 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
       if (action.combo === 'return' && commandBox(app, ctx, ctx.snapshot?.focusedId != null ? ctx.lookup(ctx.snapshot.focusedId) : undefined)) {
         return { risk: 'irreversible', reason: 'Return runs what was typed as a command', effect: 'Run command', verb: 'run', facts: [{ label: 'App', value: app!.name }] };
       }
-      if (app && TERMINAL_APPS.has(app.bundleId) && /^(return|ctrl\+c|ctrl\+d|ctrl\+z)$/.test(action.combo)) {
+      if (app && TERMINAL_APPS.has(app) && /^(return|ctrl\+c|ctrl\+d|ctrl\+z)$/.test(action.combo)) {
         return { risk: 'irreversible', reason: 'runs the command line in the terminal', effect: 'Run terminal command', verb: 'run', facts: [{ label: 'App', value: app.name }] };
       }
       const resolved = resolveKey(action.combo, ctx);
@@ -331,9 +335,9 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
     }
 
     case 'open_app': {
-      const id = ctx.resolvedBundleId ?? action.app;
-      if (FLOOR_APPS.has(id) || /1password|bitwarden|keychain|passwords|keepass|lastpass|dashlane/i.test(action.app)) return floor(`Kelpie never opens ${action.app}`);
-      if (onDenyList(ctx.denyApps, id)) return floor(`${action.app} is on your deny list`);
+      const target = { bundleId: ctx.resolvedBundleId ?? action.app, exe: ctx.resolvedExe };
+      if (FLOOR_APPS.has(target) || /1password|bitwarden|keychain|passwords|keepass|lastpass|dashlane/i.test(action.app)) return floor(`Kelpie never opens ${action.app}`);
+      if (onDenyList(ctx.denyApps, target)) return floor(`${action.app} is on your deny list`);
       return local(`open ${action.app}`);
     }
 

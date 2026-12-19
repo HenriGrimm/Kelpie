@@ -256,7 +256,8 @@ pub fn open_url(url: &str, allowed: &[String]) -> DResult<()> {
 /// apps by AppUserModelID, desktop apps by the full path of their executable. Entries that
 /// are neither (documents, web links, uninstallers) are left out; apps whose only id is a
 /// shell id (some Chromium and Office installs) come back as "appsfolder:<id>", which
-/// `apps.open` launches through the shell.
+/// `apps.open` launches through the shell. `exe` is the program an entry starts, when the
+/// shell knows it: core's deny list and app tables go by it, and most ids do not name it.
 pub fn installed() -> DResult<Vec<Value>> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::*;
@@ -285,12 +286,80 @@ pub fn installed() -> DResult<Vec<Value>> {
                     continue;
                 }
                 if seen.insert(id.to_lowercase()) {
-                    out.push(json!({ "name": name, "id": id }));
+                    let exe = item_exe(item, &id);
+                    out.push(json!({ "name": name, "id": id, "exe": exe }));
                 }
             }
         }
     }
     Ok(out)
+}
+
+/// The program an Applications-folder item starts: its shortcut's target, or the executable
+/// its package's manifest names. None when neither says.
+fn item_exe(item: &windows::Win32::UI::Shell::IShellItem, id: &str) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+    // System.AppUserModel.PackageInstallPath; the crate has no constant for it.
+    const PACKAGE_PATH: PROPERTYKEY =
+        PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 15 };
+    let item: windows::Win32::UI::Shell::IShellItem2 = item.cast().ok()?;
+    let get = |key: &PROPERTYKEY| unsafe { item.GetString(key) }.ok().and_then(take_pwstr).filter(|s| !s.is_empty());
+    if let Some(target) = get(&PKEY_Link_TargetParsingPath) {
+        // Shell folders (File Explorer, Control Panel) open in Explorer.
+        return if target.starts_with("::{") { Some("explorer.exe".into()) } else { Some(target) };
+    }
+    if let Some((_, app_id)) = id.split_once('!') {
+        return manifest_exe(&get(&PACKAGE_PATH)?, app_id);
+    }
+    (id.len() > 2 && id.as_bytes()[1] == b':').then(|| id.to_string())
+}
+
+fn take_pwstr(p: windows::core::PWSTR) -> Option<String> {
+    let s = unsafe { p.to_string() }.ok();
+    unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _)) };
+    s
+}
+
+/// The executable a package's manifest names for one of its apps.
+fn manifest_exe(dir: &str, app_id: &str) -> Option<String> {
+    use windows::core::w;
+    use windows::Win32::Storage::Packaging::Appx::{AppxFactory, IAppxFactory};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ, STGM_SHARE_DENY_NONE};
+    use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
+    let file = wide(&format!("{dir}\\AppxManifest.xml"));
+    unsafe {
+        let factory: IAppxFactory = CoCreateInstance(&AppxFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = SHCreateStreamOnFileEx(PCWSTR(file.as_ptr()), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, false, None).ok()?;
+        let apps = factory.CreateManifestReader(&stream).ok()?.GetApplications().ok()?;
+        while apps.GetHasCurrent().ok()?.as_bool() {
+            let app = apps.GetCurrent().ok()?;
+            if app.GetStringValue(w!("Id")).ok().and_then(take_pwstr).is_some_and(|i| i.eq_ignore_ascii_case(app_id)) {
+                let exe = app.GetStringValue(w!("Executable")).ok().and_then(take_pwstr).filter(|e| !e.is_empty())?;
+                return Some(format!("{dir}\\{}", exe.replace('/', "\\")));
+            }
+            let _ = apps.MoveNext();
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod exe_tests {
+    use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    #[test]
+    fn a_package_manifest_names_the_program() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        // The Settings app ships with every Windows.
+        let dir = "C:\\Windows\\ImmersiveControlPanel";
+        let exe = manifest_exe(dir, "microsoft.windows.immersivecontrolpanel").unwrap();
+        assert!(exe.eq_ignore_ascii_case(&format!("{dir}\\SystemSettings.exe")), "{exe}");
+        assert_eq!(manifest_exe(dir, "nope"), None);
+        assert_eq!(manifest_exe("C:\\nowhere", "App"), None);
+    }
 }
 
 /// Maps an Applications-folder parsing name to an app id `open` understands.
