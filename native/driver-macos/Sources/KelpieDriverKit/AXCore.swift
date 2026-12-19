@@ -176,6 +176,10 @@ enum NodeAttrs {
     ]
     static let role = 0, subrole = 1, title = 2, desc = 3, labelValue = 4, titleUI = 5, help = 6, placeholder = 7
     static let value = 8, ident = 9, enabled = 10, focused = 11, selected = 12, position = 13, size = 14, url = 15
+    /// The same list plus AXChildren, for tree walks: one IPC per node instead of three
+    /// (the batch, then a count and a copy of the children).
+    static let listWithChildren: [String] = list + [kAXChildrenAttribute]
+    static let children = 16
 }
 
 struct ElementInfo {
@@ -192,6 +196,8 @@ struct ElementInfo {
     var frame: CGRect?
     var url: String?
     var secure = false
+    /// AXChildren, when read with `children: true` (empty if the element has none); nil otherwise.
+    var children: [AXUIElement]?
     /// Set when the element no longer exists.
     var invalid = false
     /// Set when the app did not answer within the messaging timeout.
@@ -216,9 +222,9 @@ struct ElementInfo {
     static let checkRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXMenuItemCheckbox"]
 
     /// Reads one element with a single batched call (plus AXTitleUIElement when needed).
-    static func read(_ el: AXUIElement) -> ElementInfo {
+    static func read(_ el: AXUIElement, children: Bool = false) -> ElementInfo {
         var info = ElementInfo()
-        let (v, err) = AX.multi(el, NodeAttrs.list)
+        let (v, err) = AX.multi(el, children ? NodeAttrs.listWithChildren : NodeAttrs.list)
         if err != .success {
             if err == .invalidUIElement { info.invalid = true } else if err == .cannotComplete { info.timedOut = true } else {
                 // Some elements reject the batch call; fall back to the role alone.
@@ -266,6 +272,13 @@ struct ElementInfo {
         if let p = AX.cgPoint(v[NodeAttrs.position]), let s = AX.cgSize(v[NodeAttrs.size]) { info.frame = CGRect(origin: p, size: s) }
         if let u = v[NodeAttrs.url] { info.url = AX.stringValue(u) }
         if let u = info.url, u.count > 500 { info.url = String(u.prefix(500)) }
+        if children {
+            if let raw = v[NodeAttrs.children], CFGetTypeID(raw) == CFArrayGetTypeID() {
+                info.children = (raw as! [CFTypeRef]).compactMap { AX.elementValue($0) }
+            } else {
+                info.children = []
+            }
+        }
         return info
     }
 }

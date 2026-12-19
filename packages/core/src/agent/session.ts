@@ -88,6 +88,18 @@ const SETTLE = {
   fast: { quietMs: 150, timeoutMs: 2500 },
 } as const;
 
+/**
+ * How long a pointer action waits after the agent cursor starts to glide, so the
+ * click lands about when the cursor does (the overlay's glide is capped at 220 ms).
+ */
+const CURSOR_LEAD_MS = { deliberate: 220, balanced: 150, fast: 80 } as const;
+
+/** Actions aimed at an element on screen: it is scrolled into view first if it lies outside its window. */
+const POINTED_KINDS = new Set<Action['kind']>(['press', 'context', 'set', 'select', 'drag']);
+
+/** Roles that scroll their children: an out-of-view row is scrolled into view through these. */
+const SCROLLABLE_ROLES = new Set(['AXOutline', 'AXList', 'AXTable', 'AXBrowser', 'AXGrid', 'AXScrollArea', 'AXWebArea']);
+
 const MAX_TURNS = 40;
 /** Roles that never take typed text: `set` on them is a pilot mistake. */
 const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStaticText', 'AXImage', 'AXMenuItem', 'AXMenuBarItem', 'AXRadioButton', 'AXCheckBox', 'AXTab', 'AXOutline', 'AXTable', 'AXList', 'AXToolbar', 'AXWindow']);
@@ -110,6 +122,10 @@ export class TaskSession {
   private resumeWaiters: (() => void)[] = [];
   private answerWaiter: ((text: string) => void) | null = null;
   private known = new Map<number, AXNode>();
+  /** The app (pid) each known id was read from: an id from another app is never acted on. */
+  private knownPid = new Map<number, number>();
+  /** Ids whose frame was read since the UI last changed: only these are drawn on screen. */
+  private freshFrames = new Set<number>();
   private snapshot: Snapshot | null = null;
   /** Set when an action may have changed the UI since `snapshot` was read. */
   private stale = false;
@@ -140,8 +156,13 @@ export class TaskSession {
    * identical call for its reply to be reused.
    */
   async firstTurn(pilot: Pilot): Promise<{ messages: ChatMessage[]; grammar: string; snapshot: Snapshot }> {
-    const snap = await this.observe();
-    const running = await this.deps.driver.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    // The app list does not depend on the observation: ask for both at once.
+    const runningP = this.deps.driver.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    const snap = await this.observe().catch(async (error: unknown) => {
+      await runningP;
+      throw error;
+    });
+    const running = await runningP;
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt({ vision: pilot.vision, scripts: this.deps.scripts }) },
       {
@@ -283,16 +304,138 @@ export class TaskSession {
     const front = await this.deps.driver.call('apps.frontmost', {});
     if (front && (FLOOR_APPS.has(front.bundleId) || onDenyList(this.deps.settings().denyApps, front.bundleId))) {
       const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
+      this.freshFrames = new Set();
       this.snapshot = snap;
       this.stale = false;
       return snap;
     }
     const snap = await this.deps.driver.call('ax.snapshot', { scope: 'window', maxNodes: this.deps.profile.observationTokens > 1500 ? 700 : 400, viewportOnly: true });
-    for (const n of snap.nodes) this.known.set(n.id, n);
+    this.freshFrames = new Set();
+    for (const n of snap.nodes) this.remember(n, snap.app.pid);
     if (SENSITIVE_APPS.has(snap.app.bundleId) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
     this.snapshot = snap;
     this.stale = false;
     return snap;
+  }
+
+  private remember(n: AXNode, pid: number | undefined): void {
+    this.known.set(n.id, n);
+    if (pid != null) this.knownPid.set(n.id, pid);
+    this.freshFrames.add(n.id);
+  }
+
+  /**
+   * Before acting on element ids: if the UI may have changed since the last
+   * read, read it again (a fresh frame for the cursor and highlight, and a
+   * current state for the classifier), and refuse ids read from an app that is
+   * no longer the one in front. Without this a turn like `open_app Finder` then
+   * `press #15` pressed #15 in the app that was in front before.
+   */
+  private async ensureCurrent(ids: number[]): Promise<string | null> {
+    if (!ids.length) return null;
+    if (this.stale || !this.snapshot) await this.observe();
+    const front = this.snapshot!.app;
+    for (const id of ids) {
+      const pid = this.knownPid.get(id);
+      if (pid != null && pid !== front.pid) {
+        return `#${id} was read from another app, and ${front.name} is in front now; use an id from the latest observation`;
+      }
+    }
+    return null;
+  }
+
+  /** Whether a node's center lies inside the front window (a row scrolled out of view can lie above it). */
+  private inWindow(node: AXNode): boolean {
+    const w = this.snapshot?.window?.frame;
+    if (!w || w[2] <= 0 || w[3] <= 0) return true;
+    // Menus and popovers legitimately open outside their window.
+    if (/^AX(Menu|Popover|PopUpButton)/.test(node.role)) return true;
+    const c = this.center(node.frame);
+    return node.frame[2] > 0 && node.frame[3] > 0 && c.x >= w[0] && c.x <= w[0] + w[2] && c.y >= w[1] && c.y <= w[1] + w[3];
+  }
+
+  /**
+   * A target whose center is outside its window (scrolled out of a list, a sidebar row above the
+   * visible area) is scrolled into view and read again before Kelpie draws or acts on it. Without
+   * this, the cursor and box were drawn over whatever window sat there, and a press that fell back
+   * to a click was refused as covered.
+   */
+  private async bringIntoView(id: number): Promise<string | null> {
+    let node = this.known.get(id);
+    if (!node || this.inWindow(node)) return null;
+    const d = this.deps.driver;
+    try {
+      await d.call('ax.perform', { id, fp: node.fp, action: 'ScrollToVisible' });
+      this.stale = true;
+      await this.settle();
+      await this.observe();
+      node = this.known.get(id);
+      if (!node || this.inWindow(node)) return null;
+    } catch (error) {
+      // macOS refuses ScrollToVisible on many rows (System Settings' sidebar): scroll the list instead.
+      this.deps.log('debug', `scroll into view #${id}: ${(error as Error).message}`);
+    }
+    const list = node ? this.scrollContainer(node) : null;
+    if (list) {
+      for (let tries = 0; tries < 4 && node && !this.inWindow(node); tries++) {
+        const w = this.snapshot?.window?.frame;
+        if (!w) break;
+        const above = this.center(node.frame).y < w[1];
+        try {
+          await d.call('ax.scroll', { id: list.id, direction: above ? 'up' : 'down', amount: 3 });
+        } catch (error) {
+          this.deps.log('debug', `scroll #${list.id}: ${(error as Error).message}`);
+          break;
+        }
+        this.stale = true;
+        await this.settle();
+        await this.observe();
+        const before = node.frame[1];
+        node = this.known.get(id);
+        // Not in the new reading (its frame is from an older one), or the scroll did not move it: stop.
+        if (!node || !this.freshFrames.has(id) || node.frame[1] === before) break;
+      }
+      if (node && this.freshFrames.has(id) && this.inWindow(node)) return null;
+    }
+    const where = list ? ` in #${list.id} ${list.role.replace(/^AX/, '').toLowerCase()}${list.label ? ` "${list.label}"` : ''}` : '';
+    return `#${id} is scrolled out of view${where}; scroll ${list ? `#${list.id}` : 'to it'} first`;
+  }
+
+  /**
+   * The part of a node that can be seen: clipped to its scrolling list and its window. A list row
+   * can report the list's full scroll width (1013 px wide with 465 visible in Explorer), and its
+   * box and center then fell on the preview pane beside the list.
+   */
+  private visibleFrame(node: AXNode): [number, number, number, number] {
+    let [x1, y1, w, h] = node.frame;
+    let x2 = x1 + w;
+    let y2 = y1 + h;
+    const clips = [this.scrollContainer(node)?.frame, this.snapshot?.window?.frame];
+    for (const c of clips) {
+      if (!c || c[2] <= 0 || c[3] <= 0) continue;
+      const nx1 = Math.max(x1, c[0]);
+      const ny1 = Math.max(y1, c[1]);
+      const nx2 = Math.min(x2, c[0] + c[2]);
+      const ny2 = Math.min(y2, c[1] + c[3]);
+      if (nx2 <= nx1 || ny2 <= ny1) continue; // no overlap: keep what we have rather than draw nothing
+      [x1, y1, x2, y2] = [nx1, ny1, nx2, ny2];
+    }
+    return [x1, y1, x2 - x1, y2 - y1];
+  }
+
+  /** The nearest scrollable list or area holding a node, from the parents in the latest observation. */
+  private scrollContainer(node: AXNode): AXNode | null {
+    let cur = node.parent != null ? this.known.get(node.parent) : undefined;
+    for (let depth = 0; cur && depth < 30; depth++) {
+      if (SCROLLABLE_ROLES.has(cur.role)) return cur;
+      cur = cur.parent != null ? this.known.get(cur.parent) : undefined;
+    }
+    return null;
+  }
+
+  private async cursorLead(): Promise<void> {
+    if (!this.deps.settings().showAgentCursor) return;
+    await sleep(CURSOR_LEAD_MS[this.deps.settings().speed] ?? CURSOR_LEAD_MS.balanced);
   }
 
   private observationText(snap: Snapshot): string {
@@ -344,10 +487,13 @@ export class TaskSession {
   }
 
   private showTarget(node: AXNode | undefined, label: string, click: boolean): void {
-    if (!node || !this.deps.settings().showAgentCursor) return;
-    const [x, y, w, h] = node.frame;
+    // A frame read before the UI last changed may point at the wrong place (scrolled, moved), and one
+    // outside its window would be drawn over another app: draw nothing then.
+    if (!node || !this.deps.settings().showAgentCursor || !this.freshFrames.has(node.id) || !this.inWindow(node)) return;
+    const frame = this.visibleFrame(node);
+    const [x, y, w, h] = frame;
     if (w <= 0 || h <= 0) return;
-    const c = this.center(node.frame);
+    const c = this.center(frame);
     this.deps.emit({ type: 'overlay.cursor', x: c.x, y: c.y, label, click });
     this.deps.emit({ type: 'overlay.highlight', rect: [x, y, w, h], label: node.label ?? undefined, ttlMs: 900 });
   }
@@ -383,7 +529,7 @@ export class TaskSession {
       const found = await this.deps.driver.call('ax.find', { query: description, maxResults: 3 });
       const top = found.nodes[0];
       if (top && top.frame[2] > 0) {
-        for (const n of found.nodes) this.known.set(n.id, n);
+        for (const n of found.nodes) this.remember(n, this.snapshot?.app.pid);
         return this.center(top.frame);
       }
     } catch (error) {
@@ -482,6 +628,7 @@ export class TaskSession {
       case 'press': {
         needNode(action.id);
         this.showTarget(node, 'press', true);
+        await this.cursorLead();
         return await this.pressVerified(action.id, node, risk);
       }
       case 'set': {
@@ -507,12 +654,14 @@ export class TaskSession {
       case 'context':
         needNode(action.id);
         this.showTarget(node, 'menu', true);
+        await this.cursorLead();
         await d.call('ax.showMenu', { id: action.id, fp: node?.fp });
         return { ok: true };
       case 'click_point':
       case 'click_target': {
         const p = pre.point!;
         if (this.deps.settings().showAgentCursor) this.deps.emit({ type: 'overlay.cursor', x: p.x, y: p.y, label: 'click', click: true });
+        await this.cursorLead();
         const button = action.kind === 'click_point' ? action.button : 'left';
         const count = action.kind === 'click_point' ? action.count : 1;
         await d.call('input.click', { ...p, button, count });
@@ -543,8 +692,16 @@ export class TaskSession {
       }
       case 'find': {
         const r = await d.call('ax.find', { query: action.query, maxResults: 8 });
-        for (const n of r.nodes) this.known.set(n.id, n);
-        return { ok: true, detail: `${r.nodes.length} match${r.nodes.length === 1 ? '' : 'es'}`, extra: formatFindResults(action.query, r.nodes) };
+        // A match with no size is a placeholder for something not on screen (System Settings rows
+        // scrolled out of a list); it is already dead, and pressing it fails as an unknown element.
+        const nodes = r.nodes.filter((n) => n.frame[2] > 0 && n.frame[3] > 0);
+        const dropped = r.nodes.length - nodes.length;
+        for (const n of nodes) this.remember(n, this.snapshot?.app.pid);
+        return {
+          ok: true,
+          detail: `${nodes.length} match${nodes.length === 1 ? '' : 'es'}${dropped ? ` (${dropped} more not on screen: scroll to find ${dropped === 1 ? 'it' : 'them'})` : ''}`,
+          extra: formatFindResults(action.query, nodes),
+        };
       }
       case 'open_app': {
         const info = await d.call('apps.open', { bundleId: pre.bundleId!, timeoutMs: 12_000 });
@@ -591,6 +748,21 @@ export class TaskSession {
     };
     let pre: Awaited<ReturnType<TaskSession['preResolve']>>;
     try {
+      const ids = actionIds(action);
+      const notCurrent = await this.ensureCurrent(ids);
+      if (notCurrent) {
+        report('local', 'failed', notCurrent);
+        return { line, ok: false, detail: notCurrent, changesUi: false };
+      }
+      if (POINTED_KINDS.has(action.kind)) {
+        for (const id of ids) {
+          const hidden = await this.bringIntoView(id);
+          if (hidden) {
+            report('local', 'failed', hidden);
+            return { line, ok: false, detail: hidden, changesUi: true };
+          }
+        }
+      }
       pre = await this.preResolve(action);
     } catch (error) {
       const msg = describeError(error);
@@ -600,6 +772,14 @@ export class TaskSession {
     if (pre.error) {
       report('local', 'failed', pre.error);
       return { line, ok: false, detail: pre.error, changesUi: false };
+    }
+    if (action.kind === 'press' || action.kind === 'context') {
+      const role = this.known.get(action.id)?.role;
+      if (role === 'AXWindow' || role === 'AXApplication' || role === 'AXSheet') {
+        const msg = `#${action.id} is the whole ${role.replace(/^AX/, '').toLowerCase()}; pressing it clicks its middle. Press the control inside it instead`;
+        report('local', 'failed', msg);
+        return { line, ok: false, detail: msg, changesUi: false };
+      }
     }
     if (action.kind === 'set') {
       const role = this.known.get(action.id)?.role;
@@ -969,4 +1149,12 @@ export function describeAction(action: Action, known: Map<number, AXNode>): stri
     case 'fail':
       return action.reason;
   }
+}
+
+/** Element ids an action acts on. */
+function actionIds(action: Action): number[] {
+  if (action.kind === 'drag') return [action.from, action.to];
+  if (action.kind === 'scroll') return action.id != null ? [action.id] : [];
+  if ('id' in action && typeof action.id === 'number' && action.kind !== 'script') return [action.id];
+  return [];
 }

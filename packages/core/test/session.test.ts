@@ -271,3 +271,117 @@ test('a press after another action in the same turn compares against a fresh rea
   assert.equal(driver.front!.window.title, 'Recipes');
   assert.deepEqual(performs(driver).map((p) => [p.id, p.click ?? false]), [[2, false], [1, false], [1, true]]);
 });
+
+test('an id read from the app in front before an app switch is refused, not pressed in the old app', async () => {
+  const driver = mailScene();
+  driver.addApp({
+    info: { pid: 60, bundleId: 'com.apple.finder', name: 'Finder', active: false, hidden: false },
+    window: { title: 'Recents' },
+    nodes: [{ id: 20, role: 'AXRow', label: 'Applications' }],
+  });
+  const pilot = scriptedPilot(['> Open Finder and send\nopen_app "com.apple.finder"\npress #4', 'done "stopped"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'open finder and click applications').run();
+  assert.equal(driver.frontmost, 'com.apple.finder');
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /FAILED: #4 was read from another app, and Finder is in front now/);
+});
+
+test('a target scrolled out of its window is scrolled into view before it is drawn and pressed', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings', frame: [100, 200, 800, 600] },
+    nodes: [
+      { id: 1, role: 'AXRow', label: 'Displays', frame: [110, 120, 200, 24] }, // above the window
+      { id: 2, role: 'AXRow', label: 'Sound', frame: [110, 300, 200, 24] },
+    ],
+    onAction: (node, action) => {
+      if (action === 'ScrollToVisible') node.frame = [110, 220, 200, 24];
+    },
+  });
+  const pilot = scriptedPilot(['> Open Displays\npress #1', 'done "opened"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'open displays settings').run();
+  const performs = driver.calls.filter((c) => c.method === 'ax.perform').map((c) => (c.params as { action?: string }).action ?? 'Press');
+  assert.deepEqual(performs.slice(0, 2), ['ScrollToVisible', 'Press']);
+  const boxes = h.events.filter((e) => e.type === 'overlay.highlight');
+  assert.ok(boxes.length > 0);
+  for (const b of boxes) assert.equal((b as { rect: number[] }).rect[1], 220);
+});
+
+test('pressing a whole window is refused with a hint', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 60, bundleId: 'com.apple.finder', name: 'Finder', active: true, hidden: false },
+    window: { title: 'Recents' },
+    nodes: [{ id: 1, role: 'AXWindow', label: 'Recents' }, { id: 2, role: 'AXRow', label: 'Applications' }],
+  });
+  const pilot = scriptedPilot(['> Press\npress #1', 'done "x"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'click it').run();
+  assert.equal(driver.calls.filter((c) => c.method === 'ax.perform').length, 0);
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /is the whole window/);
+});
+
+test('find leaves out zero-size placeholders and says more are off screen', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings' },
+    nodes: [{ id: 1, role: 'AXRow', label: 'Displays', frame: [0, 1117, 0, 0] }, { id: 2, role: 'AXButton', label: 'Displays help' }],
+  });
+  const pilot = scriptedPilot(['> Find\nfind "Displays"', 'done "x"']);
+  const h = harness(driver, pilot);
+  await new TaskSession(h.deps, 'find displays').run();
+  const fed = pilot.calls[1].messages.at(-1)!.content as string;
+  assert.match(fed, /1 match \(1 more not on screen/);
+  assert.doesNotMatch(fed, /#1 /);
+});
+
+test('when ScrollToVisible is refused, the list holding the row is scrolled toward it', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 70, bundleId: 'com.apple.systempreferences', name: 'System Settings', active: true, hidden: false },
+    window: { title: 'Settings', frame: [100, 200, 800, 600] },
+    nodes: [
+      { id: 5, role: 'AXOutline', label: 'Sidebar', frame: [100, 200, 220, 600] },
+      { id: 1, role: 'AXRow', label: 'Displays', parent: 5, frame: [110, 120, 200, 24] },
+    ],
+    onAction: () => {
+      throw new Error('ScrollToVisible failed: action unsupported');
+    },
+    onScroll: (node, direction, scene) => {
+      if (node.id === 5 && direction === 'up') scene.front!.nodes.find((n) => n.id === 1)!.frame = [110, 260, 200, 24];
+    },
+  });
+  const pilot = scriptedPilot(['> Open Displays\npress #1', 'done "opened"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'open displays settings').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  const scrolls = driver.calls.filter((c) => c.method === 'ax.scroll').map((c) => c.params);
+  assert.deepEqual(scrolls[0], { id: 5, direction: 'up', amount: 3 });
+  const presses = driver.calls.filter((c) => c.method === 'ax.perform' && !(c.params as { action?: string; click?: boolean }).action && !(c.params as { click?: boolean }).click);
+  assert.equal(presses.length, 1);
+  for (const b of h.events.filter((e) => e.type === 'overlay.highlight')) assert.equal((b as { rect: number[] }).rect[1], 260);
+});
+
+test('a row wider than its list is drawn clipped to the list', async () => {
+  const driver = new MockDriver();
+  driver.addApp({
+    info: { pid: 80, bundleId: 'com.apple.finder', name: 'Finder', active: true, hidden: false },
+    window: { title: 'Pictures', frame: [0, 0, 1200, 800] },
+    nodes: [
+      { id: 5, role: 'AXList', label: 'Items View', frame: [200, 100, 465, 600] },
+      { id: 1, role: 'AXRow', label: 'Wallpaper', parent: 5, frame: [200, 150, 1013, 24] },
+    ],
+  });
+  const pilot = scriptedPilot(['> Open it\npress #1', 'done "ok"']);
+  const h = harness(driver, pilot);
+  const outcome = await new TaskSession(h.deps, 'click the wallpaper folder').run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  const box = h.events.find((e) => e.type === 'overlay.highlight') as { rect: number[] } | undefined;
+  assert.deepEqual(box?.rect, [200, 150, 465, 24], JSON.stringify(h.events.filter((e) => e.type.startsWith('overlay') || e.type === 'task.step')));
+  const cursor = h.events.find((e) => e.type === 'overlay.cursor') as { x: number } | undefined;
+  assert.equal(cursor?.x, Math.round(200 + 465 / 2));
+});

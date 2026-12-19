@@ -196,7 +196,7 @@ final class AXTree {
 
     /// Children to walk, honouring visible rows for big lists in viewport mode.
     /// Returns the children and how many were left out.
-    private func children(of el: AXUIElement, role: String, viewportOnly: Bool) -> ([AXUIElement], Int) {
+    private func children(of el: AXUIElement, role: String, viewportOnly: Bool, batched: [AXUIElement]?) -> ([AXUIElement], Int) {
         if viewportOnly, Self.containerRowRoles.contains(role) {
             for attr in [kAXVisibleRowsAttribute, kAXVisibleChildrenAttribute] {
                 let vis = AX.elements(el, attr, max: 300)
@@ -210,6 +210,9 @@ final class AXTree {
                 }
             }
         }
+        if let kids = batched {
+            return (Array(kids.prefix(400)), max(0, kids.count - 400))
+        }
         let r = AX.elements(el, kAXChildrenAttribute, max: 400)
         return (r.items, max(0, r.total - r.items.count))
     }
@@ -222,7 +225,7 @@ final class AXTree {
             return
         }
         walk.visited += 1
-        let info = ElementInfo.read(el)
+        let info = ElementInfo.read(el, children: true)
         if info.invalid { return }
         if info.timedOut {
             walk.timeouts += 1
@@ -261,15 +264,15 @@ final class AXTree {
         }
 
         if rawDepth >= walk.maxDepth {
-            var c: CFIndex = 0
-            if AXUIElementGetAttributeValueCount(el, kAXChildrenAttribute as CFString, &c) == .success, c > 0 {
+            let c = info.children?.count ?? 0
+            if c > 0 {
                 walk.truncated = true
                 walk.addMore(c, to: myIndex)
             }
             return
         }
 
-        let (kids, omitted) = children(of: el, role: role, viewportOnly: walk.viewport != nil)
+        let (kids, omitted) = children(of: el, role: role, viewportOnly: walk.viewport != nil, batched: info.children)
         walk.addMore(omitted, to: myIndex)
         let isRowContainer = Self.containerRowRoles.contains(role)
         let childPath = ancestorRoles + [role]
@@ -323,7 +326,7 @@ final class AXTree {
         while let (el, path, parent, depth) = stack.popLast() {
             if visited >= maxVisited || CFAbsoluteTimeGetCurrent() > deadline { break }
             visited += 1
-            let info = ElementInfo.read(el)
+            let info = ElementInfo.read(el, children: true)
             if info.invalid { continue }
             if info.timedOut {
                 timeouts += 1
@@ -352,7 +355,7 @@ final class AXTree {
                 }
             }
             if depth >= 60 { continue }
-            let kids = AX.elements(el, kAXChildrenAttribute, max: 600).items
+            let kids = (info.children ?? []).prefix(600)
             let childPath = path + [info.role]
             for k in kids.reversed() { stack.append((k, childPath, el, depth + 1)) }
         }
