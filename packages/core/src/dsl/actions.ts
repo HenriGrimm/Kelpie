@@ -48,6 +48,8 @@ export const ACTION_VERBS: ReadonlySet<string> = new Set([
 export interface Turn {
   note: string | null;
   actions: Action[];
+  /** Action lines past the per-turn limit, not run (the pilot is told). */
+  dropped?: string[];
 }
 
 export class ParseError extends Error {
@@ -369,7 +371,7 @@ export function actionFromCall(verbRaw: string, args: Args): string | null {
     case 'find':
       return (s => (s ? `find ${s}` : null))(str('query', 'text'));
     case 'open_app':
-      return (s => (s ? `open_app ${s}` : null))(str('app', 'name', 'application', 'bundle_id'));
+      return (s => (s ? `open_app ${s}` : null))(str('app', 'name', 'application', 'bundle_id', 'target'));
     case 'open_url':
       return (s => (s ? `open_url ${s}` : null))(str('url', 'href', 'link'));
     case 'shortcut':
@@ -389,6 +391,11 @@ export function actionFromCall(verbRaw: string, args: Args): string | null {
     default:
       return null; // select, script: too easy to get wrong from guessed argument names
   }
+}
+
+/** A tool-call argument as text: models write line breaks there as \\n. */
+function unescapeArg(v: string): string {
+  return v.replace(/\\(["\\nt])/g, (_, c: string) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
 }
 
 /** A tool name as a Kelpie verb: as it is, or without a made-up prefix ("mac_press", "computer_open_app"). */
@@ -431,12 +438,27 @@ function callFromJson(obj: unknown): string | null {
 export function rewriteStructured(text: string): string {
   let out = text;
   if (/<function[=\s>]|<tool_call>/i.test(out)) {
+    // Arguments inside the tag: <function=open_app name="Mail">, <function=press #50 />.
+    out = out.replace(/<function=([a-z_]+)\s+([^>]*?)\/?>(?:\s*<\/function>)?/gi, (whole, rawVerb: string, inner: string) => {
+      const verb = toolVerb(rawVerb);
+      if (!verb) return whole;
+      const args: Args = {};
+      for (const m of inner.matchAll(/([a-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"/gi)) args[m[1]] = unescapeArg(m[2]);
+      const bare = inner.replace(/([a-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"/gi, '').trim();
+      const asLine = bare ? tryParseAction(`${verb} ${bare}`) : null;
+      if (asLine) return `\n${formatAction(asLine)}\n`;
+      if (bare && !Object.keys(args).length) args._ = bare;
+      const line = actionFromCall(verb, args);
+      return line ? `\n${line}\n` : whole;
+    });
     out = out.replace(/<function=([a-z_]+)>([\s\S]*?)<\/function>/gi, (whole, rawVerb: string, body: string) => {
       const verb = toolVerb(rawVerb);
       if (!verb) return whole;
       const args: Args = {};
       const params = [...body.matchAll(/<parameter=([a-z_]+)>([\s\S]*?)<\/parameter>/gi)];
-      for (const m of params) args[m[1]] = m[2].trim();
+      for (const m of params) args[m[1]] = unescapeArg(m[2].trim());
+      // A parameter naming the tool itself ("action": "open_app") is not an argument.
+      for (const [k, v] of Object.entries(args)) if ((k === 'action' || k === 'tool') && toolVerb(String(v)) === verb) delete args[k];
       if (!params.length) {
         // Broken tags ("<parameter=Mail</parameter>", a stray "</parameter>"): keep only the text.
         const bare = body.replace(/<parameter=([^<>]*)<\/parameter>/gi, '$1').replace(/<\/?parameter[^>]*>/gi, '').trim();
@@ -448,7 +470,8 @@ export function rewriteStructured(text: string): string {
       const line = actionFromCall(verb, args);
       return line ? `\n${line}\n` : whole;
     });
-    out = out.replace(/<\/?tool_calls?>/gi, '\n');
+    // Leftover tags: <tool_call>, a </function> with no opening, …
+    out = out.replace(/<\/?(tool_calls?|function)>/gi, '\n');
   }
   if (/\{[\s\S]*"\s*:/.test(out)) {
     out = out.replace(/\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g, (whole) => {
@@ -537,7 +560,7 @@ function joinOpenStrings(lines: string[]): string[] {
 
 /** An action written at the end of the note line ("> Checking Mail… open_app "Mail""), or null. */
 function actionInNote(note: string): { note: string; action: Action } | null {
-  for (const m of note.matchAll(/(?:^|\s)([a-z_]+) (?=["#])/g)) {
+  for (const m of note.matchAll(/(?:^|[\s.:;!?…,)])([a-z_]+) (?=["#])/g)) {
     if (!ACTION_VERBS.has(m[1])) continue;
     const at = m.index! + m[0].indexOf(m[1]);
     const action = tryParseAction(note.slice(at));
@@ -551,6 +574,7 @@ export function parseTurn(raw: string): Turn {
   let note: string | null = null;
   let seenNote = false;
   const actions: Action[] = [];
+  const dropped: string[] = [];
   for (const rawLine of joinOpenStrings(text.split('\n'))) {
     let line = rawLine.trim();
     if (!line || line.startsWith('```')) continue;
@@ -572,6 +596,11 @@ export function parseTurn(raw: string): Turn {
     // Prose around the actions ("Sure, I'll open Safari:"). A line that starts with an action
     // verb, in any case, still has to parse, so a garbled action is a format error, not skipped.
     if (!startsWithVerb(line)) continue;
+    if (actions.length >= MAX_ACTIONS_PER_TURN) {
+      // Past the limit: not run, but the pilot hears which, so it doesn't think they happened.
+      if (!PROSE_VERBS.has(/^[a-z_]+/i.exec(line)![0].toLowerCase())) dropped.push(line);
+      continue;
+    }
     let action: Action;
     try {
       action = parseAction(line);
@@ -582,7 +611,6 @@ export function parseTurn(raw: string): Turn {
     }
     actions.push(action);
     if (TERMINAL_KINDS.has(actions[actions.length - 1].kind)) break;
-    if (actions.length >= MAX_ACTIONS_PER_TURN) break;
   }
   // Small models sometimes write their first action as the note ("> press #50").
   // It is what they meant to do first, so run it rather than drop it.
@@ -597,20 +625,25 @@ export function parseTurn(raw: string): Turn {
       note = null;
       if (TERMINAL_KINDS.has(noteAction.kind)) return { note, actions: [noteAction] };
       actions.unshift(noteAction);
-      if (actions.length > MAX_ACTIONS_PER_TURN) actions.length = MAX_ACTIONS_PER_TURN;
     }
   }
-  if (!actions.length && note) {
+  // An action stuck to the end of the note ("> Checking.find "Groceries""): it was meant to run first.
+  if (note) {
     const found = actionInNote(note);
     if (found) {
       note = found.note || null;
-      actions.push(found.action);
+      if (TERMINAL_KINDS.has(found.action.kind)) {
+        if (!actions.length) actions.push(found.action);
+      } else {
+        actions.unshift(found.action);
+      }
     }
   }
+  if (actions.length > MAX_ACTIONS_PER_TURN) dropped.unshift(...actions.splice(MAX_ACTIONS_PER_TURN).map(formatAction));
   if (!actions.length) throw new ParseError('no actions in reply', text.slice(0, 200));
   // done/ask/fail must come on their own turn, after the pilot has seen the result.
   if (actions.length > 1 && TERMINAL_KINDS.has(actions[actions.length - 1].kind)) actions.pop();
-  return { note, actions };
+  return dropped.length ? { note, actions, dropped } : { note, actions };
 }
 
 function tryParseAction(line: string): Action | null {

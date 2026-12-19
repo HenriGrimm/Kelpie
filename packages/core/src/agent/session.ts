@@ -18,7 +18,7 @@ import type {
   TaskPhase,
 } from '@kelpie/protocol';
 import { DriverError, type Driver } from '@kelpie/driver-client';
-import { actionGrammar, formatAction, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
+import { actionGrammar, formatAction, MAX_ACTIONS_PER_TURN, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
 import { newChatSession, type ChatMessage, type ChatResponse } from '../models/chat.ts';
 import type { Profile } from '../models/profiles.ts';
 import { compactObservation, diffObservation, formatFindResults, sameObservation, type DiffResult } from '../observe/observe.ts';
@@ -1134,6 +1134,7 @@ export class TaskSession {
           const hit = snap.nodes.find((n) => typeof n.value === 'string' && n.value.replace(/\n/g, ' ').includes(needle));
           if (hit) extras.push(`Your typed text is now in #${hit.id} ${hit.role.replace(/^AX/, '').toLowerCase()} "${hit.label ?? ''}"${hit.value === a.text ? '' : ` (it now reads ${JSON.stringify(String(hit.value).slice(0, 80))})`}.`);
         }
+        if (turn.dropped?.length) extras.push(`Not run: at most ${MAX_ACTIONS_PER_TURN} actions run per turn, so these did not happen: ${turn.dropped.join(' | ')}`);
         const steer = this.takeSteers();
         if (steer) extras.unshift(steer);
         if (noChange >= 2) extras.push('Your last actions changed nothing visible. Try a different approach.');

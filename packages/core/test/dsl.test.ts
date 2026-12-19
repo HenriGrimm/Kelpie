@@ -177,3 +177,30 @@ describe('lenient reading of what models actually wrote (live run, 2026-12-19)',
     assert.throws(() => parseTurn('> x\nset #5'), ParseError);
   });
 });
+
+describe('third live run (2026-12-19)', () => {
+  it('says which actions past the limit did not run', () => {
+    const t = parseTurn('> compose\nopen_app "Mail"\nwait 500\nkey cmd+n\nwait 500\nset #60 "dana@example.com"\nset #61 "Running late"\ndone "sent"');
+    assert.equal(t.actions.length, 4);
+    assert.deepEqual(t.dropped, ['set #60 "dana@example.com"', 'set #61 "Running late"']);
+    assert.equal(parseTurn('> x\npress #1').dropped, undefined);
+  });
+
+  it('runs an action stuck to the note even when others follow', () => {
+    const t = parseTurn('> Creating a Groceries note with three items.press #80\nwait 500');
+    assert.deepEqual(t.actions, [{ kind: 'press', id: 80 }, { kind: 'wait', ms: 500 }]);
+    assert.equal(t.note, 'Creating a Groceries note with three items.');
+    assert.deepEqual(parseTurn('> Typing the note.type "Groceries\\neggs"').actions, [{ kind: 'type', text: 'Groceries\neggs' }]);
+    assert.deepEqual(parseTurn('> I need you to open one manually.ask "Press Command-N, then tell me."').actions, [{ kind: 'ask', question: 'Press Command-N, then tell me.' }]);
+  });
+
+  it('reads more MiMo tool-call shapes', () => {
+    const one = (r: string) => parseTurn(r).actions;
+    assert.deepEqual(one('<tool_call><function=open_app><parameter=target>Mail</parameter><parameter=action>open_app</parameter></function></tool_call>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=open_app name="Mail"></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=open_app name="Mail" /></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=press #50 /></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('Creating a new note first.<tool_call>> press #80</function>'), [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(one('<function=type><parameter=text>Groceries\\neggs\\nmilk</parameter></function>'), [{ kind: 'type', text: 'Groceries\neggs\nmilk' }]);
+  });
+});
