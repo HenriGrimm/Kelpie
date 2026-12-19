@@ -59,8 +59,6 @@ instead of on every turn. Not built yet.
   reused in always mode, since the screenshot differs between the two calls.
 - The first full run's cleanup could leave leftovers that pass TextEdit, Finder
   and web-form tries falsely; those three were rerun after fixing cleanup, and
-  the tables use the rerun. The cleanup fixes are in Henri's local worktree
-  (`~/Development/Kelpie-screen`, `eval/results/live/harness-fixes.diff`), not
-  yet in this branch.
+  the tables use the rerun. Those cleanup fixes are in `eval/live/run.ts`.
 - Run with `KELPIE_LLAMA_DIR` pointing at Kelpie.app's bundled llama.cpp and a
   scratch `KELPIE_DATA_DIR`.
