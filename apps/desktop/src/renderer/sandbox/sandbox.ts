@@ -8,13 +8,14 @@
 import './sandbox.css';
 
 import { $, isCloseShortcut, kelpie } from '../shared/bridge.ts';
+import { t } from '../../shared/i18n.ts';
 
 const form = $('#form') as HTMLFormElement;
 const box = $('#box') as HTMLInputElement;
 const out = $('#out');
 const loud = $('#loud') as HTMLInputElement;
 
-out.textContent = 'Waiting for Kelpie…';
+out.textContent = t('Waiting for Kelpie…');
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -22,10 +23,10 @@ form.addEventListener('submit', (e) => {
   const ok = text.toLowerCase().replace(/[.!]+$/, '') === 'hello';
   if (ok) {
     out.className = 'out ok';
-    out.textContent = loud.checked ? '✓ HELLO! You did it.' : '✓ Kelpie typed “hello” and pressed the blue button.';
+    out.textContent = loud.checked ? t('✓ HELLO! You did it.') : t('✓ Kelpie typed “hello” and pressed the blue button.');
   } else {
     out.className = 'out';
-    out.textContent = text ? `The box says “${text}”. Try “hello”.` : 'The box is empty. Try typing “hello” first.';
+    out.textContent = text ? t('The box says “{0}”. Try “hello”.', text) : t('The box is empty. Try typing “hello” first.');
   }
   kelpie.send({ type: 'sandbox.result', ok });
 });
@@ -33,7 +34,7 @@ form.addEventListener('submit', (e) => {
 $('#clear').addEventListener('click', () => {
   box.value = '';
   out.className = 'out';
-  out.textContent = 'Cleared.';
+  out.textContent = t('Cleared.');
 });
 
 $('#shuffle').addEventListener('click', () => {

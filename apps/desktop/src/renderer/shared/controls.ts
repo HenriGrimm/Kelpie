@@ -8,6 +8,7 @@ import { comboFromEvent, formatCombo, modifierGlyphs, speakCombo, validateCombo 
 import type { RunningApp } from '../../shared/ipc.ts';
 import { appNameFromBundleId } from '../../shared/humanize.ts';
 import { h, kelpie } from './bridge.ts';
+import { t } from '../../shared/i18n.ts';
 
 let idSeq = 0;
 export function uid(prefix = 'k'): string {
@@ -91,7 +92,7 @@ export function hotkeyField(opts: { label: string; hint?: string; value: string;
     recording = true;
     err.textContent = '';
     btn.classList.add('rec');
-    show('Type a shortcut…', true);
+    show(t('Type a shortcut…'), true);
     btn.setAttribute('aria-label', `${opts.label}: recording. Press the new shortcut, or Escape to cancel.`);
   });
   btn.addEventListener('blur', () => {
@@ -120,7 +121,7 @@ export function hotkeyField(opts: { label: string; hint?: string; value: string;
       return;
     }
     if (opts.conflictsWith?.().includes(combo)) {
-      err.textContent = `${formatCombo(combo)} is already used by another Kelpie shortcut.`;
+      err.textContent = t('{0} is already used by another Kelpie shortcut.', formatCombo(combo));
       return;
     }
     value = combo;
@@ -129,7 +130,7 @@ export function hotkeyField(opts: { label: string; hint?: string; value: string;
     opts.onChange(combo);
   });
   btn.addEventListener('keyup', (e) => {
-    if (recording && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && btn.textContent?.endsWith('…')) show('Type a shortcut…', true);
+    if (recording && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && btn.textContent?.endsWith('…')) show(t('Type a shortcut…'), true);
   });
   const el = h(
     'div.row',
@@ -151,13 +152,13 @@ export function hotkeyField(opts: { label: string; hint?: string; value: string;
 export function denyList(opts: { value: string[]; onChange: (ids: string[]) => void }): { el: HTMLElement; set: (ids: string[]) => void } {
   let ids = [...opts.value];
   let names = new Map<string, RunningApp>();
-  const list = h('ul.deny', { 'aria-label': 'Apps Kelpie won’t touch' });
+  const list = h('ul.deny', { 'aria-label': t('Apps Kelpie won’t touch') });
   const picker = h('div.picker', { hidden: true });
-  const addBtn = h('button.btn', { type: 'button', 'aria-expanded': 'false' }, '+ Add an app…') as HTMLButtonElement;
+  const addBtn = h('button.btn', { type: 'button', 'aria-expanded': 'false' }, t('+ Add an app…')) as HTMLButtonElement;
 
   const draw = () => {
     list.replaceChildren();
-    if (ids.length === 0) list.append(h('li.empty', null, 'No apps. Kelpie can work in any app except password managers and system security panes, which are always off limits.'));
+    if (ids.length === 0) list.append(h('li.empty', null, t('No apps. Kelpie can work in any app except password managers and system security panes, which are always off limits.')));
     for (const id of ids) {
       const app = names.get(id);
       list.append(
@@ -171,14 +172,14 @@ export function denyList(opts: { value: string[]; onChange: (ids: string[]) => v
             'button.btn.ghost.rm',
             {
               type: 'button',
-              'aria-label': `Remove ${app?.name ?? id}`,
+              'aria-label': t('Remove {0}', app?.name ?? id),
               onclick: () => {
                 ids = ids.filter((x) => x !== id);
                 draw();
                 opts.onChange(ids);
               },
             },
-            'Remove',
+            t('Remove'),
           ),
         ),
       );
@@ -190,7 +191,7 @@ export function denyList(opts: { value: string[]; onChange: (ids: string[]) => v
     picker.hidden = !open;
     addBtn.setAttribute('aria-expanded', String(open));
     if (!open) return;
-    picker.replaceChildren(h('div.hint', null, 'Looking at running apps…'));
+    picker.replaceChildren(h('div.hint', null, t('Looking at running apps…')));
     const apps = await kelpie.invoke({ type: 'apps.running' });
     for (const a of apps) names.set(a.bundleId, a);
     const available = apps.filter((a) => !ids.includes(a.bundleId));
@@ -214,7 +215,7 @@ export function denyList(opts: { value: string[]; onChange: (ids: string[]) => v
               h('span', null, a.name),
             ),
           )
-        : [h('div.hint', null, 'Every running app is already on the list.')]),
+        : [h('div.hint', null, t('Every running app is already on the list.'))]),
     );
     (picker.querySelector('button') as HTMLButtonElement | null)?.focus();
   };

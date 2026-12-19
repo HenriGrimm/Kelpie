@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, type Settings } from '@kelpie/protocol';
+import { DEFAULT_SETTINGS, languageInfo, type Settings } from '@kelpie/protocol';
 import type { AuditEntry } from './agent/session.ts';
 
 function writeAtomic(file: string, data: string, mode = 0o600): void {
@@ -32,6 +32,9 @@ export class SettingsStore {
     } catch {
       // first run or unreadable: defaults
     }
+    // Set up before Kelpie spoke other languages: it has been listening in
+    // English, so keep that rather than switch (and download) on update.
+    if (stored.onboarded === true && stored.language === undefined) stored.language = 'en';
     this.value = sanitize({ ...DEFAULT_SETTINGS, ...stored });
   }
 
@@ -76,6 +79,7 @@ function sanitize(s: Settings): Settings {
     auditRetentionDays: Math.min(365, Math.max(1, Number(s.auditRetentionDays) || 30)),
     alwaysListening: typeof s.alwaysListening === 'boolean' ? s.alwaysListening : true,
     wakeWord: cleanWakeWord(s.wakeWord),
+    language: s.language === 'auto' || languageInfo(s.language) ? s.language : 'auto',
   };
 }
 

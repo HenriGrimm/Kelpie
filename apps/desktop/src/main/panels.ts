@@ -7,6 +7,7 @@ import { app, BrowserWindow, nativeTheme, screen, type BrowserWindowConstructorO
 
 import type { Push } from '../shared/ipc.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
+import { t } from '../shared/i18n.ts';
 
 /**
  * Windows has no vibrancy behind a hidden title bar: a normal framed window
@@ -54,7 +55,7 @@ export class Panels {
               backgroundColor: '#00000000',
               transparent: true,
             }),
-        title: 'Welcome to Kelpie',
+        title: t('Welcome to Kelpie'),
       });
       win.on('closed', () => {
         this.onboarding = null;
@@ -92,7 +93,7 @@ export class Panels {
               backgroundColor: '#00000000',
               transparent: true,
             }),
-        title: 'Kelpie Settings',
+        title: t('Kelpie Settings'),
       });
       win.on('closed', () => {
         this.settings = null;
@@ -129,7 +130,7 @@ export class Panels {
       fullscreenable: false,
       maximizable: false,
       minimizable: true,
-      title: 'Kelpie Practice',
+      title: t('Kelpie Practice'),
       backgroundColor: '#00000000',
     });
     win.on('closed', () => {

@@ -11,6 +11,10 @@ export type HostMessage =
       op: 'init';
       threads: number;
       dictationDir: string;
+      /** Default 'transducer' (Parakeet). */
+      dictationKind?: 'transducer' | 'dolphin' | 'qwen3';
+      /** Qwen3-ASR language hint ("Japanese"). */
+      asrLanguage?: string;
       vadPath: string;
       hotwordsScore: number;
       maxActivePaths: number;

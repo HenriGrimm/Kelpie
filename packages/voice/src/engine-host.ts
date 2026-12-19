@@ -68,13 +68,19 @@ export interface CreateVoiceEngineOptions {
   readyTimeoutMs?: number;
   /** System voice options (voice name, rate). */
   speech?: Omit<SpeakerOptions, 'spawn'>;
+  /** The language spoken (BCP 47); the system voice speaks it. */
+  language?: string;
   /** Test hook. */
   spawn?: (entry: string, options: ForkOptions) => ChildProcess;
 }
 
-/** Threads for recognition: enough to be quick, few enough to leave the pilot model its cores. */
-export function engineThreadCount(cores = os.availableParallelism?.() ?? os.cpus().length): number {
-  return Math.min(4, Math.max(2, Math.floor(cores / 4)));
+/**
+ * Threads for recognition: enough to be quick, few enough to leave the pilot
+ * model its cores. Qwen3-ASR's decoder writes one token at a time, so it gets
+ * up to half the cores (4 on an 8-core Mac; ~30% faster than 2).
+ */
+export function engineThreadCount(cores = os.availableParallelism?.() ?? os.cpus().length, kind?: VoiceModelPaths['dictationKind']): number {
+  return Math.min(4, Math.max(2, Math.floor(cores / (kind === 'qwen3' ? 2 : 4))));
 }
 
 /** ./engine/child.ts next to this module. */
@@ -160,7 +166,7 @@ export class VoiceEngineHost implements VoiceEngine {
     this.models = { ...options.models };
     this.entry = options.childEntry ?? defaultChildEntry();
     this.execPath = options.execPath ?? process.execPath;
-    this.threads = options.threads ?? engineThreadCount();
+    this.threads = options.threads ?? engineThreadCount(undefined, this.models.dictationKind);
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     // 1.5: at 3 the 0.6B model hears app names in keyboard clicks and chatter
     // (eval/stt/bench.ts), which an always-on mic turns into phantom commands.
@@ -170,7 +176,7 @@ export class VoiceEngineHost implements VoiceEngine {
     this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.log = options.log ?? (() => {});
     this.spawnChild = options.spawn ?? ((entry, forkOptions) => fork(entry, [], forkOptions));
-    this.speaker = new SystemSpeaker(options.speech);
+    this.speaker = new SystemSpeaker({ ...options.speech, ...(options.language ? { language: options.language } : {}) });
   }
 
   /** True while a child process is alive. */
@@ -227,6 +233,11 @@ export class VoiceEngineHost implements VoiceEngine {
 
   stopSpeaking(): void {
     this.speaker.stop();
+  }
+
+  /** Speak this language from now on. */
+  setLanguage(code: string): void {
+    this.speaker.setLanguage(code);
   }
 
   setSpeakerModel(path: string): void {
@@ -366,6 +377,8 @@ export class VoiceEngineHost implements VoiceEngine {
         op: 'init',
         threads: this.threads,
         dictationDir: this.models.dictationDir,
+        ...(this.models.dictationKind && this.models.dictationKind !== 'transducer' ? { dictationKind: this.models.dictationKind } : {}),
+        ...(this.models.asrLanguage ? { asrLanguage: this.models.asrLanguage } : {}),
         vadPath: this.models.vadPath,
         hotwordsScore: this.hotwordsScore,
         maxActivePaths: this.maxActivePaths,

@@ -17,6 +17,7 @@ import type { CoreCommand, CoreEvent } from '@kelpie/protocol';
 
 import type { CoreLink, CoreLinkStatus } from './core-link.ts';
 import { scoped } from './log.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('core');
 
@@ -160,7 +161,10 @@ export class CoreHost implements CoreLink {
       this.setStatus({
         state: 'failed',
         attempt: this.attempt,
-        detail: `Kelpie’s engine crashed ${this.crashes.length} times in a few minutes. Open the logs, then restart it from ${process.platform === 'win32' ? 'Kelpie’s icon in the notification area' : 'the menu bar'}.`,
+        detail:
+          process.platform === 'win32'
+            ? t('Kelpie’s engine crashed {0} times in a few minutes. Open the logs, then restart it from Kelpie’s icon in the notification area.', this.crashes.length)
+            : t('Kelpie’s engine crashed {0} times in a few minutes. Open the logs, then restart it from the menu bar.', this.crashes.length),
       });
       return;
     }
@@ -169,7 +173,7 @@ export class CoreHost implements CoreLink {
       state: 'restarting',
       attempt: this.attempt,
       nextRetryAt: now + delay,
-      detail: `Kelpie’s engine stopped (code ${code}). Restarting…`,
+      detail: t('Kelpie’s engine stopped (code {0}). Restarting…', code),
     });
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
