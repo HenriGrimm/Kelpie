@@ -10,9 +10,10 @@
 #
 # Jobs: `version` decides; `mac` builds a Developer ID signed, notarized and stapled
 # Kelpie.app (zip + DMG) with latest-mac.yml, the self-update feed entry; `windows`
-# builds the NSIS installer and portable zip (not Authenticode signed yet) and installs
-# and launches it once; `publish` waits for both, attaches every file to the release
-# and, with PUBLISH true, publishes it. Publishing is what ships the Mac update.
+# builds the NSIS installer (not Authenticode signed yet) with latest.yml, its self-update
+# feed entry, and the portable zip, and installs and launches it once; `publish` waits for
+# both, attaches every file to the release and, with PUBLISH true, publishes it.
+# Publishing is what ships the Mac and Windows updates.
 # See docs/RELEASING.md.
 name: Release
 
@@ -34,8 +35,8 @@ concurrency:
 
 env:
   NODE_VERSION: '24'
-  # true: publish the release once both platforms are attached (installed Macs then
-  # update within about 4 hours). false: leave a draft to review and publish by hand.
+  # true: publish the release once both platforms are attached (installed Macs and PCs
+  # then update within about 4 hours). false: leave a draft to review and publish by hand.
   PUBLISH: 'true'
 
 jobs:
@@ -428,6 +429,22 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
 
+      # electron-updater on Windows downloads the installer latest.yml names and checks
+      # its sha512, so the feed must describe exactly the installer being released.
+      - name: Check the update feed
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          setup="release/Kelpie-Setup-${VERSION}-x64.exe"
+          feed="release/latest.yml"
+          [ -f "$feed" ] || { echo "::error title=Update feed missing::$feed was not written"; ls release; exit 1; }
+          expected="$(node -e "process.stdout.write(require('node:crypto').createHash('sha512').update(require('node:fs').readFileSync(process.argv[1])).digest('base64'))" "$setup")"
+          grep -qF "sha512: '${expected}'" "$feed" || { echo "::error title=Update feed mismatch::latest.yml does not carry the sha512 of ${setup}"; exit 1; }
+          grep -qF "version: '${VERSION}'" "$feed" || { echo "::error title=Update feed mismatch::latest.yml does not say version ${VERSION}"; exit 1; }
+          grep -qF "path: 'Kelpie-Setup-${VERSION}-x64.exe'" "$feed" || { echo "::error title=Update feed mismatch::latest.yml names another file"; exit 1; }
+          cat "$feed"
+
       - name: Upload the launch logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -444,6 +461,7 @@ jobs:
           path: |
             release/Kelpie-Setup-*-x64.exe
             release/Kelpie-*-win-x64.zip
+            release/latest.yml
           if-no-files-found: error
           retention-days: 14
 
@@ -481,6 +499,7 @@ jobs:
             "Kelpie-${VERSION}-arm64.zip"
             latest-mac.yml
             "Kelpie-Setup-${VERSION}-x64.exe"
+            latest.yml
             "Kelpie-${VERSION}-win-x64.zip"
           )
           for f in "${files[@]}"; do
@@ -490,7 +509,8 @@ jobs:
           cat SHA256SUMS.txt
 
       # The release is filled as a draft first and published last, so the Mac updater
-      # never sees a release without latest-mac.yml and the zip it describes.
+      # never sees a release without latest-mac.yml and the zip it describes (nor the
+      # Windows updater latest.yml and its installer).
       - name: Create or update the release
         id: release
         env:
@@ -505,6 +525,7 @@ jobs:
             "Kelpie-${VERSION}-arm64.zip"
             latest-mac.yml
             "Kelpie-Setup-${VERSION}-x64.exe"
+            latest.yml
             "Kelpie-${VERSION}-win-x64.zip"
             SHA256SUMS.txt
           )

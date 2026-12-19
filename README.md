@@ -130,7 +130,7 @@ The Mac app is signed and notarized, and **updates itself** from GitHub releases
 3. Setup downloads the right model for your PC.
 
 > [!WARNING]
-> The Windows build isn't code-signed yet, so SmartScreen says *"Windows protected your PC"*. Choose **More info › Run anyway**. Windows copies don't update themselves yet.
+> The Windows build isn't code-signed yet, so SmartScreen says *"Windows protected your PC"*. Choose **More info › Run anyway**. Once installed, Kelpie updates itself on Windows as it does on the Mac (the portable zip doesn't).
 
 </td>
 </tr>

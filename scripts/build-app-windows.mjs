@@ -6,7 +6,8 @@
  *
  * Output (release/):
  *   Kelpie-Setup-<version>-x64.exe   one-click, per-user installer: %LOCALAPPDATA%\Programs\Kelpie, no admin
- *   Kelpie-<version>-win-x64.zip     the same app, unpacked (portable)
+ *   latest.yml                       the self-update feed entry for that installer (version, sha512, size)
+ *   Kelpie-<version>-win-x64.zip     the same app, unpacked (portable; doesn't update itself)
  *   win-unpacked/                    the app folder both are made from
  *
  * Layout inside the app (asar off, as on macOS; see build-app.mjs):
@@ -24,9 +25,13 @@
  *
  * Not signed yet: there is no Authenticode certificate, so SmartScreen warns
  * ("Windows protected your PC" → More info → Run anyway) and Defender may look
- * harder at the unsigned PEs. See docs/research/windows-port.md §2.4. Auto-update
- * is off on Windows (apps/desktop/src/main/updater-core.ts), so no update feed is
- * written.
+ * harder at the unsigned PEs. See docs/research/windows-port.md §2.4.
+ *
+ * Self-update: resources\app-update.yml goes into the app, and latest.yml is written
+ * next to the installer. An installed Kelpie downloads the newer installer named in
+ * latest.yml, checks its sha512, and runs it silently over itself
+ * (apps/desktop/src/main/updater.ts). Without a certificate there is no publisher
+ * check, so the feed and the installer must come from the same GitHub release.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -34,6 +39,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+
+import { appUpdateYml, writeLatestWindowsYml } from './update-feed.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP_DIR = path.join(ROOT, 'apps', 'desktop');
@@ -350,6 +357,10 @@ async function afterPack(context) {
 
   copyLlama(path.join(resources, 'llama'));
 
+  // electron-updater reads its cache folder name here (the feed itself is set in code).
+  fs.writeFileSync(path.join(resources, 'app-update.yml'), appUpdateYml());
+  included.push('resources/app-update.yml');
+
   for (const [name, from] of [
     ['voice', path.join(ROOT, 'packages', 'voice', 'resources')],
     ['profiles', path.join(ROOT, 'profiles')],
@@ -411,7 +422,7 @@ async function pack(version) {
     buildDependenciesFromSource: false,
     electronLanguages: ['en-US'],
     afterPack,
-    // No update feed on Windows yet (auto-update is off there).
+    // The update feed (latest.yml) is written by this script after packaging, as on macOS.
     publish: null,
     win: {
       target: targets,
@@ -442,7 +453,13 @@ async function pack(version) {
   if (!fs.existsSync(path.join(appDir, 'Kelpie.exe'))) throw new Error(`expected ${path.join(appDir, 'Kelpie.exe')} after packaging`);
   const installer = path.join(RELEASE, `Kelpie-Setup-${version}-x64.exe`);
   const zip = path.join(RELEASE, `Kelpie-${version}-win-x64.zip`);
-  return { appDir, installer: fs.existsSync(installer) ? installer : null, zip: fs.existsSync(zip) ? zip : null };
+  let feed = null;
+  if (fs.existsSync(installer)) {
+    // The update feed entry for exactly this installer (electron-updater checks the sha512).
+    feed = writeLatestWindowsYml(installer, version);
+    note(`${path.relative(ROOT, feed)}`);
+  }
+  return { appDir, installer: fs.existsSync(installer) ? installer : null, zip: fs.existsSync(zip) ? zip : null, feed };
 }
 
 // ---------------------------------------------------------------------------
@@ -451,10 +468,10 @@ async function pack(version) {
 function verify(appDir) {
   step('Verifying');
   let ok = true;
-  for (const rel of ['Kelpie.exe', 'resources/app/dist/main.js', 'resources/app/dist/core.js', 'resources/driver/kelpie-driver.exe', 'resources/profiles', 'resources/voice', 'resources/llama/llama-server.exe']) {
+  for (const rel of ['Kelpie.exe', 'resources/app/dist/main.js', 'resources/app/dist/core.js', 'resources/driver/kelpie-driver.exe', 'resources/app-update.yml', 'resources/profiles', 'resources/voice', 'resources/llama/llama-server.exe']) {
     const present = fs.existsSync(path.join(appDir, rel));
     note(`${present ? 'ok     ' : 'MISSING'} ${rel}`);
-    if (!present && (rel === 'Kelpie.exe' || rel === 'resources/app/dist/main.js' || rel === 'resources/driver/kelpie-driver.exe')) ok = false;
+    if (!present && (rel === 'Kelpie.exe' || rel === 'resources/app/dist/main.js' || rel === 'resources/driver/kelpie-driver.exe' || rel === 'resources/app-update.yml')) ok = false;
   }
   const llama = path.join(appDir, 'resources', 'llama', 'llama-server.exe');
   if (fs.existsSync(llama)) {
@@ -477,19 +494,20 @@ async function main() {
   step('KelpieDriver for Windows');
   ensureDriver();
   const version = await stage();
-  const { appDir, installer, zip } = await pack(version);
+  const { appDir, installer, zip, feed } = await pack(version);
   const ok = verify(appDir);
 
   step('Done');
   note(`app: ${appDir}`);
   if (installer) note(`installer: ${installer} (${mb(installer)})`);
   else warn('no installer was written');
+  if (feed) note(`update feed: ${feed}`);
   if (zip) note(`zip: ${zip} (${mb(zip)})`);
   note('signed: no (no Authenticode certificate yet; SmartScreen will warn)');
   note(`included: ${included.join('; ')}`);
   if (warnings.length) note(`warnings:\n    - ${warnings.join('\n    - ')}`);
   note(`took ${((Date.now() - started) / 1000).toFixed(0)} s`);
-  if (!ok || !installer) process.exit(1);
+  if (!ok || !installer || !feed) process.exit(1);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

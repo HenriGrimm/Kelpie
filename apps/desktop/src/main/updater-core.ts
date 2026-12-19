@@ -95,8 +95,20 @@ export function isReleaseSigned(codesignOutput: string): boolean {
   return /Authority=Developer ID Application/i.test(codesignOutput) && new RegExp(`^TeamIdentifier=${RELEASE_TEAM_ID}$`, 'm').test(codesignOutput);
 }
 
-export function updateSupport(opts: { packaged: boolean; platform: string; execPath: string; codesignOutput: () => string }): UpdateUnsupportedReason | null {
+/**
+ * Windows: only a copy the NSIS installer put in place can update itself (the
+ * update is the next installer, run silently over it). The installer writes
+ * its uninstaller next to Kelpie.exe; the portable zip has none.
+ */
+export const WINDOWS_UNINSTALLER = 'Uninstall Kelpie.exe';
+
+export function updateSupport(opts: { packaged: boolean; platform: string; execPath: string; codesignOutput: () => string; windowsInstalled?: () => boolean }): UpdateUnsupportedReason | null {
   if (!opts.packaged) return 'dev';
+  if (opts.platform === 'win32') {
+    // Releases aren't Authenticode signed yet: the download is checked against the
+    // sha512 in latest.yml, which comes from the same GitHub release over HTTPS.
+    return opts.windowsInstalled?.() ? null : 'not-installed';
+  }
   if (opts.platform !== 'darwin') return 'platform';
   // Squirrel.Mac can't replace an app on the read-only DMG or in a translocated copy.
   if (opts.execPath.startsWith('/Volumes/') || opts.execPath.includes('/AppTranslocation/')) return 'not-installed';
@@ -273,8 +285,9 @@ export function notesExcerpt(text: string | null, max = 140): string {
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
-/** electron-updater and Squirrel.Mac errors, in words a user can act on. */
-export function friendlyUpdateError(raw: unknown): string {
+/** electron-updater, Squirrel.Mac and NSIS errors, in words a user can act on. */
+export function friendlyUpdateError(raw: unknown, platform: string = process.platform): string {
+  const windows = platform === 'win32';
   const text = String((raw as { message?: unknown })?.message ?? raw ?? '');
   const code = String((raw as { code?: unknown })?.code ?? '');
   const has = (re: RegExp) => re.test(text) || re.test(code);
@@ -282,11 +295,13 @@ export function friendlyUpdateError(raw: unknown): string {
     return 'Couldn’t reach GitHub. Check the internet connection and try again.';
   }
   if (has(/ERR_UPDATER_NO_PUBLISHED_VERSIONS|ERR_UPDATER_LATEST_VERSION_NOT_FOUND/)) return 'No Kelpie release is published on GitHub yet.';
-  if (has(/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|latest-mac\.yml/)) return 'The newest release has no Mac update files yet. Try again later.';
-  if (has(/ERR_UPDATER_ZIP_FILE_NOT_FOUND/)) return 'The newest release has no Mac download yet. Try again later.';
+  if (has(/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|latest(-mac)?\.yml/)) return `The newest release has no ${windows ? 'Windows' : 'Mac'} update files yet. Try again later.`;
+  if (has(/ERR_UPDATER_ZIP_FILE_NOT_FOUND|ERR_UPDATER_NO_FILES_PROVIDED/)) return `The newest release has no ${windows ? 'Windows' : 'Mac'} download yet. Try again later.`;
   if (has(/sha512 checksum mismatch|checksum mismatch|ERR_CHECKSUM_MISMATCH/i)) return 'The download was damaged on the way. Kelpie will try again later.';
   if (has(/code ?signature|did not pass validation|designated requirement|SQRLCodeSignatureErrorDomain/i)) return 'macOS refused the update because it isn’t signed by Kelpie’s developer. It wasn’t installed.';
-  if (has(/read-only|ShipIt|could not be moved|Permission denied|EACCES|EPERM/i)) return 'Kelpie couldn’t replace itself. Move Kelpie to the Applications folder and try again.';
+  if (has(/read-only|ShipIt|could not be moved|Permission denied|EACCES|EPERM/i)) {
+    return windows ? 'Kelpie couldn’t run the update installer. Download the newest installer from GitHub and run it.' : 'Kelpie couldn’t replace itself. Move Kelpie to the Applications folder and try again.';
+  }
   if (has(/rate limit|\b403\b|\b429\b/i)) return 'GitHub is limiting requests right now. Kelpie will try again later.';
   if (has(/\b5\d\d\b/)) return 'GitHub had a problem answering. Kelpie will try again later.';
   if (has(/ENOSPC/)) return 'There isn’t enough disk space to download the update.';
@@ -294,17 +309,16 @@ export function friendlyUpdateError(raw: unknown): string {
   return first ? `The update failed: ${first.length > 160 ? `${first.slice(0, 159)}…` : first}` : 'The update failed for an unknown reason. The log has details.';
 }
 
-export function unsupportedReasonText(reason: UpdateUnsupportedReason): string {
+export function unsupportedReasonText(reason: UpdateUnsupportedReason, platform: string = process.platform): string {
   switch (reason) {
     case 'dev':
       return 'Development builds don’t update themselves.';
     case 'unsigned':
       return 'This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself. Download a release from GitHub.';
     case 'not-installed':
-      return 'Move Kelpie to the Applications folder to get updates.';
+      return platform === 'win32' ? 'This copy wasn’t installed with the Kelpie installer, so it can’t update itself. Install Kelpie with Kelpie-Setup to get updates.' : 'Move Kelpie to the Applications folder to get updates.';
     case 'platform':
-      // Windows builds don't update themselves yet (unsigned; no NSIS feed).
-      return process.platform === 'win32' ? 'This Windows build doesn’t update itself yet. Download new releases from GitHub.' : 'Updates are only available on macOS.';
+      return 'Updates are only available on macOS and Windows.';
   }
 }
 

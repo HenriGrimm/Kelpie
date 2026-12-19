@@ -1,9 +1,15 @@
 /**
  * Self-update from GitHub releases of HenriGrimm/Kelpie, the way Minnow does
- * it: electron-updater reads the release feed on github.com, downloads the
- * zip named in the release's latest-mac.yml (checked against its sha512) and
- * hands it to Squirrel.Mac, which checks that the new app carries the same
- * code signature before it swaps the bundle.
+ * it: electron-updater reads the release feed on github.com.
+ *
+ * - macOS: downloads the zip named in the release's latest-mac.yml (checked
+ *   against its sha512) and hands it to Squirrel.Mac, which checks that the
+ *   new app carries the same code signature before it swaps the bundle.
+ * - Windows: downloads the installer named in latest.yml (checked against
+ *   its sha512) and, on Restart to Update or quit, runs it silently over the
+ *   per-user install (no admin), which then starts the new Kelpie. Releases
+ *   aren't Authenticode signed yet, so there is no publisher check; only a
+ *   copy the installer put in place updates (not the portable zip).
  *
  * - Automatic checks (the user can turn them off): 20 s after launch, then
  *   every 4 hours; an hour after a failure. Checking for Updates… works
@@ -19,6 +25,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { app } from 'electron';
 import electronUpdater, { type AppUpdater, type ProgressInfo, type UpdateDownloadedEvent, type UpdateInfo } from 'electron-updater';
@@ -43,6 +51,7 @@ import {
   shouldCheck,
   stripIdentifyingHeaders,
   updateSupport,
+  WINDOWS_UNINSTALLER,
   type UpdateEvent,
 } from './updater-core.ts';
 
@@ -54,7 +63,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const REENABLE_DELAY_MS = 5_000;
 /** Passed to the relaunched (old) app when an install failed after Kelpie had shut down for it. */
 const FAILED_ARG = '--kelpie-update-failed=';
-/** How long Squirrel.Mac gets to quit Kelpie after Restart to Update. */
+/** How long Squirrel.Mac (or the Windows installer) gets to quit Kelpie after Restart to Update. */
 const INSTALL_TIMEOUT_MS = 3 * 60_000;
 
 /** GitHub's provider, minus the identifying header. */
@@ -122,6 +131,7 @@ export class Updater {
         const r = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=2', process.execPath], { encoding: 'utf8', timeout: 10_000 });
         return `${r.stdout ?? ''}${r.stderr ?? ''}`;
       },
+      windowsInstalled: () => fs.existsSync(path.join(path.dirname(process.execPath), WINDOWS_UNINSTALLER)),
     });
     this.status = initialUpdateStatus({ currentVersion: app.getVersion(), automatic: this.status.automatic, unsupported });
     const failed = process.argv.find((a) => a.startsWith(FAILED_ARG));
@@ -144,7 +154,7 @@ export class Updater {
   }
 
   private configure(): AppUpdater {
-    // electron-updater picks the platform's updater (MacUpdater) on first access.
+    // electron-updater picks the platform's updater (MacUpdater, NsisUpdater) on first access.
     const u = electronUpdater.autoUpdater;
     u.logger = { info: (m?: unknown) => log.info(String(m)), warn: (m?: unknown) => log.warn(String(m)), error: (m?: unknown) => log.error(String(m)), debug: () => undefined };
     u.autoDownload = true;
@@ -155,6 +165,8 @@ export class Updater {
     u.fullChangelog = false;
     // Releases carry no blockmaps: download the zip whole rather than ask for files that aren't there.
     u.disableDifferentialDownload = true;
+    // Windows: the full installer only (no web installer packages).
+    u.disableWebInstaller = true;
     // Never create or send the random per-install id (only used for staged rollouts, which Kelpie doesn't do).
     (u as unknown as { stagingUserIdPromise: { value: Promise<string> } }).stagingUserIdPromise = { value: Promise.resolve(NIL_UUID) };
     u.setFeedURL({ provider: 'custom', updateProvider: KelpieGitHubProvider, owner: UPDATE_REPO.owner, repo: UPDATE_REPO.repo } as CustomPublishOptions);
@@ -252,8 +264,8 @@ export class Updater {
 
   /**
    * Shut Kelpie down as on any quit (core, mic, windows), then let
-   * Squirrel.Mac swap the app and relaunch it. If Squirrel.Mac fails after
-   * that, the current version relaunches and says why.
+   * Squirrel.Mac swap the app (Windows: run the new installer silently) and
+   * relaunch it. If that fails, the current version relaunches and says why.
    */
   async install(): Promise<boolean> {
     if (!this.updater || this.status.state !== 'ready' || this.installing) return false;
@@ -267,7 +279,9 @@ export class Updater {
     }
     this.shutDown = true;
     // Squirrel.Mac may still be unpacking the zip; if it never quits us, don't sit there shut down.
-    setTimeout(() => this.relaunchAfterFailure('macOS didn’t finish installing the update in time. It wasn’t installed.'), INSTALL_TIMEOUT_MS);
+    // On Windows the installer runs with /S --updated --force-run, per user, so no UAC prompt.
+    const os = process.platform === 'win32' ? 'The installer' : 'macOS';
+    setTimeout(() => this.relaunchAfterFailure(`${os} didn’t finish installing the update in time. It wasn’t installed.`), INSTALL_TIMEOUT_MS);
     try {
       this.updater.quitAndInstall(true, true);
       return true;
