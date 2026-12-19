@@ -82,6 +82,12 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     onChange: (v) => set({ speed: v }),
   });
   const cursor = toggle({ label: 'Show Kelpie’s cursor', hint: 'Kelpie’s own pointer glides to what it’s about to click. It never moves yours.', checked: s.settings.showAgentCursor, onChange: (on) => set({ showAgentCursor: on }) });
+  const screen = toggle({
+    label: 'Show the model the screen every step',
+    hint: 'Sends a screenshot of the front window with every step, not only when Kelpie asks to look. Needs a model that reads images, and makes each step slower.',
+    checked: s.settings.alwaysSendScreen === true,
+    onChange: (on) => set({ alwaysSendScreen: on }),
+  });
   const login = toggle({ label: 'Open at login', checked: s.openAtLogin, onChange: (on) => kelpie.send({ type: 'login.set', on }) });
   const autoUpdate = toggle({
     label: 'Check for updates automatically',
@@ -110,7 +116,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
     h('p.lede', null, `Kelpie works in your apps the way you would, on ${thisComputer()} only.`),
     h('div.box.pad', null, autonomy.el),
     autonomyTable(),
-    ...group('While Kelpie works', speed.el, cursor.el),
+    ...group('While Kelpie works', speed.el, cursor.el, screen.el),
     ...group('Startup and updates', login.el, autoUpdate.el, updateRow),
   );
   return {
@@ -119,6 +125,7 @@ function general(): { el: HTMLElement; update: (s: AppState) => void } {
       autonomy.set(st.settings.autonomy);
       speed.set(st.settings.speed);
       cursor.set(st.settings.showAgentCursor);
+      screen.set(st.settings.alwaysSendScreen === true);
       login.set(st.openAtLogin);
       autoUpdate.set(st.prefs.autoUpdate);
       drawUpdate(st);
