@@ -6,8 +6,9 @@
  */
 
 import type { Messages } from '../i18n.ts';
+import zh from './zh.ts';
 
-const CATALOGS: Record<string, Messages> = {};
+const CATALOGS: Record<string, Messages> = { zh };
 
 export function catalogFor(lang: string): Messages | null {
   return CATALOGS[lang] ?? null;

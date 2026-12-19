@@ -12,7 +12,7 @@
 import './hud.css';
 
 import type { HudMode, HudStep, HudView } from '../../shared/ipc.ts';
-import { $, announce, h, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
+import { $, announce, h, kelpie, onLanguage, prefersReducedMotion } from '../shared/bridge.ts';
 import { ALERT_SVG, CHECK_SVG, CROSS_SVG, markSvg, PAUSE_SVG } from '../shared/mark.ts';
 import { t, tn } from '../../shared/i18n.ts';
 
@@ -120,8 +120,8 @@ function kbd(text: string, label?: string): HTMLElement {
 /** Eyebrow for the taller shape (the pill has none). */
 function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string } {
   if (isWorking(v)) {
-    if (v.mode === 'confirming') return { text: t('Needs your OK'), count: `step ${v.steps.length + 1}` };
-    return { text: t('Working'), count: `step ${v.steps.length + 1}` };
+    if (v.mode === 'confirming') return { text: t('Needs your OK'), count: t('step {0}', v.steps.length + 1) };
+    return { text: t('Working'), count: t('step {0}', v.steps.length + 1) };
   }
   switch (v.mode) {
     case 'listening':
@@ -180,7 +180,7 @@ function renderHeadline(v: HudView): void {
       return;
     case 'acting':
       headline.append(h('span.run', null, v.headline || t('Working…')));
-      if (v.steps.length) headline.append(h('span.meta', null, `step ${v.steps.length}`));
+      if (v.steps.length) headline.append(h('span.meta', null, t('step {0}', v.steps.length)));
       return;
     case 'confirming':
       headline.append(h('span.flag', null, t('Needs your OK')), h('span.run.dim', null, v.headline));
@@ -594,6 +594,10 @@ hud.addEventListener('mouseleave', () => {
   syncPointer();
 });
 hud.addEventListener('mouseover', (e) => syncPointer(e.target));
+
+onLanguage(() => {
+  if (view) render(view);
+});
 
 kelpie.on((push) => {
   if (push.kind === 'hud') render(push.view);

@@ -13,7 +13,7 @@ import { TIERS } from '../../shared/ipc.ts';
 import { isWindows, thisComputer } from '../../shared/platform.ts';
 import { m, t } from '../../shared/i18n.ts';
 import { PRACTICE_APP, type PracticeView, practicePhrase } from '../../shared/practice.ts';
-import { $, announce, h, isCloseShortcut, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
+import { $, announce, h, isCloseShortcut, kelpie, onLanguage, prefersReducedMotion } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
 import { AUTONOMY_OPTIONS, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
@@ -144,7 +144,7 @@ const ALL_STEPS: Step[] = [
                 null,
                 h('div', null, h('div.name', null, m.name), h('div.role', null, (ROLE_NAMES[m.role] ? t(ROLE_NAMES[m.role]!) : m.role))),
                 pill(tone.text, tone.tone),
-                busy ? h('div.progress', { class: pct ? '' : 'indeterminate', role: 'progressbar', 'aria-valuenow': pct ?? undefined, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${m.name} progress` }, h('i', { style: pct ? `width:${pct}%` : '' })) : null,
+                busy ? h('div.progress', { class: pct ? '' : 'indeterminate', role: 'progressbar', 'aria-valuenow': pct ?? undefined, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': t('{0} progress', m.name) }, h('i', { style: pct ? `width:${pct}%` : '' })) : null,
                 busy && prog?.detail ? h('div.detail', null, prog.detail) : null,
                 m.state === 'error' && m.detail ? h('div.detail', { role: 'status' }, m.detail) : null,
               );
@@ -553,6 +553,10 @@ window.addEventListener('keydown', (e) => {
 void kelpie.invoke({ type: 'state.get' }).then((s) => {
   state = s;
   go(step);
+});
+
+onLanguage(() => {
+  if (state) go(step);
 });
 
 kelpie.on((push) => {

@@ -62,6 +62,15 @@ export function tn(n: number, one: string, other: string, ...args: unknown[]): s
   return t(n === 1 ? one : other, n, ...args);
 }
 
+/** A language's name in the app's language ("Deutsch" → "German" in English, "德语" in Chinese). */
+export function languageName(code: string, fallback: string): string {
+  try {
+    return new Intl.DisplayNames([current.lang], { type: 'language' }).of(code) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /** Marks a string for translation where it is defined, translated later with `t(text)`. */
 export function m(source: string): string {
   return source;

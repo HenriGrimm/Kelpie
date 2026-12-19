@@ -687,7 +687,7 @@ export class Controller {
     this.task = null;
     this.asking = null;
     this.overlay.clear();
-    const meta = [steps > 0 ? `${steps} step${steps === 1 ? '' : 's'}` : '', elapsedMs > 0 ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ');
+    const meta = [steps > 0 ? tn(steps, '{0} step', '{0} steps') : '', elapsedMs > 0 ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ');
     // It failed and Kelpie is missing a permission or its screen helper: say that, with the fix, until it's dealt with.
     const blocked = ok ? null : blockingProblem(this.state);
     if (blocked) {

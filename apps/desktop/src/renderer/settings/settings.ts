@@ -10,11 +10,11 @@ import type { Settings, TierId } from '@kelpie/protocol';
 import { LANGUAGES, PROVIDERS, providerById, resolveLanguage, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
-import { m, t, tn } from '../../shared/i18n.ts';
+import { languageName, m, t, tn } from '../../shared/i18n.ts';
 import type { AppState } from '../../shared/ipc.ts';
 import { isWindows, osSettingsName, thisComputer } from '../../shared/platform.ts';
 import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
-import { $, h, isCloseShortcut, kelpie } from '../shared/bridge.ts';
+import { $, h, isCloseShortcut, kelpie, onLanguage } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
 import { firstProblem, type Problem } from '../../shared/problems.ts';
@@ -174,7 +174,7 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
     const autoName = resolveLanguage('auto', navigator.languages).native;
     langSel.replaceChildren(
       h('option', { value: 'auto' }, t('Automatic ({0})', autoName)),
-      ...LANGUAGES.map((l) => h('option', { value: l.code }, l.native === l.name ? l.name : `${l.native} — ${l.name}`)),
+      ...LANGUAGES.map((l) => h('option', { value: l.code }, l.native === languageName(l.code, l.name) ? l.native : `${l.native} — ${languageName(l.code, l.name)}`)),
     );
   };
   fillLanguages();
@@ -182,7 +182,7 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
   langSel.addEventListener('change', () => set({ language: langSel.value }));
   const languageHint = (st: AppState): string => {
     const lang = resolveLanguage(st.settings.language === 'auto' ? st.status?.language : st.settings.language);
-    if (st.status?.voiceDownloading) return t('Downloading the speech model for {0}. Kelpie listens in English until it’s ready.', lang.name);
+    if (st.status?.voiceDownloading) return t('Downloading the speech model for {0}. Kelpie listens in English until it’s ready.', languageName(lang.code, lang.name));
     const model =
       lang.speech === 'en'
         ? t('English')
@@ -191,7 +191,7 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
           : lang.speech === 'asia'
             ? t('Asian languages (190 MB download)')
             : t('multilingual (880 MB download, a little slower)');
-    return t('Say commands, “stop” and “yes” in {0}; Kelpie answers in it too. Speech model: {1}.', lang.name, model);
+    return t('Say commands, “stop” and “yes” in {0}; Kelpie answers in it too. Speech model: {1}.', languageName(lang.code, lang.name), model);
   };
   langHint.textContent = languageHint(s);
   const language = h('div.row', null, h('div.row-text', null, h('div.label', null, t('Language')), langHint), langSel);
@@ -822,6 +822,18 @@ void kelpie.invoke({ type: 'state.get' }).then((s) => {
   state = s;
   $('#ver').textContent = s.mock ? t('{0} · demo', s.version) : s.version;
   if (!current) navigate('general');
+});
+
+// Settings › Voice › Language changed the app's language: redraw in it.
+onLanguage(() => {
+  for (const b of Array.from(side.querySelectorAll<HTMLButtonElement>('.nav'))) {
+    const section = SECTIONS.find((x) => x.id === b.dataset.id);
+    if (section) b.lastChild!.textContent = t(section.title);
+  }
+  if (state) $('#ver').textContent = state.mock ? t('{0} · demo', state.version) : state.version;
+  const focused = document.activeElement?.id;
+  if (current) navigate(current.id);
+  if (focused) document.getElementById(focused)?.focus();
 });
 
 kelpie.on((push) => {
