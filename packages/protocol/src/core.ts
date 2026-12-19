@@ -68,8 +68,12 @@ export type CoreCommand =
    * reader's own navigation), and status lines go to the screen reader.
    */
   | { type: 'a11y.screenReader'; on: boolean }
-  /** Have the screen reader say this (macOS: an accessibility announcement). */
-  | { type: 'a11y.announce'; text: string; assertive?: boolean }
+  /**
+   * For a screen reader user: post `text` as an accessibility announcement,
+   * or with `speak`, say it in Kelpie's own voice (macOS ignores announcements
+   * from an app that isn't in front, and Kelpie's windows never are).
+   */
+  | { type: 'a11y.announce'; text: string; assertive?: boolean; speak?: boolean }
   | { type: 'settings.get' }
   | { type: 'settings.set'; patch: Partial<Settings> }
   | { type: 'status.get' }

@@ -111,3 +111,14 @@ test('without a screen reader a spoken reply still answers the card', async () =
   p.onSpokenCommand('no', { via: 'answer', addressedAt: performance.now() + 1 });
   assert.equal(await answer, false);
 });
+
+test('a line for a screen reader user is spoken only while one is on', async () => {
+  const { k } = kelpie();
+  const said: string[] = [];
+  (k as unknown as { say(t: string): void }).say = (t) => said.push(t);
+  await k.handle({ type: 'a11y.announce', text: 'Done: sent', speak: true });
+  assert.deepEqual(said, []);
+  await k.handle({ type: 'a11y.screenReader', on: true });
+  await k.handle({ type: 'a11y.announce', text: 'Done: sent', speak: true });
+  assert.deepEqual(said, ['Done: sent']);
+});

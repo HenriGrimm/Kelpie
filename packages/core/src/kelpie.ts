@@ -805,7 +805,7 @@ export class Kelpie {
       emit: (e) => {
         // Hands-free: a spoken task reads its question aloud; the reply needs no name.
         if (e.type === 'task.ask') this.log('info', `task: asked the user (${e.question.split(/\s+/).length} words)`);
-        if (e.type === 'task.ask' && this.taskSource === 'voice') this.say(e.question);
+        if (e.type === 'task.ask' && this.taskSource === 'voice' && !this.screenReader) this.say(e.question); // else Kelpie.app reads it out
         this.opts.emit(e);
       },
       confirm: (req, signal) => this.askConfirm(req, signal),
@@ -870,7 +870,8 @@ export class Kelpie {
       const countdown = countdownMs != null ? { endsAt: performance.now() + countdownMs, heldLeftMs: null } : null;
       this.pending = { req, resolve, timer, shownAt: performance.now(), asked, countdown };
       // Short, and without the words of an answer, so its echo is never taken for one.
-      if (asked) this.say(`${req.title}. Shall I?`);
+      // With a screen reader on, Kelpie.app has the card read out instead (with how to answer).
+      if (asked && !this.screenReader) this.say(`${req.title}. Shall I?`);
       signal.addEventListener('abort', () => this.replyConfirm(req.confirmId, false, 'stopped'), { once: true });
       this.opts.emit({ type: 'confirm.request', confirm: req });
     });
@@ -1011,7 +1012,9 @@ export class Kelpie {
           this.screenReader = !!cmd.on;
           return;
         case 'a11y.announce':
-          if (this.screenReader && this.driver && cmd.text.trim()) {
+          if (!this.screenReader || !cmd.text.trim()) return;
+          if (cmd.speak) return this.say(cmd.text.slice(0, 400));
+          if (this.driver) {
             this.driver.call('a11y.announce', { text: cmd.text.slice(0, 400), assertive: !!cmd.assertive }).catch((error) => this.log('debug', `announce: ${(error as Error).message}`));
           }
           return;

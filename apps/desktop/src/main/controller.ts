@@ -17,7 +17,7 @@ import { app, clipboard, dialog, nativeTheme, powerMonitor, screen, shell } from
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
 import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
 
-import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
+import { formatCombo, speakCombo, validateCombo } from '../shared/hotkeys.ts';
 import { idleCloses, stopEffect } from '../shared/hud-task.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
 import { thisComputer } from '../shared/platform.ts';
@@ -1002,9 +1002,15 @@ export class Controller {
       case 'hud.resize':
         if (from('hud')) this.hud.resize(cmd.height);
         return;
-      case 'hud.announce':
-        if (from('hud') && this.state.screenReader) this.send({ type: 'a11y.announce', text: cmd.text, assertive: cmd.assertive });
+      case 'hud.announce': {
+        if (!from('hud') || !this.state.screenReader) return;
+        this.send({ type: 'a11y.announce', text: cmd.text, assertive: cmd.assertive });
+        // macOS doesn't speak announcements from a background app, and Kelpie's windows never
+        // take focus: say the moments that need the user out loud, in Kelpie's own voice.
+        const line = this.spokenLine();
+        if (line) this.send({ type: 'a11y.announce', text: line, speak: true });
         return;
+      }
       case 'hud.hover':
         if (!from('hud')) return;
         this.hovering = cmd.on;
@@ -1236,6 +1242,27 @@ export class Controller {
     this.send({ type: 'a11y.screenReader', on });
     this.syncOverlay();
     this.schedulePushState();
+  }
+
+  /** What to say aloud for a screen reader user at this point of a task, or null: only what needs them. */
+  private spokenLine(): string | null {
+    const v = this.view;
+    const s = this.state.settings;
+    switch (v.mode) {
+      case 'confirming':
+        return `Kelpie needs your OK: ${v.headline}. Press ${speakCombo(s.approveHotkey)} to approve, or ${speakCombo(s.stopHotkey)} to decline.`;
+      case 'asking':
+        return `Kelpie asks: ${v.headline} Press ${speakCombo(s.pushToTalk)}, then answer.`;
+      case 'paused':
+        return `Paused. Press ${speakCombo(s.pushToTalk)} to resume.`;
+      case 'done':
+        // Speak results already reads the summary.
+        return s.speakResults ? null : `${v.ok ? 'Done' : 'Couldn’t finish'}: ${v.headline}`;
+      case 'error':
+        return `${v.headline}. ${v.detail}`;
+      default:
+        return null;
+    }
   }
 
   private syncOverlay(): void {
