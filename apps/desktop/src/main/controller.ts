@@ -1371,7 +1371,7 @@ export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Setting
   else if (p.endpoint && typeof p.endpoint === 'object') {
     const e = p.endpoint as Record<string, unknown>;
     if (typeof e.url === 'string' && /^https?:\/\//i.test(e.url) && typeof e.model === 'string' && (e.role === 'escalation' || e.role === 'primary')) {
-      out.endpoint = { url: e.url.slice(0, 500), model: e.model.slice(0, 200), role: e.role, ...(typeof e.apiKeyRef === 'string' && e.apiKeyRef ? { apiKeyRef: e.apiKeyRef.slice(0, 200) } : {}) };
+      out.endpoint = { url: e.url.slice(0, 500), model: e.model.slice(0, 200), role: e.role, ...(typeof e.apiKeyRef === 'string' && e.apiKeyRef ? { apiKeyRef: e.apiKeyRef.slice(0, 200) } : {}), ...(e.vision === true ? { vision: true } : {}) };
     }
   }
   // Bundle ids on macOS; image names on Windows ("notepad.exe"), which may hold spaces and parentheses.

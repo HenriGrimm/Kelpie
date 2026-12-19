@@ -91,3 +91,17 @@ test('an action written as the note runs first', async () => {
   assert.deepEqual(f.actions.map((a) => a.kind), ['fail']);
   assert.equal(parseTurn('> Opening a new email\npress #50').note, 'Opening a new email');
 });
+
+test('parseTurn skips prose around actions (endpoints run without the grammar)', () => {
+  const t = parseTurn("> Opening Safari\nSure, I'll open Safari first.\nopen_app \"Safari\"\nThat should bring it to the front.");
+  assert.equal(t.note, 'Opening Safari');
+  assert.deepEqual(t.actions, [{ kind: 'open_app', app: 'Safari' }]);
+  // An action on a second "> " line is kept; a second note line is not.
+  const second = parseTurn('> Composing\n> press #4\n> then the body\nset #5 "hi"');
+  assert.equal(second.note, 'Composing');
+  assert.deepEqual(second.actions.map((a: Action) => a.kind), ['press', 'set']);
+  // A line that starts with an action verb must still parse, in any case.
+  assert.throws(() => parseTurn('> Opening\nI will press the button.\npress the OK button'), ParseError);
+  assert.throws(() => parseTurn('Press #4\ntype "x"'), ParseError);
+  assert.throws(() => parseTurn('Here is my plan.\nNothing to do yet.'), ParseError);
+});

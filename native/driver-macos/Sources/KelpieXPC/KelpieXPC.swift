@@ -7,9 +7,32 @@ public enum KelpieIdentity {
     public static let driverBundleId = "com.kelpie.driver"
     public static let appBundleId = "com.kelpie.app"
     public static let bridgeIdentifier = "com.kelpie.bridge"
+    /// The team that signs official releases. Source builds signed with another
+    /// certificate pin their own team instead (see `pinnedTeamID`).
     public static let teamID = "9JX6P6RFB6"
-    /// Both ends of the XPC connection require the peer to be signed by Kelpie's team.
-    public static let peerRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"9JX6P6RFB6\""
+    /// The team both ends of the XPC connection require of their peer: the team that
+    /// signed this binary, so a build signed with someone else's certificate pins
+    /// that certificate's team. Ad-hoc builds have no team and keep the release team,
+    /// so they connect only with `KELPIE_DRIVER_INSECURE_DEV=1`.
+    public static let pinnedTeamID: String = pinnedTeam(signedBy: CodeSigning.selfInfo())
+    /// Both ends of the XPC connection require the peer to be signed by `pinnedTeamID`.
+    public static let peerRequirement: String = requirement(forTeam: pinnedTeamID)
+
+    static func pinnedTeam(signedBy me: CodeSigning.SelfInfo) -> String {
+        guard !me.isAdhoc, let team = me.teamID, isTeamID(team) else { return teamID }
+        return team
+    }
+
+    public static func requirement(forTeam team: String) -> String {
+        precondition(isTeamID(team), "not a team ID: \(team)")
+        return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+    }
+
+    /// Apple team IDs are ten upper-case letters and digits; anything else never
+    /// goes into a requirement string.
+    public static func isTeamID(_ s: String) -> Bool {
+        s.utf8.count == 10 && s.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) }
+    }
     public static let version = "0.1.0"
     public static let protocolVersion = 1
     /// Debug override: skip peer pinning. Only honoured when the running binary is ad-hoc signed.
@@ -33,6 +56,12 @@ public enum CodeSigning {
         public var teamID: String?
         public var identifier: String?
         public var isAdhoc: Bool
+
+        public init(teamID: String?, identifier: String?, isAdhoc: Bool) {
+            self.teamID = teamID
+            self.identifier = identifier
+            self.isAdhoc = isAdhoc
+        }
     }
 
     /// Reads this process's own code signature.
@@ -69,7 +98,7 @@ public enum CodeSigning {
             if me.isAdhoc { return (false, "insecure dev override active (ad-hoc signed build)") }
             return (true, "\(KelpieIdentity.insecureDevEnv) ignored: binary is signed by team \(me.teamID ?? "?")")
         }
-        return (true, "peer pinned to team \(KelpieIdentity.teamID)")
+        return (true, "peer pinned to team \(KelpieIdentity.pinnedTeamID)")
     }
 }
 

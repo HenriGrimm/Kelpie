@@ -360,6 +360,8 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   const keyRef = h('input.input.wide', { type: 'text', id: 'ep-key', placeholder: isWindows() ? 'Credential name (optional)' : 'Keychain item name (optional)', spellcheck: 'false', value: ep?.apiKeyRef ?? '' }) as HTMLInputElement;
   const role = h('select.input', { id: 'ep-role' }, h('option', { value: 'escalation' }, 'When the local model is stuck'), h('option', { value: 'primary' }, 'For everything')) as HTMLSelectElement;
   role.value = ep?.role ?? 'escalation';
+  const vision = h('select.input', { id: 'ep-vision' }, h('option', { value: 'no' }, 'Text only'), h('option', { value: 'yes' }, 'Send screenshots too (vision model)')) as HTMLSelectElement;
+  vision.value = ep?.vision ? 'yes' : 'no';
   const epErr = h('div.field-error', { role: 'alert' });
   const save = h('button.btn.primary.save', {
     type: 'button',
@@ -373,7 +375,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
         return;
       }
       epErr.textContent = '';
-      set({ endpoint: { url: url.value.trim(), model: model.value.trim(), role: role.value as 'escalation' | 'primary', ...(keyRef.value.trim() ? { apiKeyRef: keyRef.value.trim() } : {}) } });
+      set({ endpoint: { url: url.value.trim(), model: model.value.trim(), role: role.value as 'escalation' | 'primary', ...(keyRef.value.trim() ? { apiKeyRef: keyRef.value.trim() } : {}), ...(vision.value === 'yes' ? { vision: true } : {}) } });
       save.textContent = 'Saved';
       window.setTimeout(() => (save.textContent = 'Save'), 1400);
     },
@@ -389,6 +391,8 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     keyRef,
     h('label', { for: 'ep-role' }, 'Use it'),
     role,
+    h('label', { for: 'ep-vision' }, 'Screens'),
+    vision,
     h('span'),
     epErr,
     save,
