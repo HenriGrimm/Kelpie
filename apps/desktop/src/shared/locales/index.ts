@@ -6,9 +6,12 @@
  */
 
 import type { Messages } from '../i18n.ts';
+import de from './de.ts';
+import es from './es.ts';
+import fr from './fr.ts';
 import zh from './zh.ts';
 
-const CATALOGS: Record<string, Messages> = { zh };
+const CATALOGS: Record<string, Messages> = { zh, es, fr, de };
 
 export function catalogFor(lang: string): Messages | null {
   return CATALOGS[lang] ?? null;
