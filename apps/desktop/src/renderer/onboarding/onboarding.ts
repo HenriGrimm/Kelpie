@@ -199,7 +199,7 @@ const ALL_STEPS: Step[] = [
         'div',
         null,
         h('h1.title', null, 'Give KelpieDriver its two permissions'),
-        h('p.lede', null, 'KelpieDriver is Kelpie’s small, separate helper, and the only part that can see and use your screen. System Settings lists it under “Kelpie”, so that’s the switch to turn on. Kelpie notices the change by itself; you don’t need to quit or restart anything.'),
+        h('p.lede', null, 'KelpieDriver is Kelpie’s small, separate helper, and the only part that can see and use your screen. Click Allow… and macOS adds it to the list in System Settings (it may be shown as “Kelpie”); turn that switch on. Kelpie notices the change by itself; you don’t need to quit or restart anything.'),
         driverRow,
         cards,
       );
@@ -217,6 +217,12 @@ const ALL_STEPS: Step[] = [
                 { style: 'grid-column:1/-1' },
                 h('div.acts', null, h('button.btn.primary', { type: 'button', disabled: locked, onclick: () => kelpie.send({ type: 'permissions.request', kind }) }, 'Allow…'), h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'open.privacy', pane: kind }) }, 'Open System Settings')),
                 h('div.sysrow', { 'aria-hidden': 'true' }, h('span.appicon', { html: markSvg() }), h('span.nm', null, 'Kelpie'), h('span.arrow', null, 'turn this on →'), h('span.fake-switch')),
+                h(
+                  'p.stuck',
+                  null,
+                  'Switch already on, won’t stay on, or missing? Don’t add Kelpie with the + button: that allows the app, not KelpieDriver. ',
+                  h('button.linkbtn', { type: 'button', disabled: locked, onclick: () => kelpie.send({ type: 'permissions.reset', kind }) }, 'Reset and ask again'),
+                ),
               ),
         );
       };

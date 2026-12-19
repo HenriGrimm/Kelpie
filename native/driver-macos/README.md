@@ -71,7 +71,13 @@ Kelpie.app/
 - kelpie-core spawns `Kelpie.app/Contents/MacOS/kelpie-bridge` (no args) and speaks JSON lines to it.
 - TCC grants (Accessibility, Screen Recording, Automation) belong to **KelpieDriver.app**, not Electron. Onboarding
   should call `permissions.request` / `permissions.open` through the driver, and poll `permissions.status` or
-  listen for the `permissions` event.
+  listen for the `permissions` event. The running driver's own AX / Screen Recording answers go stale (a new
+  grant, or an entry removed with "−"), so it checks them against a fresh child (`KelpieDriver --preflight`,
+  prints `<ax> <screen>` as 1/0) and restarts itself (exit 75) when they disagree. `permissions.reset {kind}`
+  runs `tccutil reset` for `com.kelpie.driver` and `com.kelpie.app` and asks again from a fresh driver; use it
+  when a switch won't turn on or is on but not honoured. A user stuck by hand:
+  `tccutil reset Accessibility com.kelpie.driver`, `tccutil reset ScreenCapture com.kelpie.driver`, then
+  `launchctl kickstart -k gui/$(id -u)/com.kelpie.driver` and click Allow… again.
 - Kelpie's own windows: the driver refuses to act on any `com.kelpie.*` app (floor). The HUD, agent cursor and
   highlight overlays **must** be click-through (`setIgnoreMouseEvents(true)`), so hit-testing resolves to the app
   underneath; an interactive Kelpie control under a click point is refused on purpose (so the agent can never

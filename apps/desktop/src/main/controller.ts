@@ -12,7 +12,7 @@
 
 import os from 'node:os';
 
-import { app, clipboard, nativeTheme, powerMonitor, screen, shell } from 'electron';
+import { app, clipboard, dialog, nativeTheme, powerMonitor, screen, shell } from 'electron';
 
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
 import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
@@ -36,7 +36,7 @@ import { Panels } from './panels.ts';
 import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
 import { KelpieTray, type TrayMode } from './tray.ts';
 import { Updater, type ManualResult } from './updater.ts';
-import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, unsupportedReasonText } from './updater-core.ts';
+import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, runningFromTemporaryCopy, unsupportedReasonText } from './updater-core.ts';
 import { push } from './windows.ts';
 
 const log = scoped('app');
@@ -1023,7 +1023,14 @@ export class Controller {
       case 'permissions.request':
         this.send({ type: 'permissions.request', kind: cmd.kind });
         return;
+      case 'permissions.reset':
+        this.send({ type: 'permissions.reset', kind: cmd.kind });
+        return;
       case 'driver.install':
+        if (process.platform === 'darwin' && app.isPackaged && runningFromTemporaryCopy(process.execPath)) {
+          void this.offerMoveToApplications();
+          return;
+        }
         this.send({ type: 'driver.install' });
         return;
       case 'calibrate':
@@ -1251,6 +1258,29 @@ export class Controller {
       case 'unsupported':
         this.toast('error', 'Kelpie can’t update itself here', this.state.update.unsupported ? unsupportedReasonText(this.state.update.unsupported) : result.message);
         return;
+    }
+  }
+
+  /**
+   * KelpieDriver registered from the DMG or a translocated copy runs from a path that goes
+   * away, and macOS then won't let its Accessibility and Screen Recording switches turn on.
+   */
+  private async offerMoveToApplications(): Promise<void> {
+    log.warn(`driver setup refused: running from ${process.execPath}`);
+    const r = await dialog.showMessageBox({
+      type: 'warning',
+      message: 'Move Kelpie to Applications first',
+      detail: 'Kelpie is running from its disk image or a temporary copy. KelpieDriver set up from here stops working once that goes away, and macOS won’t let you turn its permissions on. Kelpie moves itself to Applications and opens again.',
+      buttons: ['Move to Applications', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (r.response !== 0) return;
+    try {
+      app.moveToApplicationsFolder();
+    } catch (error) {
+      log.warn(`moveToApplicationsFolder: ${(error as Error).message}`);
+      dialog.showErrorBox('Couldn’t move Kelpie', 'Drag Kelpie into your Applications folder, open it from there, and run setup again.');
     }
   }
 

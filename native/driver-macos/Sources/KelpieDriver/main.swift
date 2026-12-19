@@ -25,8 +25,14 @@ if args.contains("--help") || args.contains("-h") {
 
 // Internal: a fresh process's view of the Screen Recording grant. The running driver
 // caches its own answer until it restarts, so it asks a child (same TCC identity).
+// Kept for a driver from an older version that runs this binary after an update.
 if args.contains("--preflight-screen") {
     print(CGPreflightScreenCaptureAccess() ? "1" : "0")
+    exit(0)
+}
+// Internal: the same for both cached grants (see Permissions in KelpieDriverKit).
+if args.contains("--preflight") {
+    print(Permissions.preflightLine())
     exit(0)
 }
 
@@ -39,6 +45,8 @@ app.setActivationPolicy(.accessory)
 Driver.shared.bootstrap()
 
 if args.contains("--stdio") {
+    // Nothing restarts a stdio driver, so stale grants are reported but never fixed by exiting.
+    Permissions.canRestart = false
     StdioService.shared.start()
 } else {
     XPCService.shared.start()
