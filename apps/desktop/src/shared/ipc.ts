@@ -189,6 +189,8 @@ export interface AppState {
   hotkeyErrors: string[];
   logPath: string;
   update: UpdateStatus;
+  /** Names of the API keys stored for endpoints (never the keys). */
+  storedKeys: string[];
 }
 
 export interface RunningApp {
@@ -251,11 +253,22 @@ export type UiCommand =
   | { type: 'update.check' }
   | { type: 'update.install' }
   | { type: 'update.notes' }
+  /** Store an endpoint API key under a name, or remove it (null). Settings only. */
+  | { type: 'endpoint.key'; ref: string; key: string | null }
+  /** Open a provider's page for creating an API key. */
+  | { type: 'open.keyPage'; provider: string }
   | { type: 'window.close' }
   | { type: 'mic.frame'; pcm: Int16Array; level: number }
   | { type: 'mic.state'; state: 'capturing' | 'stopped' | 'released' | 'error'; error?: string; errorName?: string };
 
-export type UiRequest = { type: 'state.get' } | { type: 'apps.running' } | { type: 'role.get' };
+export type ModelList = { ok: true; models: string[] } | { ok: false; error: string };
+
+export type UiRequest =
+  | { type: 'state.get' }
+  | { type: 'apps.running' }
+  | { type: 'role.get' }
+  /** The models an endpoint offers, with a key typed but not saved yet, or the stored key of that name. */
+  | { type: 'endpoint.models'; url: string; keyRef?: string; key?: string };
 
 export type UiResponse<R extends UiRequest> = R extends { type: 'state.get' }
   ? AppState
@@ -263,7 +276,9 @@ export type UiResponse<R extends UiRequest> = R extends { type: 'state.get' }
     ? RunningApp[]
     : R extends { type: 'role.get' }
       ? WindowRole
-      : never;
+      : R extends { type: 'endpoint.models' }
+        ? ModelList
+        : never;
 
 /** What the preload exposes as `window.kelpie`. */
 export interface KelpieBridge {

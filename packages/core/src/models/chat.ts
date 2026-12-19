@@ -1,8 +1,10 @@
 /**
  * OpenAI-compatible chat client with llama.cpp extensions (grammar,
  * cache_prompt, chat_template_kwargs, timings). Used for the bundled
- * llama-server and for a user-configured LAN endpoint (§5.10).
+ * llama-server and for a user-configured endpoint or provider (§5.10).
  */
+
+import { apiUrl } from '@kelpie/protocol';
 
 export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 
@@ -77,7 +79,7 @@ export async function chat(endpoint: ChatEndpoint, req: ChatRequest): Promise<Ch
     body.chat_template_kwargs = { enable_thinking: req.thinking ?? false };
     body.timings_per_token = false;
   }
-  const res = await fetch(`${endpoint.url.replace(/\/$/, '')}/v1/chat/completions`, {
+  const res = await fetch(apiUrl(endpoint.url, 'chat/completions'), {
     method: 'POST',
     headers: {
       'content-type': 'application/json',

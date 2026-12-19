@@ -12,15 +12,17 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, safeStorage, screen } from 'electron';
 
 import type { CoreCommand } from '@kelpie/protocol';
+import { apiUrl } from '@kelpie/protocol';
 
 import type { UiCommand, UiRequest } from '../shared/ipc.ts';
 import { CH_INVOKE, CH_SEND } from '../shared/ipc.ts';
 import { runningApps } from './apps.ts';
 import { Controller } from './controller.ts';
 import { CoreHost } from './core-host.ts';
+import { cleanKey, KeyStore, listModels } from './keys.ts';
 import type { CoreLink } from './core-link.ts';
 import { refreshDriverAfterUpdate } from './driver-refresh.ts';
 import { LOG_DIR, scoped, setLogEcho } from './log.ts';
@@ -56,7 +58,7 @@ process.on('unhandledRejection', (reason) => log.error('unhandled rejection', re
 let controller: Controller | null = null;
 let quitting = false;
 
-function buildLink(): CoreLink {
+function buildLink(keys: KeyStore): CoreLink {
   if (mock) {
     log.info('using the mock core');
     return new MockCore(
@@ -74,6 +76,7 @@ function buildLink(): CoreLink {
       bridgePath: bridgePath(),
       appVersion: app.getVersion(),
     }),
+    afterInit: () => [{ type: 'secrets.set', secrets: keys.all() }],
   });
 }
 
@@ -97,11 +100,12 @@ function validCommand(raw: unknown): raw is UiCommand {
   if (!raw || typeof raw !== 'object') return false;
   const cmd = raw as Record<string, unknown>;
   if (typeof cmd.type !== 'string') return false;
-  for (const key of ['text', 'confirmId', 'id', 'kind', 'pane', 'error', 'errorName', 'state']) {
+  for (const key of ['text', 'confirmId', 'id', 'kind', 'pane', 'error', 'errorName', 'state', 'ref', 'provider']) {
     if (key in cmd && typeof cmd[key] !== 'string') return false;
   }
   if (typeof cmd.text === 'string' && cmd.text.length > 4000) return false;
   if ('height' in cmd && typeof cmd.height !== 'number') return false;
+  if ('key' in cmd && cmd.key !== null && (typeof cmd.key !== 'string' || cmd.key.length > 4000)) return false;
   if ('approve' in cmd && typeof cmd.approve !== 'boolean') return false;
   if (cmd.type === 'mic.frame' && !(cmd.pcm instanceof Int16Array && typeof cmd.level === 'number')) return false;
   return true;
@@ -127,6 +131,13 @@ function installIpc(c: Controller): void {
       case 'apps.running':
         if (role !== 'settings' && role !== 'onboarding') throw new Error('not allowed');
         return runningApps();
+      case 'endpoint.models': {
+        if (role !== 'settings') throw new Error('not allowed');
+        const url = typeof raw.url === 'string' ? raw.url.trim().slice(0, 500) : '';
+        // A key typed but not saved yet, else the stored one.
+        const key = cleanKey(raw.key) ?? c.storedKey(raw.keyRef);
+        return listModels(url, key, apiUrl(url, 'models'));
+      }
       default:
         throw new Error('unknown request');
     }
@@ -141,6 +152,11 @@ async function main(): Promise<void> {
   Mic.installPermissionHandlers();
 
   const prefs = new PrefsStore(app.getPath('userData'));
+  const keys = new KeyStore(app.getPath('userData'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plain) => safeStorage.encryptString(plain),
+    decrypt: (data) => safeStorage.decryptString(data),
+  });
   if (app.isPackaged && !mock && process.platform === 'darwin') {
     // First launch after an update: make the new bundle's KelpieDriver the running one before core connects.
     try {
@@ -155,8 +171,9 @@ async function main(): Promise<void> {
     }
   }
   const c: Controller = new Controller({
-    link: buildLink(),
+    link: buildLink(keys),
     prefs,
+    keys,
     snapshot: !!snapshotDir,
     // The Windows driver is per-monitor DPI aware: its frames are physical pixels.
     physicalCoords: process.platform === 'win32' && !mock,

@@ -7,6 +7,7 @@
 import './settings.css';
 
 import type { Settings, TierId } from '@kelpie/protocol';
+import { PROVIDERS, providerById, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import type { AppState } from '../../shared/ipc.ts';
@@ -297,7 +298,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
     'div',
     null,
     h('h1.title', null, 'Safety & Privacy'),
-    h('p.lede', null, `Nothing leaves ${thisComputer()} unless you set up a model on another computer. Kelpie’s safety checks are rules, not model guesses.`),
+    h('p.lede', null, `Nothing leaves ${thisComputer()} unless you connect a cloud model or a model on another computer. Kelpie’s safety checks are rules, not model guesses.`),
     h('h2.group', null, 'Always off limits'),
     h(
       'div.box',
@@ -344,59 +345,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   };
   tierSel.addEventListener('change', () => set({ tierOverride: (tierSel.value || null) as TierId | null }));
 
-  // Endpoint
-  const ep = state!.settings.endpoint;
-  const epToggle = toggle({
-    label: 'Use a model on another computer',
-    hint: 'Any OpenAI-compatible server on your network, such as LM Studio or Minnow. Screens go only to the address you enter.',
-    checked: !!ep,
-    onChange: (on) => {
-      epFields.hidden = !on;
-      if (!on) set({ endpoint: null });
-    },
-  });
-  const url = h('input.input.wide', { type: 'url', id: 'ep-url', placeholder: 'http://studio.local:1234/v1', spellcheck: 'false', value: ep?.url ?? '' }) as HTMLInputElement;
-  const model = h('input.input.wide', { type: 'text', id: 'ep-model', placeholder: 'qwen3.6-35b-a3b', spellcheck: 'false', value: ep?.model ?? '' }) as HTMLInputElement;
-  const keyRef = h('input.input.wide', { type: 'text', id: 'ep-key', placeholder: isWindows() ? 'Credential name (optional)' : 'Keychain item name (optional)', spellcheck: 'false', value: ep?.apiKeyRef ?? '' }) as HTMLInputElement;
-  const role = h('select.input', { id: 'ep-role' }, h('option', { value: 'escalation' }, 'When the local model is stuck'), h('option', { value: 'primary' }, 'For everything')) as HTMLSelectElement;
-  role.value = ep?.role ?? 'escalation';
-  const vision = h('select.input', { id: 'ep-vision' }, h('option', { value: 'no' }, 'Text only'), h('option', { value: 'yes' }, 'Send screenshots too (vision model)')) as HTMLSelectElement;
-  vision.value = ep?.vision ? 'yes' : 'no';
-  const epErr = h('div.field-error', { role: 'alert' });
-  const save = h('button.btn.primary.save', {
-    type: 'button',
-    onclick: () => {
-      if (!/^https?:\/\/.+/i.test(url.value.trim())) {
-        epErr.textContent = 'Enter a full address starting with http:// or https://';
-        return;
-      }
-      if (!model.value.trim()) {
-        epErr.textContent = 'Enter the model name the server uses.';
-        return;
-      }
-      epErr.textContent = '';
-      set({ endpoint: { url: url.value.trim(), model: model.value.trim(), role: role.value as 'escalation' | 'primary', ...(keyRef.value.trim() ? { apiKeyRef: keyRef.value.trim() } : {}), ...(vision.value === 'yes' ? { vision: true } : {}) } });
-      save.textContent = 'Saved';
-      window.setTimeout(() => (save.textContent = 'Save'), 1400);
-    },
-  }, 'Save');
-  const epFields = h(
-    'div.endpoint',
-    { hidden: !ep },
-    h('label', { for: 'ep-url' }, 'Address'),
-    url,
-    h('label', { for: 'ep-model' }, 'Model'),
-    model,
-    h('label', { for: 'ep-key' }, 'API key'),
-    keyRef,
-    h('label', { for: 'ep-role' }, 'Use it'),
-    role,
-    h('label', { for: 'ep-vision' }, 'Screens'),
-    vision,
-    h('span'),
-    epErr,
-    save,
-  );
+  const endpoint = endpointSection();
 
   const calib = h('div.hint');
   const el = h(
@@ -410,8 +359,8 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     h('h2.group', null, 'Models'),
     modelBox,
     h('div.button-row', null, h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'models.prepare' }) }, 'Download & Prepare'), h('button.btn', { type: 'button', onclick: () => { calib.textContent = 'Measuring… about 20 seconds.'; kelpie.send({ type: 'calibrate' }); } }, 'Run Speed Test'), calib),
-    h('h2.group', null, 'Another computer'),
-    h('div.box', null, epToggle.el, epFields),
+    h('h2.group', null, 'Cloud models and other computers'),
+    endpoint.el,
   );
   return {
     el,
@@ -435,6 +384,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
           h('dd', null, f.download),
         ),
       );
+      endpoint.update(st);
       fillTiers(st.detectedTier);
       if (document.activeElement !== tierSel) tierSel.value = st.settings.tierOverride ?? '';
       const list = st.status?.models ?? [];
@@ -451,6 +401,210 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
         const c = st.calibration;
         calib.textContent = `Prefill ${c.prefillTokPerSec ?? '–'} tok/s · decode ${c.decodeTokPerSec ?? '–'} tok/s → ${TIERS[c.tier].name}`;
       }
+    },
+  };
+}
+
+// ── Cloud models and other computers ───────────────────────────────────────
+
+/** Key name for an endpoint that isn't a preset (the environment variable also works). */
+const CUSTOM_KEY_REF = 'KELPIE_ENDPOINT_KEY';
+const CUSTOM: ProviderPreset = { id: '', name: 'Other', blurb: 'Any OpenAI-compatible server', url: '', keyRef: CUSTOM_KEY_REF, model: '' };
+
+/**
+ * One-click setup for a model provider (PROVIDERS) or any OpenAI-compatible
+ * server: pick it, paste a key, pick a model. The key goes to Kelpie.app,
+ * which keeps it encrypted; this window never sees it again.
+ */
+function endpointSection(): { el: HTMLElement; update: (s: AppState) => void } {
+  const ep = state!.settings.endpoint;
+  let stored = new Set(state!.storedKeys);
+  // The preset it was set up from; an endpoint set up by hand is "Other".
+  let preset: ProviderPreset = providerById(ep?.provider) ?? CUSTOM;
+  // An endpoint set up before presets keeps its own key name.
+  const keyRefOf = (p: ProviderPreset): string => (p.id ? p.keyRef : ep && !ep.provider && validKeyRef(ep.apiKeyRef) ? ep.apiKeyRef : CUSTOM_KEY_REF);
+
+  const onToggle = toggle({
+    label: 'Use a cloud model or another computer',
+    hint: `Connect a provider such as OpenRouter or DeepSeek, or any OpenAI-compatible server such as LM Studio. Off by default: then nothing leaves ${thisComputer()}.`,
+    checked: !!ep,
+    onChange: (on) => {
+      body.hidden = !on;
+      if (!on) set({ endpoint: null });
+    },
+  });
+
+  // Provider buttons
+  const buttons = new Map<string, HTMLButtonElement>();
+  const grid = h('div.providers', { role: 'group', 'aria-label': 'Provider' });
+  for (const p of [...PROVIDERS, CUSTOM]) {
+    const b = h('button.provider', { type: 'button', 'aria-pressed': 'false', title: p.blurb, onclick: () => choose(p, true) }, h('span.p-name', null, p.name), h('span.p-blurb', null, p.blurb)) as HTMLButtonElement;
+    buttons.set(p.id, b);
+    grid.append(b);
+  }
+
+  const about = h('div.provider-about');
+  const keyPageBtn = h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'open.keyPage', provider: preset.id }) }, 'Get a Key') as HTMLButtonElement;
+  const url = h('input.input.wide', { type: 'url', id: 'ep-url', placeholder: 'http://studio.local:1234/v1', spellcheck: 'false', value: ep?.url ?? '' }) as HTMLInputElement;
+  const key = h('input.input.wide', { type: 'password', id: 'ep-key', spellcheck: 'false', autocomplete: 'off' }) as HTMLInputElement;
+  const keyState = h('span.hint.key-state', { role: 'status' });
+  const removeKey = h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'endpoint.key', ref: keyRefOf(preset), key: null }) }, 'Remove Key') as HTMLButtonElement;
+  const keyRow = h('div.inline', null, key, removeKey);
+  const listId = 'ep-models';
+  const modelList = h('datalist', { id: listId });
+  const model = h('input.input.wide', { type: 'text', id: 'ep-model', list: listId, placeholder: 'Pick or type a model', spellcheck: 'false', value: ep?.model ?? '' }) as HTMLInputElement;
+  const loadBtn = h('button.btn', { type: 'button', onclick: () => void loadModels(true) }, 'List Models') as HTMLButtonElement;
+  const modelState = h('div.hint', { role: 'status' });
+  const role = h('select.input', { id: 'ep-role' }, h('option', { value: 'escalation' }, 'When the local model is stuck'), h('option', { value: 'primary' }, 'For everything')) as HTMLSelectElement;
+  role.value = ep?.role ?? 'escalation';
+  const vision = h('select.input', { id: 'ep-vision' }, h('option', { value: 'no' }, 'Text only'), h('option', { value: 'yes' }, 'Send screenshots too (vision model)')) as HTMLSelectElement;
+  vision.value = ep?.vision ? 'yes' : 'no';
+  const privacyNote = h('div.hint.privacy-note');
+  const epErr = h('div.field-error', { role: 'alert' });
+
+  const keyLabel = h('label', { for: 'ep-key' }, 'API key');
+  const fields = h(
+    'div.endpoint',
+    null,
+    h('span.label', null, 'Provider'),
+    h('div.inline', null, about, keyPageBtn),
+    h('label', { for: 'ep-url' }, 'Address'),
+    url,
+    keyLabel,
+    h('div', null, keyRow, keyState),
+    h('label', { for: 'ep-model' }, 'Model'),
+    h('div', null, h('div.inline', null, model, loadBtn), modelList, modelState),
+    h('label', { for: 'ep-role' }, 'Use it'),
+    role,
+    h('label', { for: 'ep-vision' }, 'Screens'),
+    vision,
+    h('span'),
+    privacyNote,
+    h('span'),
+    epErr,
+  );
+  const save = h('button.btn.primary.save', { type: 'button', onclick: () => onSave() }, 'Save') as HTMLButtonElement;
+  fields.append(h('span'), save);
+  const body = h('div', { hidden: !ep }, grid, fields);
+
+  const hasKey = (): boolean => stored.has(keyRefOf(preset));
+  const needsKey = (): boolean => !preset.local && !!preset.id;
+
+  function drawKey(): void {
+    const ref = keyRefOf(preset);
+    const have = stored.has(ref);
+    const local = preset.local === true;
+    keyLabel.hidden = local;
+    keyRow.parentElement!.hidden = local;
+    removeKey.hidden = !have;
+    key.placeholder = have ? (isWindows() ? 'Saved, encrypted for your Windows account. Paste to replace' : 'Saved in your Keychain. Paste to replace') : needsKey() ? `Paste your ${preset.name} key` : 'Optional';
+    keyState.textContent = have ? 'Key saved.' : '';
+    keyPageBtn.hidden = !preset.keyPage;
+  }
+
+  function choose(p: ProviderPreset, fromClick: boolean): void {
+    const changed = p.id !== preset.id;
+    preset = p;
+    for (const [id, b] of buttons) b.setAttribute('aria-pressed', String(id === p.id));
+    about.replaceChildren(h('b', null, p.name), h('span.hint', null, ` ${p.blurb}`));
+    if (fromClick && changed) {
+      url.value = p.url;
+      model.value = p.model;
+      key.value = '';
+      modelList.replaceChildren();
+      modelState.textContent = '';
+      epErr.textContent = '';
+    }
+    url.placeholder = p.url || 'http://studio.local:1234/v1';
+    drawKey();
+    privacyNote.textContent = p.local || !p.id
+      ? 'Kelpie sends your request and what it reads on screen only to this address.'
+      : `Kelpie sends your request and what it reads on screen to ${p.name}, and screenshots too if Screens is on. ${p.name}’s own privacy terms apply.`;
+    if (fromClick && changed && (hasKey() || p.local)) void loadModels(false);
+    if (fromClick) (p.id && !p.local && !hasKey() ? key : model).focus();
+  }
+
+  let loadSeq = 0;
+  async function loadModels(asked: boolean): Promise<void> {
+    const address = url.value.trim();
+    if (!/^https?:\/\/.+/i.test(address)) {
+      if (asked) modelState.textContent = 'Enter the address first.';
+      return;
+    }
+    const seq = ++loadSeq;
+    loadBtn.disabled = true;
+    modelState.textContent = 'Asking for models…';
+    const typed = key.value.trim();
+    try {
+      const r = await kelpie.invoke({ type: 'endpoint.models', url: address, keyRef: keyRefOf(preset), ...(typed ? { key: typed } : {}) });
+      if (seq !== loadSeq) return;
+      if (r.ok) {
+        modelList.replaceChildren(...r.models.map((m) => h('option', { value: m })));
+        modelState.textContent = `${r.models.length} model${r.models.length === 1 ? '' : 's'} available. Pick one from the list or type its name.`;
+        // A suggested model the provider doesn't offer (renamed, retired): let the user pick instead.
+        if (model.value.trim() === preset.model && !r.models.includes(preset.model)) model.value = '';
+      } else {
+        modelState.textContent = r.error;
+      }
+    } catch {
+      if (seq === loadSeq) modelState.textContent = 'Couldn’t ask for models. You can still type a model name.';
+    } finally {
+      if (seq === loadSeq) loadBtn.disabled = false;
+    }
+  }
+  key.addEventListener('change', () => {
+    if (key.value.trim()) void loadModels(false);
+  });
+
+  function onSave(): void {
+    const address = url.value.trim();
+    if (!/^https?:\/\/.+/i.test(address)) {
+      epErr.textContent = 'Enter a full address starting with http:// or https://';
+      return;
+    }
+    const typed = key.value.trim().replace(/^Bearer\s+/i, '');
+    if (typed && /\s/.test(typed)) {
+      epErr.textContent = 'That doesn’t look like an API key. Paste the whole key, without spaces.';
+      return;
+    }
+    if (needsKey() && !typed && !hasKey()) {
+      epErr.textContent = `Paste your ${preset.name} API key.`;
+      key.focus();
+      return;
+    }
+    if (!model.value.trim()) {
+      epErr.textContent = 'Pick a model, or type the name the server uses.';
+      model.focus();
+      return;
+    }
+    epErr.textContent = '';
+    const ref = keyRefOf(preset);
+    if (typed && !preset.local) {
+      kelpie.send({ type: 'endpoint.key', ref, key: typed });
+      key.value = '';
+    }
+    const withKey = !preset.local && (typed || hasKey() || (!preset.id && ep?.apiKeyRef === ref));
+    set({
+      endpoint: {
+        url: address,
+        model: model.value.trim(),
+        role: role.value as 'escalation' | 'primary',
+        ...(withKey ? { apiKeyRef: ref } : {}),
+        ...(preset.id ? { provider: preset.id } : {}),
+        ...(vision.value === 'yes' ? { vision: true } : {}),
+      },
+    });
+    save.textContent = 'Saved';
+    window.setTimeout(() => (save.textContent = 'Save'), 1400);
+  }
+
+  choose(preset, false);
+  const el = h('div.box', null, onToggle.el, body);
+  return {
+    el,
+    update: (st) => {
+      stored = new Set(st.storedKeys);
+      drawKey();
     },
   };
 }

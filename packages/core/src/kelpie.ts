@@ -143,6 +143,8 @@ export class Kelpie {
   private commandPrev: string | null = null;
   /** Kelpie.app decides what a spoken command runs (onboarding practice): see `voice.hold`. */
   private holdSpoken = false;
+  /** Endpoint API keys from Kelpie.app, by name. Memory only. */
+  private secrets = new Map<string, string>();
   private readonly shutdownCtl = new AbortController();
   private get shutdownSignal(): AbortSignal {
     return this.shutdownCtl.signal;
@@ -241,7 +243,7 @@ export class Kelpie {
     const switching = !!this.profile;
     this.profile = profile;
     if (this.models) this.models.setProfile(profile);
-    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), emit: this.opts.emit, log: this.log });
+    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), secret: (ref) => this.secrets.get(ref), emit: this.opts.emit, log: this.log });
     this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
     this.emitStatus();
     // The user picked this profile: get its model (download if needed) and warm it.
@@ -966,6 +968,9 @@ export class Kelpie {
           return;
         case 'settings.set':
           this.settings.set(cmd.patch);
+          return;
+        case 'secrets.set':
+          this.secrets = new Map(Object.entries(cmd.secrets ?? {}).filter(([k, v]) => typeof k === 'string' && typeof v === 'string' && v.length > 0));
           return;
         case 'status.get':
           this.emitStatus();
