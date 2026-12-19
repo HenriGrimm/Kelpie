@@ -400,3 +400,40 @@ test('overheard talk the pilot calls "not for me" ends quietly; with the name it
   assert.equal(outcome2.notForMe, undefined);
   assert.doesNotMatch(named.calls[0].messages.at(-1)!.content as string, /Heard without your name/);
 });
+
+test('cmd+q quits through the menu item bound to ⌘Q (Chrome ignores a tapped ⌘Q), and falls back to the keys', async () => {
+  const prev = process.env.KELPIE_PLATFORM;
+  process.env.KELPIE_PLATFORM = 'darwin';
+  try {
+    const chrome = (shortcuts?: Record<string, string>) => {
+      const driver = new MockDriver();
+      const quits: string[] = [];
+      driver.addApp({
+        info: { pid: 80, bundleId: 'com.google.Chrome', name: 'Google Chrome', active: true, hidden: false },
+        window: { title: 'New Tab', frame: [0, 0, 1200, 800] },
+        nodes: [{ id: 1, role: 'AXButton', label: 'Reload', frame: [10, 10, 20, 20] }],
+        menuShortcuts: shortcuts,
+        onMenu: (path) => void quits.push(`menu:${path.join(' > ')}`),
+        onKeys: (combo) => void quits.push(`keys:${combo}`),
+      });
+      return { driver, quits };
+    };
+
+    const a = chrome({ q: 'Quit Google Chrome' });
+    let h = harness(a.driver, scriptedPilot(['> Quit Chrome\nkey cmd+q', 'done "quit"']));
+    let outcome = await new TaskSession(h.deps, 'quit chrome').run();
+    assert.equal(outcome.ok, true, outcome.summary);
+    assert.deepEqual(a.quits, ['menu:Quit Google Chrome']);
+    // Still judged as the key: Quit is confirmed like any ⌘Q.
+    assert.equal(h.confirms.length, 1);
+
+    const b = chrome(undefined);
+    h = harness(b.driver, scriptedPilot(['> Quit\nkey cmd+q', 'done "quit"']));
+    outcome = await new TaskSession(h.deps, 'quit the app').run();
+    assert.equal(outcome.ok, true, outcome.summary);
+    assert.deepEqual(b.quits, ['keys:cmd+q']);
+  } finally {
+    if (prev === undefined) delete process.env.KELPIE_PLATFORM;
+    else process.env.KELPIE_PLATFORM = prev;
+  }
+});

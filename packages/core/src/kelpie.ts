@@ -993,6 +993,11 @@ export class Kelpie {
           if (cmd.kind === 'microphone') return; // Kelpie.app asks for its own microphone access
           await this.driver?.call('permissions.request', { kind: cmd.kind });
           return;
+        case 'permissions.reset': {
+          const r = await this.driver?.call('permissions.reset', { kind: cmd.kind });
+          this.log(r?.reset === false ? 'warn' : 'info', `permissions.reset ${cmd.kind}: ${JSON.stringify(r ?? null)}`);
+          return;
+        }
         case 'driver.install':
           await this.installDriver();
           return;

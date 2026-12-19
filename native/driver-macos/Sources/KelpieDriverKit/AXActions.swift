@@ -258,6 +258,45 @@ extension Driver {
         return ["ok": true]
     }
 
+    // MARK: ax.menuShortcut
+
+    /// Presses the frontmost app's menu item bound to ⌘<key> (⌘ alone, no other modifier),
+    /// found by its key equivalent rather than its title. Used for ⌘Q: Chrome and some other
+    /// apps ignore a tapped ⌘Q ("Hold ⌘Q to Quit"), but their Quit menu item always works.
+    func axMenuShortcut(_ p: Params) throws -> Any {
+        try AX.requireTrusted()
+        let key = try p.string("key")
+        guard key.count == 1 else { throw DriverError.badRequest("key must be one character") }
+        let pid: pid_t
+        if let given = try p.optInt("pid") { pid = pid_t(given) } else {
+            guard let f = NSWorkspace.shared.frontmostApplication else { throw DriverError.notFound("no frontmost app") }
+            pid = f.processIdentifier
+        }
+        try FloorGuard.check(pid: pid)
+        let appEl = AX.app(pid)
+        guard let bar = AX.element(appEl, kAXMenuBarAttribute) else { throw DriverError.notFound("app has no menu bar") }
+        let wanted = key.uppercased()
+        // Menu bar items in order (the app menu comes right after the Apple menu), two levels deep.
+        for top in AX.elements(bar, kAXChildrenAttribute) {
+            guard let menu = AX.elements(top, kAXChildrenAttribute).first(where: { AX.string($0, kAXRoleAttribute) == "AXMenu" }) else { continue }
+            for item in AX.elements(menu, kAXChildrenAttribute) {
+                guard let ch = AX.string(item, kAXMenuItemCmdCharAttribute), ch.uppercased() == wanted else { continue }
+                // kAXMenuItemCmdModifiersAttribute: 0 is ⌘ alone (1 shift, 2 option, 4 control, 8 no ⌘).
+                let mods = (AX.attr(item, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? -1
+                guard mods == 0 else { continue }
+                let title = AX.string(item, kAXTitleAttribute) ?? ""
+                if AX.bool(item, kAXEnabledAttribute) == false { throw DriverError.failed("menu item '\(title)' is disabled") }
+                AXUIElementSetMessagingTimeout(item, AX.actionTimeout)
+                let err = AXUIElementPerformAction(item, kAXPressAction as CFString)
+                guard err == .success || err == .cannotComplete else {
+                    throw DriverError.failed("could not press menu item: \(AX.errorName(err))")
+                }
+                return ["ok": true, "title": title]
+            }
+        }
+        throw DriverError.notFound("no menu item uses ⌘\(wanted)")
+    }
+
     // MARK: ax.scroll
 
     /// Scrolls the element by `amount` steps (each 3 lines, like a mouse-wheel notch) with wheel events at its center.

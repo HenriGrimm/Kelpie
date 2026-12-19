@@ -187,6 +187,19 @@ export class MockCore implements CoreLink {
           }, 1400);
         }
         return;
+      case 'permissions.reset': {
+        // Like the real driver: the grant is gone, the driver restarts, then the prompt is answered.
+        const kind = cmd.kind;
+        if (this.core.permissions) this.core.permissions[kind] = false;
+        this.core.driver = 'connecting';
+        this.pushStatus();
+        setTimeout(() => {
+          this.core.driver = 'connected';
+          if (this.core.permissions) this.core.permissions[kind] = true;
+          this.pushStatus();
+        }, 1600);
+        return;
+      }
       case 'driver.install':
         this.core.driver = 'connecting';
         this.pushStatus();

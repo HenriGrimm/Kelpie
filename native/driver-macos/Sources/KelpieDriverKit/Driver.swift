@@ -69,6 +69,7 @@ public final class Driver {
         activity.onActivity = { [weak self] kind in self?.broadcast("userActivity", ["kind": kind]) }
         HotkeyManager.shared.onEvent = { [weak self] id, phase in self?.broadcast("hotkey", ["id": id, "phase": phase]) }
         work.async { self.restoreLeftoverFlags() }
+        Permissions.resumePendingRequest()
         let pin = CodeSigning.shouldPinPeer()
         let me = CodeSigning.selfInfo()
         Log.driver.notice("KelpieDriver \(KelpieIdentity.version, privacy: .public) started pid=\(getpid()) team=\(me.teamID ?? "adhoc", privacy: .public) ax=\(AXIsProcessTrusted()) \(pin.reason, privacy: .public)")
@@ -218,7 +219,11 @@ public final class Driver {
         route("permissions.status", fast: true) { _, _ in Permissions.status() }
         route("permissions.request") { p, _ in
             guard let kind = try p.optEnum("kind", Permissions.kinds) else { throw DriverError.badRequest("missing 'kind'") }
-            return ["opened": Permissions.request(kind)]
+            return Permissions.request(kind)
+        }
+        route("permissions.reset") { p, _ in
+            guard let kind = try p.optEnum("kind", Permissions.cached) else { throw DriverError.badRequest("missing 'kind'") }
+            return Permissions.reset(kind)
         }
         route("permissions.open", fast: true) { p, _ in
             guard let kind = try p.optEnum("kind", Permissions.kinds) else { throw DriverError.badRequest("missing 'kind'") }
@@ -271,6 +276,7 @@ public final class Driver {
         route("ax.select") { [unowned self] p, _ in try self.axSelect(p) }
         route("ax.showMenu") { [unowned self] p, _ in try self.axShowMenu(p) }
         route("ax.menu") { [unowned self] p, _ in try self.axMenu(p) }
+        route("ax.menuShortcut") { [unowned self] p, _ in try self.axMenuShortcut(p) }
         route("ax.scroll") { [unowned self] p, _ in try self.axScroll(p) }
 
         // Input

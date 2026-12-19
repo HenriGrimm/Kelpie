@@ -25,7 +25,7 @@ import { compactObservation, diffObservation, formatFindResults, sameObservation
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
 import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
-import { onDenyList } from '../platform.ts';
+import { currentOS, onDenyList } from '../platform.ts';
 import { matchFastPath } from './fastpath.ts';
 import { firstUserMessage, NOT_FOR_ME, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
 
@@ -649,9 +649,22 @@ export class TaskSession {
       case 'type':
         await d.call('input.type', { text: action.text, method: 'auto' });
         return { ok: true };
-      case 'key':
+      case 'key': {
+        if (action.combo === 'cmd+q' && currentOS() === 'darwin') {
+          // Chrome (and apps like it) ignore a tapped ⌘Q and show "Hold ⌘Q to Quit"; the
+          // app's Quit menu item always works, so press the item bound to ⌘Q instead.
+          // The classifier already judged this as the key cmd+q (Quit). Older drivers lack
+          // ax.menuShortcut; then, or if no item has ⌘Q, fall back to the keys.
+          try {
+            const r = await d.call('ax.menuShortcut', { key: 'q' });
+            return { ok: true, detail: r.title ? `chose ${r.title} from the menu` : undefined };
+          } catch (error) {
+            if (error instanceof DriverError && (error.code === 'floor' || error.code === 'not_permitted')) throw error;
+          }
+        }
         await d.call('input.keys', { combo: action.combo, repeat: action.repeat });
         return { ok: true };
+      }
       case 'menu':
         await d.call('ax.menu', { path: action.path });
         return { ok: true };

@@ -132,7 +132,13 @@ export interface DriverMethods {
   };
   'permissions.status': { params: Record<string, never>; result: Permissions };
   /** Triggers the system prompt where macOS has one (AX, screen capture); otherwise opens Settings. */
-  'permissions.request': { params: { kind: PermissionKind }; result: { opened: boolean } };
+  'permissions.request': { params: { kind: PermissionKind }; result: { opened: boolean; restarting?: boolean } };
+  /**
+   * Removes Kelpie's privacy-database entry for an Accessibility or Screen Recording grant
+   * (`tccutil reset`), then asks again. For entries macOS won't turn on, or that grant the
+   * wrong thing. With `restarting`, the driver exits and asks from a fresh process.
+   */
+  'permissions.reset': { params: { kind: 'accessibility' | 'screenRecording' }; result: { reset: boolean; restarting: boolean; opened?: boolean } };
   'permissions.open': { params: { kind: PermissionKind }; result: { opened: boolean } };
 
   'system.info': { params: Record<string, never>; result: SystemInfo };
@@ -179,6 +185,8 @@ export interface DriverMethods {
   'ax.showMenu': { params: { id: number; fp?: string }; result: { ok: true } };
   /** Presses a menu-bar path, e.g. ["File", "Export…"]. Matching is case-insensitive, ignores trailing "…"/"...". */
   'ax.menu': { params: { pid?: number; path: string[] }; result: { ok: true } };
+  /** macOS: press the app's menu item whose key equivalent is ⌘<key> (⌘ alone), e.g. key "q" for Quit. Drivers before 0.1.5 answer bad_request. */
+  'ax.menuShortcut': { params: { pid?: number; key: string }; result: { ok: true; title: string } };
   'ax.scroll': { params: { id: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }; result: { ok: true } };
 
   'input.click': {

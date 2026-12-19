@@ -44,6 +44,8 @@ export interface MockApp {
   onType?: (text: string, scene: MockDriver) => void;
   /** Return true when the app has this menu item; other paths fail as not_found, like the real driver. */
   onMenu?: (path: string[], scene: MockDriver) => boolean | void;
+  /** Menu items by their ⌘ key equivalent (lower-case key → title), for ax.menuShortcut. Pressing one calls onMenu([title]). */
+  menuShortcuts?: Record<string, string>;
 }
 
 export const MOCK_SCRIPTS: ScriptInfo[] = [
@@ -235,6 +237,12 @@ export class MockDriver implements Driver {
         const common = /^(file > (new|open|save|close|print)|edit > (undo|redo|cut|copy|paste|select all|find)|view > |window > )/i.test(p.path.join(' > '));
         if (!handled && !common) throw new DriverError('not_found', `no menu item ${p.path.join(' > ')} in ${this.front?.info.name}`, method);
         return r({ ok: true });
+      }
+      case 'ax.menuShortcut': {
+        const title = this.front?.menuShortcuts?.[p.key.toLowerCase()];
+        if (!title) throw new DriverError('not_found', `no menu item uses ⌘${p.key.toUpperCase()}`, method);
+        this.front?.onMenu?.([title], this);
+        return r({ ok: true, title });
       }
       case 'input.keys':
         this.front?.onKeys?.(p.combo, this);
