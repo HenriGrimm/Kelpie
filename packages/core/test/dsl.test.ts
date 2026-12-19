@@ -137,3 +137,43 @@ describe('replies from models that write their own action format', () => {
     assert.throws(() => parseTurn('press #x> note'), ParseError);
   });
 });
+
+describe('lenient reading of what models actually wrote (live run, 2026-12-19)', () => {
+  const one = (reply: string) => parseTurn(reply).actions;
+
+  it('done with quotes inside, or without quotes', () => {
+    assert.deepEqual(one('> found it\ndone "The article\'s title is "Kelpies at work"."'), [{ kind: 'done', summary: 'The article\'s title is "Kelpies at work".' }]);
+    assert.deepEqual(one('done Created note "Groceries" with eggs, milk and bread.'), [{ kind: 'done', summary: 'Created note "Groceries" with eggs, milk and bread.' }]);
+  });
+
+  it('text left after the closing quote', () => {
+    assert.deepEqual(one('> fill\nset #83 "Thanks!"Done.'), [{ kind: 'set', id: 83, text: 'Thanks!' }]);
+    assert.deepEqual(one('> fill\ntype "Groceries"</type>'), [{ kind: 'type', text: 'Groceries' }]);
+  });
+
+  it('real line breaks inside a quoted string', () => {
+    assert.deepEqual(one('> write\nset #63 "Hi Dana,\n\nSee you Tuesday.\nHenri"\npress #50'), [
+      { kind: 'set', id: 63, text: 'Hi Dana,\n\nSee you Tuesday.\nHenri' },
+      { kind: 'press', id: 50 },
+    ]);
+  });
+
+  it('the action at the end of the note line', () => {
+    const t = parseTurn('> I\'m checking Mail first. open_app "Mail"');
+    assert.deepEqual(t.actions, [{ kind: 'open_app', app: 'Mail' }]);
+    assert.equal(t.note, 'I\'m checking Mail first.');
+    assert.throws(() => parseTurn('> I will press the big button'), ParseError);
+  });
+
+  it('broken and prefixed tool calls', () => {
+    assert.deepEqual(one('<function=mac_press><parameter=id>50</parameter></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('<function=set>#60 "dana@example.com"</function>'), [{ kind: 'set', id: 60, text: 'dana@example.com' }]);
+    assert.deepEqual(one('<function=press>#50</parameter></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('<function=open_app><parameter=Mail</parameter></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+  });
+
+  it('still rejects a garbled action', () => {
+    assert.throws(() => parseTurn('> x\npress #abc'), ParseError);
+    assert.throws(() => parseTurn('> x\nset #5'), ParseError);
+  });
+});

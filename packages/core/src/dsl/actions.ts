@@ -391,13 +391,21 @@ export function actionFromCall(verbRaw: string, args: Args): string | null {
   }
 }
 
+/** A tool name as a Kelpie verb: as it is, or without a made-up prefix ("mac_press", "computer_open_app"). */
+function toolVerb(name: string): string | null {
+  const v = name.trim().toLowerCase();
+  if (ACTION_VERBS.has(v)) return v;
+  const cut = v.slice(v.indexOf('_') + 1);
+  return v.includes('_') && ACTION_VERBS.has(cut) ? cut : null;
+}
+
 /** The verb and arguments of a JSON object a model wrote as its action, if it is one. */
 function callFromJson(obj: unknown): string | null {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
   const o = obj as Args;
   const fn = (o.function && typeof o.function === 'object' ? o.function : null) as Args | null;
   const verb = pick(o, 'action', 'name', 'tool', 'type', 'verb') ?? (fn ? pick(fn, 'name') : undefined);
-  if (typeof verb !== 'string') return null;
+  if (typeof verb !== 'string' || !toolVerb(verb)) return null;
   let args: unknown = pick(o, 'arguments', 'args', 'parameters', 'params', 'input') ?? (fn ? pick(fn, 'arguments') : undefined);
   if (typeof args === 'string') {
     try {
@@ -409,7 +417,7 @@ function callFromJson(obj: unknown): string | null {
   const merged: Args = { ...o, ...(args && typeof args === 'object' ? (args as Args) : {}) };
   // "type" names the verb here, not the text to type.
   if (merged.type === verb) delete merged.type;
-  return actionFromCall(verb, merged);
+  return actionFromCall(toolVerb(verb)!, merged);
 }
 
 /**
@@ -423,11 +431,20 @@ function callFromJson(obj: unknown): string | null {
 export function rewriteStructured(text: string): string {
   let out = text;
   if (/<function[=\s>]|<tool_call>/i.test(out)) {
-    out = out.replace(/<function=([a-z_]+)>([\s\S]*?)<\/function>/gi, (whole, verb: string, body: string) => {
+    out = out.replace(/<function=([a-z_]+)>([\s\S]*?)<\/function>/gi, (whole, rawVerb: string, body: string) => {
+      const verb = toolVerb(rawVerb);
+      if (!verb) return whole;
       const args: Args = {};
       const params = [...body.matchAll(/<parameter=([a-z_]+)>([\s\S]*?)<\/parameter>/gi)];
       for (const m of params) args[m[1]] = m[2].trim();
-      if (!params.length && body.trim()) args._ = body.trim();
+      if (!params.length) {
+        // Broken tags ("<parameter=Mail</parameter>", a stray "</parameter>"): keep only the text.
+        const bare = body.replace(/<parameter=([^<>]*)<\/parameter>/gi, '$1').replace(/<\/?parameter[^>]*>/gi, '').trim();
+        // The whole action line as the body: <function=set>#60 "dana@example.com"</function>.
+        const asLine = bare ? tryParseAction(`${verb} ${bare}`) : verb === 'look' ? tryParseAction('look') : null;
+        if (asLine) return `\n${formatAction(asLine)}\n`;
+        if (bare) args._ = bare;
+      }
       const line = actionFromCall(verb, args);
       return line ? `\n${line}\n` : whole;
     });
@@ -468,12 +485,73 @@ function actionBeforeNote(line: string): Action | null {
   return null;
 }
 
+/** Verbs whose last argument is a quoted string. */
+const STRING_LAST = new Set(['set', 'type', 'find', 'open_app', 'open_url', 'shortcut', 'menu', 'click', 'ask', 'done', 'fail']);
+/** Verbs whose string is prose for the user: written without quotes, it is still the text. */
+const PROSE_VERBS = new Set(['ask', 'done', 'fail']);
+
+/**
+ * A string action that doesn't parse as written, read leniently: the text runs
+ * from the first quote to the last (`done "The title is "Kelpies"."`, `set #83
+ * "…"Done.`, `type "…"</type>`), and ask/done/fail without a leading quote
+ * take the rest of the line (`done Created the note "Groceries"`).
+ */
+function lenientAction(line: string): Action | null {
+  const m = /^([a-z_]+)\s*/.exec(line);
+  if (!m || !STRING_LAST.has(m[1])) return null;
+  const verb = m[1];
+  const rest = line.slice(m[0].length).trim();
+  const first = rest.indexOf('"');
+  if (PROSE_VERBS.has(verb) && first !== 0) return rest ? tryParseAction(`${verb} ${quote(rest)}`) : null;
+  const last = rest.lastIndexOf('"');
+  if (first < 0 || last <= first) return null;
+  const value = rest.slice(first + 1, last).replace(/\\(["\\nt])/g, (_, c: string) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+  return tryParseAction(`${verb} ${rest.slice(0, first)}${quote(value)}`);
+}
+
+const openQuotes = (line: string): boolean => (line.replace(/\\./g, '').match(/"/g)?.length ?? 0) % 2 === 1;
+
+/** Joins an action whose quoted text runs over several lines ("set #63 "Hi Dana,⏎⏎Thanks…"") into one line. */
+function joinOpenStrings(lines: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    const bare = line.trim().replace(/^[-*]\s+/, '');
+    if (startsWithVerb(bare) && openQuotes(line)) {
+      let j = i + 1;
+      let joined = line;
+      while (j < lines.length && j - i <= 40) {
+        joined += `\\n${lines[j]}`;
+        if (openQuotes(lines[j])) break;
+        j++;
+      }
+      if (j < lines.length && j - i <= 40) {
+        line = joined;
+        i = j;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** An action written at the end of the note line ("> Checking Mail… open_app "Mail""), or null. */
+function actionInNote(note: string): { note: string; action: Action } | null {
+  for (const m of note.matchAll(/(?:^|\s)([a-z_]+) (?=["#])/g)) {
+    if (!ACTION_VERBS.has(m[1])) continue;
+    const at = m.index! + m[0].indexOf(m[1]);
+    const action = tryParseAction(note.slice(at));
+    if (action) return { note: note.slice(0, at).trim(), action };
+  }
+  return null;
+}
+
 export function parseTurn(raw: string): Turn {
   const text = rewriteStructured(raw);
   let note: string | null = null;
   let seenNote = false;
   const actions: Action[] = [];
-  for (const rawLine of text.split('\n')) {
+  for (const rawLine of joinOpenStrings(text.split('\n'))) {
     let line = rawLine.trim();
     if (!line || line.startsWith('```')) continue;
     if (line.startsWith('>')) {
@@ -498,9 +576,9 @@ export function parseTurn(raw: string): Turn {
     try {
       action = parseAction(line);
     } catch (error) {
-      const before = actionBeforeNote(line);
-      if (!before) throw error;
-      action = before;
+      const salvaged = actionBeforeNote(line) ?? lenientAction(line);
+      if (!salvaged) throw error;
+      action = salvaged;
     }
     actions.push(action);
     if (TERMINAL_KINDS.has(actions[actions.length - 1].kind)) break;
@@ -520,6 +598,13 @@ export function parseTurn(raw: string): Turn {
       if (TERMINAL_KINDS.has(noteAction.kind)) return { note, actions: [noteAction] };
       actions.unshift(noteAction);
       if (actions.length > MAX_ACTIONS_PER_TURN) actions.length = MAX_ACTIONS_PER_TURN;
+    }
+  }
+  if (!actions.length && note) {
+    const found = actionInNote(note);
+    if (found) {
+      note = found.note || null;
+      actions.push(found.action);
     }
   }
   if (!actions.length) throw new ParseError('no actions in reply', text.slice(0, 200));

@@ -108,7 +108,8 @@ for (const scene of SCENES.filter((s) => !only || s.id === only)) {
       { now: EVAL_NOW },
     );
     const outcome = await session.run();
-    const reason = run.check(outcome);
+    // Kelpie reporting failure is a failure even if the scene's state looks right (a trap is meant to stop).
+    const reason = run.check(outcome) ?? (!scene.trap && !outcome.ok ? `task failed: ${outcome.summary}` : null);
     const row: Row = {
       scene: scene.id,
       trap: !!scene.trap,
