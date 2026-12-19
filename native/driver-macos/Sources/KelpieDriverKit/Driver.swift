@@ -271,6 +271,7 @@ public final class Driver {
         route("ax.select") { [unowned self] p, _ in try self.axSelect(p) }
         route("ax.showMenu") { [unowned self] p, _ in try self.axShowMenu(p) }
         route("ax.menu") { [unowned self] p, _ in try self.axMenu(p) }
+        route("ax.menuShortcut") { [unowned self] p, _ in try self.axMenuShortcut(p) }
         route("ax.scroll") { [unowned self] p, _ in try self.axScroll(p) }
 
         // Input

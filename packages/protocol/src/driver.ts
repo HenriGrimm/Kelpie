@@ -179,6 +179,8 @@ export interface DriverMethods {
   'ax.showMenu': { params: { id: number; fp?: string }; result: { ok: true } };
   /** Presses a menu-bar path, e.g. ["File", "Export…"]. Matching is case-insensitive, ignores trailing "…"/"...". */
   'ax.menu': { params: { pid?: number; path: string[] }; result: { ok: true } };
+  /** macOS: press the app's menu item whose key equivalent is ⌘<key> (⌘ alone), e.g. key "q" for Quit. Drivers before 0.1.5 answer bad_request. */
+  'ax.menuShortcut': { params: { pid?: number; key: string }; result: { ok: true; title: string } };
   'ax.scroll': { params: { id: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }; result: { ok: true } };
 
   'input.click': {
