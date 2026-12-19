@@ -6,7 +6,11 @@ export {
   DICTATION_EN,
   DICTATION_EN_06B,
   DICTATION_EN_110M,
+  DICTATION_EU,
   DICTATION_MODELS,
+  DICTATION_ASIA,
+  DICTATION_MULTI,
+  dictationModelFor,
   installDictationModel,
   installSpeakerModel,
   resolveSpeakerModel,
@@ -19,6 +23,7 @@ export {
 } from './models.ts';
 export type {
   ArchiveSpec,
+  DictationKind,
   DictationModel,
   InstallDictationModelOptions,
   InstallPhase,

@@ -23,6 +23,7 @@ import { thisComputer } from '../shared/platform.ts';
 import { firstProblem, type ProblemFix } from '../shared/problems.ts';
 import { asset } from './paths.ts';
 import { scoped } from './log.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('tray');
 
@@ -185,13 +186,13 @@ export class KelpieTray {
     const head: MenuItemConstructorOptions[] = [];
     if (task) {
       const sub = paused
-        ? 'Paused while you work'
+        ? t('Paused while you work')
         : task.phase === 'confirming'
-          ? 'Waiting for your OK'
+          ? t('Waiting for your OK')
           : task.step > 0
-            ? `Step ${task.step} · ${task.now}`
-            : 'Working out what to do…';
-      head.push(...line(truncate(task.request || 'Working', 40), truncate(sub, 46)));
+            ? t('Step {0} · {1}', task.step, task.now)
+            : t('Working out what to do…');
+      head.push(...line(truncate(task.request || t('Working'), 40), truncate(sub, 46)));
     } else if (problem) {
       head.push(...line(problem.title, problem.detail), { label: problem.fixLabel, click: () => this.actions.fix(problem.fix) });
     } else {
@@ -199,10 +200,10 @@ export class KelpieTray {
     }
 
     const listen: MenuItemConstructorOptions = {
-      label: 'Always Listening',
+      label: t('Always Listening'),
       type: 'checkbox',
       checked: state.settings.alwaysListening,
-      toolTip: `Keep the microphone on so you can just say “${truncate(state.settings.wakeWord, 24)}”. Speech stays on ${thisComputer()}.`,
+      toolTip: t('Keep the microphone on so you can just say “{0}”. Speech stays on {1}.', truncate(state.settings.wakeWord, 24), thisComputer()),
       click: (item) => this.actions.setListening(item.checked),
     };
     const updates = this.updateItems(state.update).filter(() => !task || state.update.state === 'ready' || state.update.state === 'downloading');
@@ -212,56 +213,56 @@ export class KelpieTray {
       { type: 'separator' },
       ...(task
         ? [
-            { label: `Stop${combo(state.settings.stopHotkey)}`, click: () => this.actions.stop() },
+            { label: t('Stop') + combo(state.settings.stopHotkey), click: () => this.actions.stop() },
             paused
-              ? { label: `Resume${combo(state.settings.pushToTalk)}`, click: () => this.actions.resume() }
-              : { label: 'Pause', ...sub('Moving the mouse or typing also pauses'), toolTip: 'Moving the mouse or typing also pauses Kelpie.', click: () => this.actions.pause() },
+              ? { label: t('Resume') + combo(state.settings.pushToTalk), click: () => this.actions.resume() }
+              : { label: t('Pause'), ...sub(t('Moving the mouse or typing also pauses')), toolTip: t('Moving the mouse or typing also pauses Kelpie.'), click: () => this.actions.pause() },
             { type: 'separator' },
           ] as MenuItemConstructorOptions[]
         : []),
-      { label: `Do Something…${combo(state.prefs.entryHotkey)}`, click: () => this.actions.entry() },
-      ...(task ? [] : [{ label: `Talk to Kelpie${combo(state.settings.pushToTalk)}`, click: () => this.actions.talk() } as MenuItemConstructorOptions]),
+      { label: t('Do Something…') + combo(state.prefs.entryHotkey), click: () => this.actions.entry() },
+      ...(task ? [] : [{ label: t('Talk to Kelpie') + combo(state.settings.pushToTalk), click: () => this.actions.talk() } as MenuItemConstructorOptions]),
       { type: 'separator' },
       listen,
       { type: 'separator' },
-      { label: 'Settings…', ...(IS_WIN ? {} : { accelerator: 'Command+,' }), click: () => this.actions.settings() },
+      { label: t('Settings…'), ...(IS_WIN ? {} : { accelerator: 'Command+,' }), click: () => this.actions.settings() },
       ...updates,
-      { label: 'About Kelpie', click: () => this.actions.about() },
+      { label: t('About Kelpie'), click: () => this.actions.about() },
       { type: 'separator' },
-      { label: 'Quit Kelpie', ...(IS_WIN ? {} : { accelerator: 'Command+Q' }), click: () => this.actions.quit() },
+      { label: t('Quit Kelpie'), ...(IS_WIN ? {} : { accelerator: 'Command+Q' }), click: () => this.actions.quit() },
     ];
     this.tray.setContextMenu(Menu.buildFromTemplate(template));
-    this.tray.setToolTip(task ? `Kelpie: ${task.request || 'working'}` : problem ? `Kelpie: ${problem.title}` : 'Kelpie');
+    this.tray.setToolTip(task ? t('Kelpie: {0}', task.request || 'working') : problem ? t('Kelpie: {0}', problem.title) : t('Kelpie'));
   }
 
   /** The status line when nothing is wrong and no task runs. */
   private idleLine(state: AppState, ambient: boolean): [string, string] {
     const core = state.core.state;
-    if (core === 'starting') return ['Kelpie is starting…', ''];
-    if (core === 'restarting') return ['Restarting Kelpie’s engine…', ''];
-    if (core === 'mock') return ['Kelpie is in demo mode', 'Nothing you ask is done for real'];
+    if (core === 'starting') return [t('Kelpie is starting…'), ''];
+    if (core === 'restarting') return [t('Restarting Kelpie’s engine…'), ''];
+    if (core === 'mock') return [t('Kelpie is in demo mode'), t('Nothing you ask is done for real')];
     const downloading = state.status?.models.find((m) => m.state === 'downloading');
-    if (downloading) return ['Getting Kelpie’s models ready…', downloading.detail ?? downloading.name];
-    if (ambient) return [`Listening for “${truncate(state.settings.wakeWord, 24)}”`, `Speech stays on ${thisComputer()}`];
-    return ['Kelpie is ready', 'The microphone is off until you talk to Kelpie'];
+    if (downloading) return [t('Getting Kelpie’s models ready…'), downloading.detail ?? downloading.name];
+    if (ambient) return [t('Listening for “{0}”', truncate(state.settings.wakeWord, 24)), t('Speech stays on {0}', thisComputer())];
+    return [t('Kelpie is ready'), t('The microphone is off until you talk to Kelpie')];
   }
 
   /** Check for Updates…, or where an update stands, and Restart to Update once it's ready. */
   private updateItems(u: UpdateStatus): MenuItemConstructorOptions[] {
-    const check: MenuItemConstructorOptions = { label: 'Check for Updates…', click: () => this.actions.checkForUpdates() };
+    const check: MenuItemConstructorOptions = { label: t('Check for Updates…'), click: () => this.actions.checkForUpdates() };
     switch (u.state) {
       case 'unsupported':
-        return [{ ...check, toolTip: 'This copy of Kelpie can’t update itself.' }];
+        return [{ ...check, toolTip: t('This copy of Kelpie can’t update itself.') }];
       case 'checking':
-        return [{ label: 'Checking for Updates…', enabled: false }];
+        return [{ label: t('Checking for Updates…'), enabled: false }];
       case 'downloading':
-        return [{ label: `Downloading Kelpie ${u.version ?? ''}${u.percent ? ` (${u.percent}%)` : '…'}`, enabled: false }];
+        return [{ label: u.percent ? t('Downloading Kelpie {0} ({1}%)', u.version ?? '', u.percent) : t('Downloading Kelpie {0}…', u.version ?? ''), enabled: false }];
       case 'ready':
         return [
           u.installQueued
-            ? { label: `Restart to Update When This Task Ends`, type: 'checkbox', checked: true, toolTip: 'Click to cancel.', click: () => this.actions.restartToUpdate() }
-            : { label: `Restart to Update to ${u.version}`, click: () => this.actions.restartToUpdate() },
-          { label: `What’s New in ${u.version}…`, click: () => this.actions.openReleaseNotes() },
+            ? { label: t('Restart to Update When This Task Ends'), type: 'checkbox', checked: true, toolTip: t('Click to cancel.'), click: () => this.actions.restartToUpdate() }
+            : { label: t('Restart to Update to {0}', u.version), click: () => this.actions.restartToUpdate() },
+          { label: t('What’s New in {0}…', u.version), click: () => this.actions.openReleaseNotes() },
         ];
       case 'error':
         return [{ ...check, toolTip: u.error ?? undefined }];

@@ -113,7 +113,8 @@ test('fast path opens an app with no model call', async () => {
 test('real user activity pauses the task until resumed', async () => {
   const driver = mailScene();
   let session!: TaskSession;
-  const pilot = scriptedPilot(['> Fill\nset #1 "a@b.c"\nwait 300\nset #2 "hi"', 'done "ok"']);
+  // After a takeover the rest of the planned turn is skipped: the screen may have changed. The model plans again.
+  const pilot = scriptedPilot(['> Fill\nset #1 "a@b.c"\nwait 300\nset #2 "hi"', '> Subject\nset #2 "hi"', 'done "ok"']);
   const h = harness(driver, pilot);
   driver.apps.get('com.apple.mail')!.onSetValue = (node) => {
     if (node.id === 1) setTimeout(() => driver.emit('userActivity', { kind: 'mouse' }), 50);
@@ -128,6 +129,120 @@ test('real user activity pauses the task until resumed', async () => {
   assert.equal(outcome.ok, true);
   assert.equal(driver.apps.get('com.apple.mail')!.nodes[1].value, 'hi');
   assert.ok(h.events.some((e) => e.type === 'task.phase' && e.phase === 'paused'));
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /skipped: the user took over/);
+});
+
+/** A pilot whose first call waits until `release` is called (the model "thinking"). */
+function slowFirstPilot(replies: string[]) {
+  const calls: PilotCall[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const reply = (text: string) => ({ text, reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } });
+  const pilot: Pilot = {
+    vision: false,
+    async complete(call) {
+      calls.push({ ...call, messages: structuredClone(call.messages) });
+      if (calls.length === 1) await gate;
+      return reply(replies.shift() ?? 'fail "x"');
+    },
+  };
+  return { pilot, calls, release: () => release() };
+}
+
+test('taking over the mouse while the model thinks pauses the task before its plan runs', async () => {
+  const driver = mailScene();
+  const p = slowFirstPilot(['> Fill\nset #1 "a@b.c"', '> Fill\nset #1 "x@y.z"', 'done "ok"']);
+  const h = harness(driver, p.pilot);
+  const session = new TaskSession(h.deps, 'fill it');
+  const running = session.run();
+  await new Promise((r) => setTimeout(r, 50));
+  driver.emit('userActivity', { kind: 'mouse' });
+  assert.equal(session.isPaused, true);
+  p.release();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[0].value, '', 'nothing acted while paused');
+  session.resume();
+  const outcome = await running;
+  assert.equal(outcome.ok, true, outcome.summary);
+  // The plan made before the takeover was dropped; the next one ran on a fresh look.
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[0].value, 'x@y.z');
+});
+
+test('speaking to a paused task resumes it with the new words', async () => {
+  const driver = mailScene();
+  const p = slowFirstPilot(['> Fill\nset #1 "a@b.c"', '> Subject\nset #2 "Q3"', 'done "ok"']);
+  const h = harness(driver, p.pilot);
+  const session = new TaskSession(h.deps, 'fill it');
+  const running = session.run();
+  await new Promise((r) => setTimeout(r, 50));
+  driver.emit('userActivity', { kind: 'mouse' });
+  assert.equal(session.isPaused, true);
+  session.steer('make the subject Q3');
+  assert.equal(session.isPaused, false);
+  p.release();
+  const outcome = await Promise.race([running, new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
+  assert.ok(outcome, 'the task did not stay stuck in pause');
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[1].value, 'Q3');
+  assert.ok(p.calls.some((c) => JSON.stringify(c.messages).includes('make the subject Q3')));
+});
+
+test('words said as the model replies "done" reach the model instead of being dropped', async () => {
+  const driver = mailScene();
+  let session!: TaskSession;
+  const replies = ['done "Filled it in"', '> Subject\nset #2 "Q3"', 'done "Set the subject"'];
+  const calls: PilotCall[] = [];
+  const pilot: Pilot = {
+    vision: false,
+    async complete(call) {
+      calls.push({ ...call, messages: structuredClone(call.messages) });
+      // The user speaks just as the first reply completes (too late to abort it).
+      if (calls.length === 1) session.steer('and make the subject Q3');
+      const text = replies.shift() ?? 'fail "x"';
+      return { text, reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } };
+    },
+  };
+  const h = harness(driver, pilot);
+  session = new TaskSession(h.deps, 'fill it');
+  const outcome = await session.run();
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.equal(outcome.summary, 'Set the subject');
+  assert.equal(driver.apps.get('com.apple.mail')!.nodes[1].value, 'Q3');
+  assert.deepEqual(session.takeUnheard(), []);
+});
+
+test('speaking during a fast-path task hands it to the model with the new words', async () => {
+  const driver = mailScene();
+  let session!: TaskSession;
+  const pilot = scriptedPilot(['done "Opened Safari and YouTube"']);
+  const h = harness(driver, pilot);
+  session = new TaskSession(h.deps, 'open com.apple.Safari');
+  // The user keeps talking while the app opens.
+  const origCall = driver.call.bind(driver);
+  let once = false;
+  (driver as unknown as { call: typeof driver.call }).call = (async (method: string, params: unknown) => {
+    const r = await origCall(method as never, params as never);
+    if (!once && method === 'apps.open') {
+      once = true;
+      session.steer('and go to youtube');
+    }
+    return r;
+  }) as typeof driver.call;
+  const outcome = await session.run();
+  assert.equal(outcome.fastPath, null);
+  assert.equal(outcome.summary, 'Opened Safari and YouTube');
+  assert.ok(JSON.stringify(pilot.calls[0].messages).includes('and go to youtube'));
+});
+
+test('words that arrive after a task ended are handed back, not lost', async () => {
+  const driver = mailScene();
+  const h = harness(driver, scriptedPilot(['done "ok"']));
+  const session = new TaskSession(h.deps, 'say ok');
+  await session.run();
+  session.steer('now open mail');
+  assert.deepEqual(session.takeUnheard(), ['now open mail']);
+  session.steer('too late');
+  assert.deepEqual(session.takeUnheard(), []);
 });
 
 test('stale and unknown ids are reported back to the pilot', async () => {
@@ -462,5 +577,22 @@ test('cmd+q quits through the menu item bound to âŒ˜Q (Chrome ignores a tapped â
   } finally {
     if (prev === undefined) delete process.env.KELPIE_PLATFORM;
     else process.env.KELPIE_PLATFORM = prev;
+  }
+});
+
+test('with a screen reader on, its navigation keys do not pause the task; the mouse still does', async () => {
+  for (const [kind, paused] of [['key', false], ['mouse', true]] as const) {
+    const driver = mailScene();
+    const pilot = scriptedPilot(['> Fill\nset #1 "a@b.c"\nwait 300\nset #2 "hi"', 'done "ok"']);
+    const h = harness(driver, pilot);
+    driver.apps.get('com.apple.mail')!.onSetValue = (node) => {
+      if (node.id === 1) setTimeout(() => driver.emit('userActivity', { kind }), 50);
+    };
+    const session = new TaskSession({ ...h.deps, screenReader: () => true }, 'fill it');
+    const running = session.run();
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(session.isPaused, paused, kind);
+    if (paused) session.resume();
+    assert.equal((await running).ok, true, kind);
   }
 });

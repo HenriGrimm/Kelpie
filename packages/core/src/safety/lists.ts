@@ -295,10 +295,55 @@ export interface RiskWord {
   verb: string; // canonical English verb shown and accepted for voice approval
 }
 
-const w = (verb: string, ...forms: string[]): RiskWord => ({
-  verb,
-  pattern: new RegExp(`(^|[^\\p{L}])(${forms.join('|')})($|[^\\p{L}])`, 'iu'),
-});
+/**
+ * Scripts written without spaces between words (Chinese, Japanese, Thai) or
+ * with particles joined to the word (Korean): their forms match anywhere in
+ * a label ("メールを送信", "立即购买", "삭제하기"). Others match as whole words.
+ */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+
+const escape = (form: string): string => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const w = (verb: string, ...forms: string[]): RiskWord => {
+  const all = [...forms, ...(LOCALIZED[verb] ?? [])];
+  const spaced = all.filter((f) => !UNSPACED.test(f)).map(escape);
+  const unspaced = all.filter((f) => UNSPACED.test(f)).map(escape);
+  const parts = [`(^|[^\\p{L}])(${spaced.join('|')})($|[^\\p{L}])`];
+  if (unspaced.length) parts.push(`(${unspaced.join('|')})`);
+  return { verb, pattern: new RegExp(parts.join('|'), 'iu') };
+};
+
+/**
+ * More languages' button words for each verb (PLAN §5.5: localized lists ship
+ * with the speech languages). The UI language of an app, not the language
+ * spoken, decides what a button says, so every list is always active.
+ */
+const LOCALIZED: Record<string, string[]> = {
+  send: ['отправить', 'отправь', 'надіслати', 'відправити', 'enviar agora', 'wyślij', 'gönder', 'gönder', 'إرسال', 'ارسال', 'أرسل', 'भेजें', 'भेजना', 'भेजो', 'gửi', 'kirim', 'hantar', 'skicka', 'send nu', 'lähetä', 'odeslat', 'odoslať', 'küldés', 'trimite', 'αποστολή', 'изпрати', 'pošalji', 'pošlji', 'ارسال کن', 'ส่ง', 'ipadala', 'senden sie', '보내기', '전송', '보내', '发送', '送出', '送信'],
+  post: ['опубликовать', 'опублікувати', 'opublikuj', 'yayınla', 'paylaş', 'نشر', 'प्रकाशित करें', 'पोस्ट करें', 'đăng', 'xuất bản', 'posting', 'terbitkan', 'publicera', 'publiceren', 'julkaise', 'publikovat', 'közzététel', 'publică', 'δημοσίευση', 'انتشار', 'โพสต์', '게시', '투고', '发帖', '発行'],
+  submit: ['отправить форму', 'подать', 'надіслати форму', 'prześlij', 'zatwierdź', 'gönder', 'تقديم', 'إرسال النموذج', 'जमा करें', 'सबमिट करें', 'nộp', 'gửi đi', 'ajukan', 'kirimkan', 'skicka in', 'lähetä lomake', 'odeslat formulář', 'beküldés', 'trimite formularul', 'υποβολή', 'ثبت', 'ส่งแบบฟอร์ม', 'isumite', '제출', '提出する', '递交'],
+  reply: ['ответить', 'відповісти', 'odpowiedz', 'yanıtla', 'cevapla', 'رد', 'الرد', 'जवाब दें', 'उत्तर दें', 'trả lời', 'balas', 'svara', 'antwoord', 'vastaa', 'odpovědět', 'válasz', 'răspunde', 'απάντηση', 'پاسخ', 'ตอบกลับ', 'sumagot', '답장', '回覆', '返信する'],
+  delete: ['удалить', 'удали', 'видалити', 'usuń', 'sil', 'حذف', 'احذف', 'हटाएं', 'हटाएँ', 'मिटाएं', 'डिलीट करें', 'xóa', 'xoá', 'hapus', 'padam', 'ta bort', 'radera', 'poista', 'smazat', 'odstranit', 'vymazať', 'törlés', 'șterge', 'διαγραφή', 'изтрий', 'izbriši', 'obriši', 'pašalinti', 'dzēst', 'kustuta', 'ลบ', 'burahin', 'excluir', '삭제', '削除する', '刪除'],
+  'empty trash': ['очистить корзину', 'очистити кошик', 'opróżnij kosz', 'çöp kutusunu boşalt', 'إفراغ سلة المهملات', 'रीसायकल बिन खाली करें', 'dọn sạch thùng rác', 'kosongkan tempat sampah', 'töm papperskorgen', 'prullenbak legen', 'esvaziar lixo', 'esvaziar lixeira', 'vyprázdnit koš', 'golește coșul', 'tühjenda prügikast', '휴지통 비우기', 'ゴミ箱を空にする', '清空回收站', '清空废纸篓', 'ล้างถังขยะ'],
+  buy: ['купить', 'оформить заказ', 'купити', 'kup', 'kup teraz', 'satın al', 'sipariş ver', 'شراء', 'اشتر', 'खरीदें', 'अभी खरीदें', 'ऑर्डर करें', 'mua', 'mua ngay', 'đặt hàng', 'beli', 'beli sekarang', 'köp', 'osta', 'koupit', 'kúpiť', 'vásárlás', 'cumpără', 'αγορά', 'خرید', 'ซื้อ', 'bumili', 'finalizar compra', 'comprar agora', '구매', '주문', '購入する', '注文', '下单', '購買', '立即购买'],
+  pay: ['оплатить', 'оплатити', 'zapłać', 'öde', 'ödeme yap', 'ادفع', 'دفع', 'भुगतान करें', 'thanh toán', 'bayar', 'betala', 'maksa', 'zaplatit', 'zaplatiť', 'fizetés', 'plătește', 'πληρωμή', 'پرداخت', 'ชำระเงิน', 'magbayad', '결제', '지불', '支払う', '付款', '支付'],
+  transfer: ['перевести', 'перевод', 'переказ', 'przelew', 'havale', 'para gönder', 'تحويل', 'ट्रांसफर करें', 'chuyển tiền', 'chuyển khoản', 'transfer dana', 'överför', 'siirrä', 'převést', 'átutalás', 'transferă', 'μεταφορά', 'انتقال', 'โอนเงิน', '이체', '송금', '振り込む', '轉帳'],
+  install: ['установить', 'встановити', 'zainstaluj', 'yükle', 'تثبيت', 'इंस्टॉल करें', 'cài đặt', 'pasang', 'instal', 'installera', 'asenna', 'instalovat', 'telepítés', 'instalează', 'εγκατάσταση', 'نصب', 'ติดตั้ง', 'i-install', '설치', 'インストールする', '安裝'],
+  uninstall: ['удалить программу', 'видалити програму', 'odinstaluj', 'إلغاء التثبيت', 'अनइंस्टॉल करें', 'gỡ cài đặt', 'copot', 'avinstallera', 'poista asennus', 'odinstalovat', 'eltávolítás', 'dezinstalează', 'απεγκατάσταση', 'حذف برنامه', 'ถอนการติดตั้ง', 'アンインストール', '卸载', '解除安裝'],
+  "don't save": ['не сохранять', 'не зберігати', 'nie zapisuj', 'kaydetme', 'عدم الحفظ', 'لا تحفظ', 'सहेजें नहीं', 'không lưu', 'jangan simpan', 'spara inte', 'älä tallenna', 'neukládat', 'nem menti', 'nu salva', 'não salvar', 'não guardar', 'να μην αποθηκευτεί', 'ذخیره نکن', 'ไม่บันทึก', '저장 안 함', '保存しない', '不保存', '不儲存'],
+  discard: ['отменить изменения', 'отбросить', 'відхилити', 'odrzuć', 'vazgeç', 'تجاهل', 'त्यागें', 'hủy bỏ', 'buang', 'kassera', 'hylkää', 'zahodit', 'elvetés', 'renunță', 'απόρριψη', 'دور انداختن', 'ทิ้ง', '버리기', '破棄する', '舍弃', '捨棄'],
+  replace: ['заменить', 'замінити', 'zastąp', 'değiştir', 'استبدال', 'बदलें', 'thay thế', 'ganti', 'ersätt', 'korvaa', 'nahradit', 'csere', 'înlocuiește', 'substituir', 'αντικατάσταση', 'جایگزین', 'แทนที่', '바꾸기', '대치', '置換', '取代'],
+  format: ['форматировать', 'стереть диск', 'sformatuj', 'biçimlendir', 'تهيئة', 'फ़ॉर्मेट करें', 'định dạng', 'formatieren', 'formater', 'formatear', 'formattare', 'formatteren', 'formatar', '포맷', 'フォーマット', '格式化', 'ฟอร์แมต'],
+  accept: ['принять', 'я согласен', 'прийняти', 'akceptuję', 'zgadzam się', 'kabul et', 'kabul ediyorum', 'قبول', 'أوافق', 'स्वीकार करें', 'मैं सहमत हूं', 'chấp nhận', 'đồng ý', 'setuju', 'acceptera', 'akkoord', 'hyväksy', 'souhlasím', 'elfogadom', 'aceitar', 'concordo', 'αποδοχή', 'پذیرفتن', 'ยอมรับ', '동의', '수락', '同意する', '接受', '同意'],
+  unsubscribe: ['отписаться', 'відписатися', 'anuluj subskrypcję', 'aboneliği iptal et', 'abonelikten çık', 'إلغاء الاشتراك', 'सदस्यता रद्द करें', 'hủy đăng ký', 'berhenti berlangganan', 'avsluta prenumeration', 'opzeggen', 'peru tilaus', 'zrušit odběr', 'leiratkozás', 'dezabonare', 'cancelar assinatura', 'κατάργηση συνδρομής', 'لغو اشتراک', 'ยกเลิกการสมัคร', '구독 취소', '配信停止', '退订', '取消訂閱'],
+  'move to trash': ['переместить в корзину', 'в корзину', 'перемістити в кошик', 'przenieś do kosza', 'çöp kutusuna taşı', 'نقل إلى سلة المهملات', 'ट्रैश में ले जाएं', 'chuyển vào thùng rác', 'pindahkan ke tempat sampah', 'flytta till papperskorgen', 'verplaats naar prullenbak', 'mover para o lixo', 'mover para a lixeira', 'siirrä roskakoriin', 'přesunout do koše', 'áthelyezés a kukába', 'mută în coș', '휴지통으로 이동', 'ゴミ箱に移動', '移到回收站', '丟到垃圾桶'],
+  remove: ['убрать', 'прибрати', 'usuń z', 'kaldır', 'إزالة', 'हटाएं', 'gỡ bỏ', 'hapus dari', 'ta bort', 'poista', 'odebrat', 'eltávolítás', 'elimină', 'remover', 'αφαίρεση', 'حذف کن', 'นำออก', '제거', '削除', '移除'],
+  archive: ['архивировать', 'архівувати', 'archiwizuj', 'arşivle', 'أرشفة', 'संग्रहित करें', 'lưu trữ', 'arsipkan', 'arkivera', 'archiveren', 'arkistoi', 'archivovat', 'archiválás', 'arhivează', 'arquivar', 'αρχειοθέτηση', 'بایگانی', 'เก็บถาวร', '보관', 'アーカイブ', '归档', '封存'],
+  quit: ['выйти', 'завершить', 'вийти', 'zakończ', 'çık', 'خروج', 'बाहर निकलें', 'thoát', 'keluar', 'avsluta', 'stoppen', 'lopeta', 'ukončit', 'kilépés', 'ieșire', 'sair', 'encerrar', 'έξοδος', '종료', '終了', '退出'],
+  'log out': ['выйти из аккаунта', 'вийти з облікового запису', 'wyloguj', 'oturumu kapat', 'çıkış yap', 'تسجيل الخروج', 'लॉग आउट', 'साइन आउट', 'đăng xuất', 'keluar akun', 'logga ut', 'uitloggen', 'kirjaudu ulos', 'odhlásit', 'kijelentkezés', 'deconectare', 'terminar sessão', 'αποσύνδεση', 'خروج از حساب', 'ออกจากระบบ', '로그아웃', 'ログアウト', 'サインアウト', '注销', '登出', '退出登录'],
+  restart: ['перезагрузить', 'выключить', 'перезавантажити', 'вимкнути', 'uruchom ponownie', 'wyłącz', 'yeniden başlat', 'إعادة التشغيل', 'إيقاف التشغيل', 'पुनरारंभ करें', 'बंद करें', 'khởi động lại', 'tắt máy', 'mulai ulang', 'matikan', 'starta om', 'stäng av', 'opnieuw opstarten', 'uitschakelen', 'käynnistä uudelleen', 'sammuta', 'restartovat', 'vypnout', 'újraindítás', 'leállítás', 'repornește', 'oprește', 'reiniciar', 'desligar', 'επανεκκίνηση', 'τερματισμός', 'راه اندازی مجدد', 'รีสตาร์ท', 'ปิดเครื่อง', '다시 시작', '시스템 종료', '再起動', 'システム終了', '重新启动', '关机', '重新開機'],
+  'turn off': ['отключить', 'выключить', 'вимкнути', 'wyłącz', 'devre dışı bırak', 'kapat', 'إيقاف', 'تعطيل', 'बंद करें', 'अक्षम करें', 'tắt', 'vô hiệu hóa', 'nonaktifkan', 'matikan', 'inaktivera', 'stäng av', 'uitschakelen', 'poista käytöstä', 'vypnout', 'kikapcsolás', 'dezactivează', 'desativar', 'desligar', 'απενεργοποίηση', 'غیرفعال', '끄기', '사용 안 함', 'オフにする', '無効にする', '关闭', '停用'],
+};
 
 export const IRREVERSIBLE_WORDS: RiskWord[] = [
   w('send', 'send', 'send now', 'senden', 'envoyer', 'enviar', 'invia', 'inviare', 'verzenden', 'versturen', '送信', '发送', '傳送', '보내기', '전송'),

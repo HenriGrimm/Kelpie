@@ -12,6 +12,7 @@
  */
 
 import { isWindows } from './platform.ts';
+import { m, t } from './i18n.ts';
 
 export type Modifier = 'ctrl' | 'alt' | 'shift' | 'cmd';
 
@@ -161,65 +162,66 @@ export function toAccelerator(text: string): string | null {
 }
 
 const RESERVED: Record<string, string> = {
-  'cmd+space': 'Spotlight uses ⌘Space.',
-  'ctrl+space': 'macOS uses ⌃Space to switch input sources.',
-  'cmd+tab': 'macOS uses ⌘Tab to switch apps.',
-  'cmd+q': '⌘Q quits the frontmost app.',
-  'cmd+w': '⌘W closes windows.',
-  'cmd+c': '⌘C is Copy.',
-  'cmd+v': '⌘V is Paste.',
-  'cmd+x': '⌘X is Cut.',
-  'cmd+z': '⌘Z is Undo.',
-  'cmd+a': '⌘A is Select All.',
-  'cmd+shift+3': 'macOS uses this for screenshots.',
-  'cmd+shift+4': 'macOS uses this for screenshots.',
-  'cmd+shift+5': 'macOS uses this for screenshots.',
-  'cmd+alt+escape': 'macOS uses this for Force Quit.',
+  'cmd+space': m('Spotlight uses ⌘Space.'),
+  'ctrl+space': m('macOS uses ⌃Space to switch input sources.'),
+  'cmd+tab': m('macOS uses ⌘Tab to switch apps.'),
+  'cmd+q': m('⌘Q quits the frontmost app.'),
+  'cmd+w': m('⌘W closes windows.'),
+  'cmd+c': m('⌘C is Copy.'),
+  'cmd+v': m('⌘V is Paste.'),
+  'cmd+x': m('⌘X is Cut.'),
+  'cmd+z': m('⌘Z is Undo.'),
+  'cmd+a': m('⌘A is Select All.'),
+  'cmd+shift+3': m('macOS uses this for screenshots.'),
+  'cmd+shift+4': m('macOS uses this for screenshots.'),
+  'cmd+shift+5': m('macOS uses this for screenshots.'),
+  'cmd+alt+escape': m('macOS uses this for Force Quit.'),
 };
 
 const RESERVED_WIN: Record<string, string> = {
-  'ctrl+escape': 'Windows uses Ctrl+Esc to open Start.',
-  'ctrl+shift+escape': 'Windows uses Ctrl+Shift+Esc for Task Manager.',
-  'ctrl+alt+delete': 'Windows reserves Ctrl+Alt+Delete.',
-  'ctrl+alt+forwarddelete': 'Windows reserves Ctrl+Alt+Delete.',
-  'ctrl+c': 'Ctrl+C is Copy.',
-  'ctrl+v': 'Ctrl+V is Paste.',
-  'ctrl+x': 'Ctrl+X is Cut.',
-  'ctrl+z': 'Ctrl+Z is Undo.',
-  'ctrl+y': 'Ctrl+Y is Redo.',
-  'ctrl+a': 'Ctrl+A is Select All.',
-  'ctrl+s': 'Ctrl+S is Save.',
-  'ctrl+w': 'Ctrl+W closes windows and tabs.',
-  'cmd+l': 'Windows uses Win+L to lock the PC.',
-  'cmd+d': 'Windows uses Win+D to show the desktop.',
-  'cmd+e': 'Windows uses Win+E to open File Explorer.',
-  'cmd+r': 'Windows uses Win+R for Run.',
-  'cmd+tab': 'Windows uses Win+Tab for Task View.',
-  'cmd+space': 'Windows uses Win+Space to switch keyboard layouts.',
-  'cmd+shift+s': 'Windows uses Win+Shift+S for screenshots.',
+  'ctrl+escape': m('Windows uses Ctrl+Esc to open Start.'),
+  'ctrl+shift+escape': m('Windows uses Ctrl+Shift+Esc for Task Manager.'),
+  'ctrl+alt+delete': m('Windows reserves Ctrl+Alt+Delete.'),
+  'ctrl+alt+forwarddelete': m('Windows reserves Ctrl+Alt+Delete.'),
+  'ctrl+c': m('Ctrl+C is Copy.'),
+  'ctrl+v': m('Ctrl+V is Paste.'),
+  'ctrl+x': m('Ctrl+X is Cut.'),
+  'ctrl+z': m('Ctrl+Z is Undo.'),
+  'ctrl+y': m('Ctrl+Y is Redo.'),
+  'ctrl+a': m('Ctrl+A is Select All.'),
+  'ctrl+s': m('Ctrl+S is Save.'),
+  'ctrl+w': m('Ctrl+W closes windows and tabs.'),
+  'cmd+l': m('Windows uses Win+L to lock the PC.'),
+  'cmd+d': m('Windows uses Win+D to show the desktop.'),
+  'cmd+e': m('Windows uses Win+E to open File Explorer.'),
+  'cmd+r': m('Windows uses Win+R for Run.'),
+  'cmd+tab': m('Windows uses Win+Tab for Task View.'),
+  'cmd+space': m('Windows uses Win+Space to switch keyboard layouts.'),
+  'cmd+shift+s': m('Windows uses Win+Shift+S for screenshots.'),
 };
 
 /** Windows: global shortcuts need Ctrl or the Windows key, so they can't fire while you type. */
 function validateComboWindows(combo: Combo): string | null {
-  if (combo.mods.length === 0) return 'Add Ctrl so the shortcut can’t fire while you type.';
-  if (!combo.mods.includes('ctrl') && !combo.mods.includes('cmd')) return 'Add Ctrl so the shortcut can’t fire while you type.';
-  if (MOD_ALIASES[combo.key]) return 'Finish with a key that isn’t a modifier.';
-  return RESERVED_WIN[serializeCombo(combo)] ?? null;
+  if (combo.mods.length === 0) return t('Add Ctrl so the shortcut can’t fire while you type.');
+  if (!combo.mods.includes('ctrl') && !combo.mods.includes('cmd')) return t('Add Ctrl so the shortcut can’t fire while you type.');
+  if (MOD_ALIASES[combo.key]) return t('Finish with a key that isn’t a modifier.');
+  const reserved = RESERVED_WIN[serializeCombo(combo)];
+  return reserved ? t(reserved) : null;
 }
 
 /** null when usable, else a short reason. */
 export function validateCombo(text: string): string | null {
   const combo = parseCombo(text);
   if (combo && isWindows()) return validateComboWindows(combo);
-  if (!combo && isWindows()) return 'Press a key together with Ctrl.';
-  if (!combo) return 'Press a key together with ⌃ or ⌘.';
-  if (combo.mods.length === 0) return 'Add ⌃ or ⌘ so the shortcut can’t fire while you type.';
+  if (!combo && isWindows()) return t('Press a key together with Ctrl.');
+  if (!combo) return t('Press a key together with ⌃ or ⌘.');
+  if (combo.mods.length === 0) return t('Add ⌃ or ⌘ so the shortcut can’t fire while you type.');
   if (!combo.mods.includes('ctrl') && !combo.mods.includes('cmd')) {
-    return 'macOS doesn’t allow Option- or Shift-only global shortcuts. Add ⌃ or ⌘.';
+    return t('macOS doesn’t allow Option- or Shift-only global shortcuts. Add ⌃ or ⌘.');
   }
-  if (MOD_ALIASES[combo.key]) return 'Finish with a key that isn’t a modifier.';
+  if (MOD_ALIASES[combo.key]) return t('Finish with a key that isn’t a modifier.');
   const reserved = RESERVED[serializeCombo(combo)];
-  if (reserved) return reserved;
+  if (reserved) return t(reserved);
   return null;
 }
 
@@ -281,4 +283,25 @@ export function modifierGlyphs(e: { ctrlKey: boolean; altKey: boolean; shiftKey:
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * VoiceOver takes every ⌃⌥ combo (its "VO" keys), so a Kelpie shortcut with
+ * both never reaches Kelpie while it runs: ⌃⌥K opens VoiceOver's keyboard
+ * help instead of the task box. Windows screen readers use Insert or Caps
+ * Lock, so Ctrl+Alt is fine there.
+ */
+export function clashesWithVoiceOver(text: string): boolean {
+  if (isWindows()) return false;
+  const combo = parseCombo(text);
+  return !!combo && combo.mods.includes('ctrl') && combo.mods.includes('alt');
+}
+
+/** The same shortcut with ⌃⇧ in place of ⌃⌥ ("ctrl+alt+k" → "ctrl+shift+k"). */
+export function voiceOverSafe(text: string): string {
+  const combo = parseCombo(text);
+  if (!combo || !clashesWithVoiceOver(text)) return text;
+  const mods = combo.mods.filter((m) => m !== 'alt');
+  if (!mods.includes('shift')) mods.push('shift');
+  return serializeCombo({ mods, key: combo.key });
 }

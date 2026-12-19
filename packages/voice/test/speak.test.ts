@@ -5,8 +5,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { SystemSpeaker, sayArgs, textForSay } from '../src/speak.ts';
+import { SystemSpeaker, sayArgs, textForSay, voiceForLanguage } from '../src/speak.ts';
 
 // `/bin/sleep` stands in for the speech process; Windows has none.
 const noSleep = process.platform === 'win32' ? 'no /bin/sleep on Windows' : false;
@@ -55,4 +56,54 @@ test('a failing voice rejects, and the queue moves on', { skip: noSleep }, async
   await speaker.speak('0.01');
   const missing = new SystemSpeaker({ sayPath: '/nonexistent/say' });
   await assert.rejects(missing.speak('hello'), /ENOENT/);
+});
+
+const VOICES = `Alice               it_IT    # Ciao! Mi chiamo Alice.
+Anna                de_DE    # Hallo! Ich heiße Anna.
+Anna (Enhanced)     de_DE    # Hallo! Ich heiße Anna.
+Eddy (German (Germany)) de_DE    # Hallo! Ich heiße Eddy.
+Kyoko               ja_JP    # こんにちは! 私の名前はKyokoです。
+Sinji               zh_HK    # 您好！我叫 Sinji。
+Tingting            zh_CN    # 你好！我叫婷婷。
+Luciana             pt_BR    # Olá, meu nome é Luciana.
+Joana               pt_PT    # Olá! Chamo-me Joana.
+Samantha            en_US    # Hello! My name is Samantha.
+`;
+
+test('the voice for a language: its locale, an enhanced voice first', () => {
+  assert.equal(voiceForLanguage(VOICES, 'de'), 'Anna (Enhanced)');
+  assert.equal(voiceForLanguage(VOICES, 'ja'), 'Kyoko');
+  assert.equal(voiceForLanguage(VOICES, 'zh'), 'Tingting');
+  assert.equal(voiceForLanguage(VOICES, 'yue'), 'Sinji');
+  assert.equal(voiceForLanguage(VOICES, 'pt'), 'Luciana');
+  assert.equal(voiceForLanguage(VOICES, 'ko'), null);
+});
+
+test('Windows gets the language for the driver to pick a voice; a named voice wins', () => {
+  assert.deepEqual(sayArgs('hallo', { language: 'de' }), ['-l', 'de', '--', 'hallo']);
+  assert.deepEqual(sayArgs('hallo', { voice: 'Anna', language: 'de' }), ['-v', 'Anna', '--', 'hallo']);
+});
+
+test('macOS speaks another language with a voice for it, looked up once', { skip: noSleep }, async () => {
+  const calls: string[][] = [];
+  let lists = 0;
+  const speaker = new SystemSpeaker({
+    language: 'de',
+    listVoices: async () => {
+      lists += 1;
+      return VOICES;
+    },
+    spawn: (_cmd, args) => {
+      calls.push(args);
+      return spawn('/bin/sleep', ['0']);
+    },
+  });
+  await speaker.speak('Hallo');
+  await speaker.speak('Nochmal');
+  speaker.setLanguage('en');
+  await speaker.speak('Hello');
+  assert.equal(lists, 1);
+  assert.deepEqual(calls[0].slice(0, 2), ['-v', 'Anna (Enhanced)']);
+  assert.deepEqual(calls[1].slice(0, 2), ['-v', 'Anna (Enhanced)']);
+  assert.deepEqual(calls[2], ['--', 'Hello']);
 });

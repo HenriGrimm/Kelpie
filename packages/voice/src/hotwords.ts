@@ -245,3 +245,24 @@ const COMMON_WORDS = new Set(
     'files file friend friends final fine store stores'
   ).split(' '),
 );
+
+/**
+ * Qwen3-ASR reads hotwords as plain words in its prompt, so every one costs
+ * decode time on every utterance (24 made a 1.7 s command ~40% slower on 2
+ * cores): the wake word and the first few names only. Commas separate them,
+ * so a name with a comma is dropped.
+ */
+export const QWEN3_MAX_HOTWORDS = 8;
+
+export function qwen3Hotwords(hotwords: readonly string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of hotwords) {
+    const word = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!word || word.length > 40 || /[,，]/.test(word) || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    out.push(word);
+    if (out.length >= QWEN3_MAX_HOTWORDS) break;
+  }
+  return out.join(',');
+}
