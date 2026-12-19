@@ -16,7 +16,10 @@ import {
   DICTATION_EN,
   DICTATION_EN_06B,
   DICTATION_EN_110M,
+  DICTATION_EU,
   DICTATION_MODELS,
+  DICTATION_MULTI,
+  dictationModelFor,
   InstallError,
   bundledVadPath,
   hashFile,
@@ -196,6 +199,7 @@ function fakeInstall(dir: string, model: DictationModel = DICTATION_EN) {
   fs.mkdirSync(dir, { recursive: true });
   for (const file of model.archive.files) {
     const p = path.join(dir, file.name);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, '');
     fs.truncateSync(p, file.bytes);
   }
@@ -234,6 +238,27 @@ test('resolve prefers the 0.6B, then the Kelpie 110M, then Minnow, else reports 
 
   const noVad = resolveVoiceModels({ dataDir, minnowDir, vadPath: path.join(tmp, 'nope.onnx') });
   assert.ok(noVad.status === 'missing' && noVad.missing.join() === 'vad' && noVad.downloadBytes === 0);
+});
+
+test('each language family has its model; another language runs on English until its model is in', () => {
+  assert.equal(dictationModelFor('en'), DICTATION_EN_06B);
+  assert.equal(dictationModelFor('eu'), DICTATION_EU);
+  assert.equal(dictationModelFor('multi'), DICTATION_MULTI);
+  const vadPath = path.join(tmp, 'vad-lang.onnx');
+  fs.writeFileSync(vadPath, 'vad');
+  const dataDir = path.join(tmp, 'resolve-lang');
+  const none = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_MULTI });
+  assert.ok(none.status === 'missing' && none.downloadBytes === DICTATION_MULTI.archive.bytes && none.installDir.endsWith('dictation-multi'));
+  fakeInstall(kelpieDictationDir(dataDir));
+  const fallback = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_MULTI });
+  assert.ok(fallback.status === 'ready' && fallback.model === 'dictation-en-0.6b' && fallback.upgrade?.model === 'dictation-multi');
+  assert.equal(fallback.status === 'ready' && fallback.models.dictationKind, undefined);
+  fakeInstall(kelpieDictationDir(dataDir, DICTATION_MULTI), DICTATION_MULTI);
+  const multi = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_MULTI });
+  assert.ok(multi.status === 'ready' && multi.model === 'dictation-multi' && !multi.upgrade && multi.models.dictationKind === 'qwen3');
+  fakeInstall(kelpieDictationDir(dataDir, DICTATION_EU), DICTATION_EU);
+  const eu = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_EU });
+  assert.ok(eu.status === 'ready' && eu.model === 'dictation-eu' && eu.models.dictationKind === undefined);
 });
 
 test('a truncated model file does not count as installed', () => {

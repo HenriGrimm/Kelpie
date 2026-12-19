@@ -160,6 +160,8 @@ The first run downloads the speech model and one language model, from about 6 GB
 
 **Rename it.** Kelpie answers to any name you choose in Settings › Voice.
 
+**Speak your language.** Kelpie listens and answers in 39 languages, including Chinese, Hindi, Spanish, French, Arabic, Portuguese, Russian, Japanese, German and Korean. It follows your system language; pick another in Settings › Voice › Language.
+
 </td>
 </tr>
 </table>
@@ -215,7 +217,7 @@ Kelpie sorts machines into four tiers and picks the best model that fits **befor
 
 **Windows** (graphics memory first, then RAM): Kelpie runs the best Qwen4 quant that fits entirely on the graphics card (for example UD-IQ4_XS on a 24 GB card). If none fits, it splits the smallest one between the card and RAM when there's room, and otherwise uses Qwen3.5-9B. The floor is 8 GB of graphics memory with 16 GB of RAM. Below that, Kelpie can use a model on another computer you own (Settings › Models).
 
-Speech recognition is Parakeet TDT 0.6B with Silero voice activity detection, on every tier. Every model Kelpie ships by default is Apache-2.0, MIT or CC-BY-4.0 licensed.
+Speech recognition runs on every tier with Silero voice activity detection, and the model follows your language: Parakeet TDT 0.6B v2 for English, Parakeet TDT 0.6B v3 for 24 more European languages, and Qwen3-ASR 0.6B for Chinese, Hindi, Arabic, Japanese, Korean and the rest. Every model Kelpie ships by default is Apache-2.0, MIT or CC-BY-4.0 licensed.
 
 ## How it works
 

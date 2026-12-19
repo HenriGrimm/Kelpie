@@ -102,6 +102,8 @@ export interface FirstTurnContext {
   previous?: string | null;
   /** Heard in a conversation without the name: it may be talk to someone else. */
   overheard?: boolean;
+  /** The user's language (English name, "German") when it isn't English. */
+  language?: string | null;
 }
 
 /** The pilot's whole reply to words that were not meant for Kelpie. */
@@ -112,11 +114,14 @@ export function firstUserMessage(ctx: FirstTurnContext): string {
   // The request goes last: everything before it can be evaluated while the
   // user is still speaking, so only the request itself is new at send time.
   const parts = [`Now: ${date}`];
+  // About 30 tokens, only when the user's language isn't English. Before the
+  // observation, so it stays in the prefix evaluated while the user speaks.
+  if (ctx.language) parts.push(`The user speaks ${ctx.language}: write your > notes and the text of ask, done and fail in the language of the request (usually ${ctx.language}).`);
   if (ctx.memory) parts.push(`About the user:\n${ctx.memory}`);
   if (ctx.runningApps.length) parts.push(`Running apps: ${ctx.runningApps.join(', ')}`);
   parts.push('', ctx.observation, '');
   if (ctx.previous) parts.push(`Previous request: ${ctx.previous}`);
-  if (ctx.overheard) parts.push(`(Heard without your name. If it is talk to someone else, not a request for you, reply only: done "${NOT_FOR_ME}")`);
+  if (ctx.overheard) parts.push(`(Heard without your name. If it is talk to someone else, not a request for you, reply only: done "${NOT_FOR_ME}"${ctx.language ? ', in English, exactly' : ''})`);
   parts.push(`Request: ${ctx.request}`);
   return parts.join('\n');
 }

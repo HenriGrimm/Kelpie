@@ -58,6 +58,14 @@ process.on('unhandledRejection', (reason) => log.error('unhandled rejection', re
 let controller: Controller | null = null;
 let quitting = false;
 
+function systemLanguages(): string {
+  try {
+    return app.getPreferredSystemLanguages().join(',');
+  } catch {
+    return app.getLocale();
+  }
+}
+
 function buildLink(keys: KeyStore): CoreLink {
   if (mock) {
     log.info('using the mock core');
@@ -68,7 +76,8 @@ function buildLink(keys: KeyStore): CoreLink {
   }
   return new CoreHost({
     entry: CORE_ENTRY,
-    env: { KELPIE_VOICE_CHILD: VOICE_CHILD, KELPIE_APP_VERSION: app.getVersion() },
+    // The system's preferred languages, so Settings › Voice › Language "Automatic" follows them.
+    env: { KELPIE_VOICE_CHILD: VOICE_CHILD, KELPIE_APP_VERSION: app.getVersion(), KELPIE_LOCALES: systemLanguages() },
     init: (): Extract<CoreCommand, { type: 'init' }> => ({
       type: 'init',
       dataDir: app.getPath('userData'),

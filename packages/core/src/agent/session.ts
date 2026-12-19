@@ -66,6 +66,8 @@ export interface SessionDeps {
   confirm: (req: ConfirmRequest, signal: AbortSignal) => Promise<boolean>;
   audit: (entry: AuditEntry) => void;
   memory: () => string | null;
+  /** The user's language (English name) when it isn't English: the pilot writes to them in it. */
+  language?: () => string | null;
   protectedPaths: string[];
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -180,6 +182,7 @@ export class TaskSession {
       now: this.now ?? new Date(),
       runningApps: running.filter((a) => !a.hidden).slice(0, 12).map((a) => (a.active ? `${a.name} (front)` : a.name)),
       memory: this.deps.memory(),
+      language: this.deps.language?.() ?? null,
       observation: this.observationText(snap),
       previous: this.previous,
       overheard: this.overheard,
