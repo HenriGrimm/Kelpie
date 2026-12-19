@@ -53,8 +53,9 @@ interface SherpaModule {
 let sherpa: SherpaModule | null = null;
 let threads = 2;
 let dictationDir = '';
-let dictationKind: 'transducer' | 'qwen3' = 'transducer';
+let dictationKind: 'transducer' | 'dolphin' | 'qwen3' = 'transducer';
 let asrLanguage = '';
+const QWEN3_PARTIAL_EVERY_MS = 1000;
 let vadPath = '';
 let hotwordsScore = 1.5;
 let maxActivePaths = 4;
@@ -104,13 +105,14 @@ function modelFile(name: string): string {
  * Minnow's greedy search: it is what enables per-stream hotwords, costs about
  * 10 ms more per utterance, and keeps a single copy of the model resident.
  *
- * Qwen3-ASR (`dictationKind` 'qwen3') decodes greedily with an LLM; its
- * hotwords and language hint are set per stream (`decoderFor`).
+ * Dolphin (`dictationKind` 'dolphin') is one CTC network: no hotwords, no
+ * language hint, greedy. Qwen3-ASR ('qwen3') decodes greedily with an LLM;
+ * its hotwords and language hint are set per stream (`decoderFor`).
  */
 function getRecognizer(): Promise<SherpaRecognizer> {
   if (!recognizer) {
     const { OfflineRecognizer } = loadSherpa();
-    const pending = OfflineRecognizer.createAsync(dictationKind === 'qwen3' ? qwen3Config() : transducerConfig());
+    const pending = OfflineRecognizer.createAsync(dictationKind === 'qwen3' ? qwen3Config() : dictationKind === 'dolphin' ? dolphinConfig() : transducerConfig());
     recognizer = pending;
     pending.catch(() => {
       if (recognizer === pending) recognizer = null;
@@ -137,6 +139,19 @@ function transducerConfig(): unknown {
     decodingMethod: 'modified_beam_search',
     maxActivePaths,
     hotwordsScore,
+  };
+}
+
+function dolphinConfig(): unknown {
+  return {
+    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
+    modelConfig: {
+      dolphin: { model: modelFile('model.int8.onnx') },
+      tokens: modelFile('tokens.txt'),
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+    },
   };
 }
 
@@ -167,7 +182,7 @@ function getVocabulary(): Map<string, number> {
 }
 
 function hotwordsArg(hotwords: string[]): string {
-  if (!hotwords.length) return '';
+  if (!hotwords.length || dictationKind === 'dolphin') return '';
   if (dictationKind === 'qwen3') return qwen3Hotwords(hotwords);
   const key = hotwords.join('\u0000');
   let encoded = hotwordCache.get(key);
@@ -269,7 +284,9 @@ async function openListen(msg: Extract<HostMessage, { op: 'listen.open' }>): Pro
       decode,
       embed,
       focus: msg.voiceprint?.centroid?.length ? (samples) => focusUser(samples, embedRaw, msg.voiceprint!) : null,
-      partialEveryMs: msg.partialEveryMs,
+      // A Qwen3-ASR partial takes ~0.5–1 s on a small Mac and the final waits
+      // behind one that is running, so it is decoded less often.
+      partialEveryMs: msg.partialEveryMs ?? (dictationKind === 'qwen3' ? QWEN3_PARTIAL_EVERY_MS : undefined),
       emit: (event) => {
         if (entry.closed) return;
         switch (event.type) {
@@ -368,7 +385,7 @@ async function handle(msg: HostMessage): Promise<void> {
     case 'init':
       threads = Math.max(1, Math.min(8, Number(msg.threads) || 2));
       dictationDir = String(msg.dictationDir ?? '');
-      dictationKind = msg.dictationKind === 'qwen3' ? 'qwen3' : 'transducer';
+      dictationKind = msg.dictationKind === 'qwen3' || msg.dictationKind === 'dolphin' ? msg.dictationKind : 'transducer';
       asrLanguage = String(msg.asrLanguage ?? '');
       vadPath = String(msg.vadPath ?? '');
       hotwordsScore = Number.isFinite(msg.hotwordsScore) ? msg.hotwordsScore : 1.5;

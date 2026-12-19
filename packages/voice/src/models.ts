@@ -5,8 +5,9 @@
  *   English is Parakeet TDT 0.6B v2 (`dictation-en-0.6b`), downloaded on
  *   first use, with Parakeet TDT 110M (`dictation-en`) as the fallback (a
  *   Kelpie install of it, or Minnow's, reused in place). 25 European
- *   languages use Parakeet TDT 0.6B v3 (`dictation-eu`); Chinese, Hindi,
- *   Arabic, Japanese, Korean and the rest use Qwen3-ASR 0.6B (`dictation-multi`).
+ *   languages use Parakeet TDT 0.6B v3 (`dictation-eu`); Chinese, Japanese,
+ *   Korean, Hindi, Arabic and the other Asian languages use Dolphin small
+ *   (`dictation-asia`); Turkish and Macedonian use Qwen3-ASR 0.6B (`dictation-multi`).
  * - The voice activity model (Silero VAD) ships with the app.
  *
  * Catalog entry and install steps ported from Minnow `server/voice/catalog.js`
@@ -41,8 +42,8 @@ export interface ArchiveSpec {
   files: ModelFile[];
 }
 
-/** How the child process loads a model: a Parakeet transducer, or Qwen3-ASR (an audio encoder and a small LLM decoder). */
-export type DictationKind = 'transducer' | 'qwen3';
+/** How the child process loads a model: a Parakeet transducer, Dolphin (one CTC network), or Qwen3-ASR (an audio encoder and a small LLM decoder). */
+export type DictationKind = 'transducer' | 'dolphin' | 'qwen3';
 
 export interface DictationModel {
   id: string;
@@ -134,11 +135,38 @@ export const DICTATION_EU: DictationModel = Object.freeze({
 });
 
 /**
- * Chinese (and Cantonese), Hindi, Arabic, Japanese, Korean, Indonesian,
- * Turkish, Vietnamese, Thai, Persian, Malay, Filipino, Macedonian: Qwen3-ASR
- * 0.6B (int8, Apache-2.0). An audio encoder and a 0.6B LLM decoder; slower
- * than Parakeet (~0.4 of real time on 2 CPU cores) and ~1.2–1.7 GB resident.
- * Hotwords go into its prompt as plain words; the language is a per-stream hint.
+ * Chinese, Cantonese, Japanese, Korean, Hindi, Arabic, Persian, Thai,
+ * Vietnamese, Indonesian, Malay, Filipino: Dolphin small (int8, Apache-2.0,
+ * DataoceanAI), its CTC branch. One network and no decoder loop, so it is
+ * as fast as Parakeet (~0.05 of real time on 2 CPU cores, ~0.6–0.9 GB
+ * resident). It detects the language itself and takes no hotwords; the
+ * name's spellings in each script (protocol LANGUAGES[].kelpie) cover that.
+ */
+export const DICTATION_ASIA: DictationModel = Object.freeze({
+  id: 'dictation-asia',
+  kind: 'dolphin',
+  label: 'Asian-language dictation',
+  detail: 'Dolphin small',
+  license: 'Apache-2.0',
+  attribution: 'Dolphin small by DataoceanAI and Tsinghua University (Apache-2.0), ONNX export by k2-fsa sherpa-onnx',
+  archive: Object.freeze({
+    urls: [`${SHERPA_RELEASES}/asr-models/sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02.tar.bz2`],
+    sha256: '7346b00ffe42396fff5c96d11892f0d4d72ac11418d47c5a8ada2b0f6ac8d27b',
+    bytes: 191_534_345,
+    root: 'sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02',
+    files: [
+      { name: 'model.int8.onnx', bytes: 249_658_954 },
+      { name: 'tokens.txt', bytes: 504_662 },
+    ],
+  }),
+});
+
+/**
+ * Turkish and Macedonian (which neither Parakeet v3 nor Dolphin covers):
+ * Qwen3-ASR 0.6B (int8, Apache-2.0). An audio encoder and a 0.6B LLM
+ * decoder that writes one token at a time; ~10x slower than Dolphin (~0.4
+ * of real time on 2 CPU cores) and ~1.2–1.7 GB resident. Hotwords go into
+ * its prompt as plain words; the language is a per-stream hint.
  */
 export const DICTATION_MULTI: DictationModel = Object.freeze({
   id: 'dictation-multi',
@@ -164,8 +192,9 @@ export const DICTATION_MULTI: DictationModel = Object.freeze({
 });
 
 /** The dictation model for a speech family (protocol LANGUAGES[].speech). */
-export function dictationModelFor(family: 'en' | 'eu' | 'multi' | undefined): DictationModel {
+export function dictationModelFor(family: 'en' | 'eu' | 'asia' | 'multi' | undefined): DictationModel {
   if (family === 'eu') return DICTATION_EU;
+  if (family === 'asia') return DICTATION_ASIA;
   if (family === 'multi') return DICTATION_MULTI;
   return DICTATION_EN_06B;
 }
@@ -272,7 +301,7 @@ export type ResolveVoiceModelsResult =
       status: 'ready';
       models: VoiceModelPaths;
       source: VoiceModelSource;
-      /** Id of the dictation model found (`dictation-en-0.6b`, `dictation-en`, `dictation-eu`, `dictation-multi`). */
+      /** Id of the dictation model found (`dictation-en-0.6b`, `dictation-en`, `dictation-eu`, `dictation-asia`, `dictation-multi`). */
       model: string;
       /**
        * Set when a fallback was found but the default model is not installed:
@@ -341,7 +370,7 @@ export function resolveVoiceModels(options: ResolveVoiceModelsOptions): ResolveV
   if (found && vadOk) {
     const ready: ResolveVoiceModelsResult = {
       status: 'ready',
-      models: { dictationDir: found.dir, vadPath, ...(found.model.kind === 'qwen3' ? { dictationKind: 'qwen3' as const } : {}) },
+      models: { dictationDir: found.dir, vadPath, ...(found.model.kind && found.model.kind !== 'transducer' ? { dictationKind: found.model.kind } : {}) },
       source: found.source,
       model: found.model.id,
     };

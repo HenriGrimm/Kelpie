@@ -26,7 +26,8 @@ test('the language is the setting, else the first system language Kelpie speaks,
   assert.equal(resolveLanguage('auto', ['tl-PH']).code, 'fil');
   assert.equal(resolveLanguage('auto', ['sw-KE']).code, 'en');
   assert.equal(resolveLanguage('xx', []).code, 'en');
-  assert.equal(languageInfo('ja_JP')?.speech, 'multi');
+  assert.equal(languageInfo('ja_JP')?.speech, 'asia');
+  assert.equal(languageInfo('tr-TR')?.speech, 'multi');
   assert.equal(languageInfo('de-AT')?.speech, 'eu');
 });
 

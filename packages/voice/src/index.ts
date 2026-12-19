@@ -8,6 +8,7 @@ export {
   DICTATION_EN_110M,
   DICTATION_EU,
   DICTATION_MODELS,
+  DICTATION_ASIA,
   DICTATION_MULTI,
   dictationModelFor,
   installDictationModel,

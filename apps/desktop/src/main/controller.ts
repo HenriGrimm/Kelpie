@@ -1394,7 +1394,7 @@ export class Controller {
         '',
         'Kelpie is licensed under the Apache License 2.0.',
         '',
-        'Speech recognition: NVIDIA Parakeet TDT 0.6B v2 and v3 (and 110M), CC-BY-4.0, and Qwen3-ASR 0.6B, Apache-2.0, via sherpa-onnx.',
+        'Speech recognition: NVIDIA Parakeet TDT 0.6B v2 and v3 (and 110M), CC-BY-4.0; Dolphin small (DataoceanAI) and Qwen3-ASR 0.6B, Apache-2.0; via sherpa-onnx.',
         'Voice match: NVIDIA TitaNet small, Apache-2.0, via sherpa-onnx.',
         'Language models: Qwen, Apache-2.0.',
         'Inference: llama.cpp, MIT. Speech runtime: sherpa-onnx, Apache-2.0.',

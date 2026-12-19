@@ -18,6 +18,7 @@ import {
   DICTATION_EN_110M,
   DICTATION_EU,
   DICTATION_MODELS,
+  DICTATION_ASIA,
   DICTATION_MULTI,
   dictationModelFor,
   InstallError,
@@ -243,6 +244,7 @@ test('resolve prefers the 0.6B, then the Kelpie 110M, then Minnow, else reports 
 test('each language family has its model; another language runs on English until its model is in', () => {
   assert.equal(dictationModelFor('en'), DICTATION_EN_06B);
   assert.equal(dictationModelFor('eu'), DICTATION_EU);
+  assert.equal(dictationModelFor('asia'), DICTATION_ASIA);
   assert.equal(dictationModelFor('multi'), DICTATION_MULTI);
   const vadPath = path.join(tmp, 'vad-lang.onnx');
   fs.writeFileSync(vadPath, 'vad');
@@ -259,6 +261,9 @@ test('each language family has its model; another language runs on English until
   fakeInstall(kelpieDictationDir(dataDir, DICTATION_EU), DICTATION_EU);
   const eu = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_EU });
   assert.ok(eu.status === 'ready' && eu.model === 'dictation-eu' && eu.models.dictationKind === undefined);
+  fakeInstall(kelpieDictationDir(dataDir, DICTATION_ASIA), DICTATION_ASIA);
+  const asia = resolveVoiceModels({ dataDir, minnowDir: null, vadPath, model: DICTATION_ASIA });
+  assert.ok(asia.status === 'ready' && asia.model === 'dictation-asia' && asia.models.dictationKind === 'dolphin');
 });
 
 test('a truncated model file does not count as installed', () => {

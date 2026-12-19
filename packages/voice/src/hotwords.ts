@@ -248,10 +248,11 @@ const COMMON_WORDS = new Set(
 
 /**
  * Qwen3-ASR reads hotwords as plain words in its prompt, so every one costs
- * decode time on every utterance: the wake word and the first few names only.
- * Commas separate them, so a name with a comma is dropped.
+ * decode time on every utterance (24 made a 1.7 s command ~40% slower on 2
+ * cores): the wake word and the first few names only. Commas separate them,
+ * so a name with a comma is dropped.
  */
-export const QWEN3_MAX_HOTWORDS = 24;
+export const QWEN3_MAX_HOTWORDS = 8;
 
 export function qwen3Hotwords(hotwords: readonly string[]): string {
   const seen = new Set<string>();

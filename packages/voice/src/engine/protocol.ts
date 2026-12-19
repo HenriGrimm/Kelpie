@@ -12,7 +12,7 @@ export type HostMessage =
       threads: number;
       dictationDir: string;
       /** Default 'transducer' (Parakeet). */
-      dictationKind?: 'transducer' | 'qwen3';
+      dictationKind?: 'transducer' | 'dolphin' | 'qwen3';
       /** Qwen3-ASR language hint ("Japanese"). */
       asrLanguage?: string;
       vadPath: string;

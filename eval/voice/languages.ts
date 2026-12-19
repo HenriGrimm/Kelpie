@@ -40,8 +40,8 @@ const arg = (name: string, fallback: string): string => {
 const DATA = arg('data', process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support/Kelpie') : path.join(os.homedir(), '.kelpie'));
 const TTS_DIR = arg('tts', '');
 const PIPER = arg('piper', 'piper');
-/** Compare models: run every language through one family ("eu" or "multi") instead of its own. */
-const FORCE = arg('force', '') as '' | 'eu' | 'multi';
+/** Compare models: run every language through one family ("eu", "asia" or "multi") instead of its own. */
+const FORCE = arg('force', '') as '' | 'eu' | 'asia' | 'multi';
 const ONLY = arg('only', '')
   .split(',')
   .map((s) => s.trim())
@@ -63,6 +63,8 @@ const PHRASES: Record<string, { wake: string; stop: string; yes: string }> = {
   tr: { wake: "Kelpie, Safari'yi aç.", stop: 'Dur!', yes: 'Evet, yap.' },
   vi: { wake: 'Kelpie, mở Safari.', stop: 'Dừng lại!', yes: 'Vâng, làm đi.' },
   ko: { wake: '켈피, 사파리 열어줘.', stop: '멈춰!', yes: '네, 해줘.' },
+  fa: { wake: 'کلپی، سافاری را باز کن.', stop: 'بس کن!', yes: 'بله، انجام بده.' },
+  th: { wake: 'เคลปี้ เปิดซาฟารี', stop: 'หยุด!', yes: 'ใช่ ทำเลย' },
   it: { wake: 'Kelpie, apri Safari.', stop: 'Fermati!', yes: 'Sì, fallo.' },
   pl: { wake: 'Kelpie, otwórz Safari.', stop: 'Stop!', yes: 'Tak, zrób to.' },
   uk: { wake: 'Келпі, відкрий Сафарі.', stop: 'Стоп!', yes: 'Так, давай.' },
@@ -119,7 +121,8 @@ const engines = new Map<string, ReturnType<typeof createVoiceEngine>>();
 
 function engineFor(code: string): ReturnType<typeof createVoiceEngine> | null {
   const base = languageInfo(code)!;
-  const info = FORCE ? { ...base, speech: FORCE, asr: FORCE === 'multi' ? (base.asr ?? base.name) : undefined } : base;
+  const forced = FORCE ? { ...base, speech: FORCE, asr: base.asr ?? base.name } : base;
+  const info = { ...forced, asr: forced.speech === 'multi' ? forced.asr : undefined };
   const model = dictationModelFor(info.speech);
   const resolved = resolveVoiceModels({ dataDir: DATA, model, minnowDir: null });
   if (resolved.status !== 'ready' || resolved.model !== model.id) return null;

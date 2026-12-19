@@ -7,10 +7,11 @@ export interface VoiceModelPaths {
   /**
    * Dictation model directory. Parakeet ('transducer', the default):
    * encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt.
+   * Dolphin ('dolphin'): model.int8.onnx, tokens.txt.
    * Qwen3-ASR ('qwen3'): conv_frontend.onnx, encoder.int8.onnx, decoder.int8.onnx, tokenizer/.
    */
   dictationDir: string;
-  dictationKind?: 'transducer' | 'qwen3';
+  dictationKind?: 'transducer' | 'dolphin' | 'qwen3';
   /** Qwen3-ASR's language hint ("Chinese"); without it the model detects the language itself. */
   asrLanguage?: string;
   /** silero_vad.onnx */
