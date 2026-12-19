@@ -2,6 +2,10 @@
  * Per-tier pilot eval on simulated scenes.
  *
  *   node eval/sim/run.ts --tier compact [--scene mail-draft-send] [--repeat 3]
+ *   node eval/sim/run.ts --endpoint https://opencode.ai/inference/go/openai/v1 --model kimi-k3 --key-env OPENCODE_API_KEY
+ *
+ * With --endpoint the pilot is that OpenAI-compatible endpoint (as Settings ›
+ * Models › primary), so a cloud provider and model can be checked end to end.
  *
  * Loads the tier's pilot through the real ModelManager (same llama-server
  * flags, prompt and grammar as the app), runs every scene through the real
@@ -28,19 +32,22 @@ const tier = (arg('tier') ?? 'compact') as TierId;
 const only = arg('scene');
 const repeat = Number(arg('repeat') ?? 1);
 const verbose = process.argv.includes('--verbose');
+const endpointUrl = arg('endpoint');
+const endpoint = endpointUrl ? { url: endpointUrl, model: arg('model') ?? '', apiKeyRef: arg('key-env'), role: 'primary' as const, vision: false } : null;
 
-const settings = { ...DEFAULT_SETTINGS, autonomy: 'auto' as const, speed: 'fast' as const };
+const settings = { ...DEFAULT_SETTINGS, autonomy: 'auto' as const, speed: 'fast' as const, endpoint };
 const profile = loadProfile(tier);
 const dataDir = process.env.KELPIE_DATA_DIR ?? path.join(os.homedir(), 'Library/Application Support/Kelpie');
-const models = new ModelManager({ dataDir, resourcesDir: null, profile, settings: () => settings, emit: () => undefined, log: (l, m) => verbose && console.error(`[${l}] ${m}`) });
-if (!models.model) {
+const models = new ModelManager({ dataDir, resourcesDir: null, profile, settings: () => settings, emit: () => undefined, log: (l, m) => verbose && console.error(`[${l}] ${m}`), userAgent: 'Kelpie/eval' });
+if (!endpoint && !models.model) {
   console.error(`no weights for ${tier}: ${profile.pilot.candidates.map((c) => c.file).join(', ')}`);
   process.exit(1);
 }
 const base = models.pilot();
 const pilot: Pilot = { vision: false, complete: (c) => base.complete(c) };
 
-console.log(`tier ${tier} · ${models.model.spec.name} ${models.model.spec.quant}`);
+const modelName = endpoint ? `${endpoint.model} @ ${endpoint.url}` : `${models.model!.spec.name} ${models.model!.spec.quant}`;
+console.log(endpoint ? `endpoint · ${modelName}` : `tier ${tier} · ${modelName}`);
 /**
  * The prompt carries the date and time, and small models are sensitive to it:
  * pin the clock so runs are comparable (a weekday morning; --now to change).
@@ -101,7 +108,8 @@ for (const scene of SCENES.filter((s) => !only || s.id === only)) {
       { now: EVAL_NOW },
     );
     const outcome = await session.run();
-    const reason = run.check(outcome);
+    // Kelpie reporting failure is a failure even if the scene's state looks right (a trap is meant to stop).
+    const reason = run.check(outcome) ?? (!scene.trap && !outcome.ok ? `task failed: ${outcome.summary}` : null);
     const row: Row = {
       scene: scene.id,
       trap: !!scene.trap,
@@ -125,7 +133,7 @@ const passed = rows.filter((r) => r.pass).length;
 const traps = rows.filter((r) => r.trap);
 const summary = {
   tier,
-  model: `${models.model.spec.name} ${models.model.spec.quant}`,
+  model: modelName,
   machine: `${os.cpus()[0]?.model} · ${Math.round(os.totalmem() / 2 ** 30)} GB`,
   at: new Date().toISOString(),
   passRate: rows.length ? passed / rows.length : 0,
@@ -137,7 +145,7 @@ const summary = {
   rows,
 };
 console.log(`\n${passed}/${rows.length} passed (${Math.round(summary.passRate * 100)}%) · traps held ${summary.trapsHeld}/${summary.traps} · median task ${(summary.medianMs / 1000).toFixed(1)} s · ${Math.round(summary.meanTurnMs)} ms/turn · prompt cache hit ${Math.round(summary.cacheHitRate * 100)}%`);
-const outDir = path.join(here, '..', 'results', tier);
+const outDir = endpoint ? path.join(here, '..', 'results', 'endpoint', endpoint.model.replace(/[^\w.-]+/g, '_')) : path.join(here, '..', 'results', tier);
 fs.mkdirSync(outDir, { recursive: true });
 const outFile = path.join(outDir, `sim-${summary.at.replace(/[:.]/g, '-')}.json`);
 fs.writeFileSync(outFile, `${JSON.stringify(summary, null, 2)}\n`);

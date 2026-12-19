@@ -1,7 +1,7 @@
 // These tests check the macOS behaviour; they run the same on any OS (see windows.test.ts for Windows).
 process.env.KELPIE_PLATFORM ??= 'darwin';
 
-import { test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAction, parseTurn, formatAction, normalizeCombo, ParseError, type Action } from '../src/dsl/actions.ts';
 
@@ -104,4 +104,121 @@ test('parseTurn skips prose around actions (endpoints run without the grammar)',
   assert.throws(() => parseTurn('> Opening\nI will press the button.\npress the OK button'), ParseError);
   assert.throws(() => parseTurn('Press #4\ntype "x"'), ParseError);
   assert.throws(() => parseTurn('Here is my plan.\nNothing to do yet.'), ParseError);
+});
+
+describe('replies from models that write their own action format', () => {
+  it('reads Qwen/MiMo-style tool calls', () => {
+    const t = parseTurn('Opening Mail to compose the message.<tool_call><function=open_app>Mail</function></tool_call>');
+    assert.deepEqual(t.actions, [{ kind: 'open_app', app: 'Mail' }]);
+    const p = parseTurn('> fill it\n<tool_call>\n<function=set>\n<parameter=id>12</parameter>\n<parameter=text>hi there</parameter>\n</function>\n</tool_call>');
+    assert.deepEqual(p.actions, [{ kind: 'set', id: 12, text: 'hi there' }]);
+  });
+
+  it('reads JSON actions, alone, fenced, in a list or as a function call', () => {
+    assert.deepEqual(parseTurn('```json\n{"action": "press", "id": 80}\n```').actions, [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(parseTurn('> type it\n[{"action":"type","text":"Groceries"},{"action":"key","combo":"return"}]').actions, [
+      { kind: 'type', text: 'Groceries' },
+      { kind: 'key', combo: 'return', repeat: 1 },
+    ]);
+    assert.deepEqual(parseTurn('{"name":"press","arguments":"{\\"id\\": \\"#7\\"}"}').actions, [{ kind: 'press', id: 7 }]);
+    assert.deepEqual(parseTurn('{"action":"done","summary":"The title is Kelpies"}').actions, [{ kind: 'done', summary: 'The title is Kelpies' }]);
+  });
+
+  it('leaves other JSON and unknown tools alone', () => {
+    assert.throws(() => parseTurn('{"thought": "hmm"}'), ParseError);
+    assert.throws(() => parseTurn('<tool_call><function=delete_everything>now</function></tool_call>'), ParseError);
+  });
+
+  it('takes the action when a note runs onto its line', () => {
+    assert.deepEqual(parseTurn('press #50> I\'m waiting for the compose fields to appear.').actions, [{ kind: 'press', id: 50 }]);
+    // ">" inside quotes and "->" are not notes.
+    assert.deepEqual(parseTurn('> menu\nmenu "File > Save"').actions, [{ kind: 'menu', path: ['File', 'Save'] }]);
+    assert.deepEqual(parseTurn('> drag\ndrag #3 -> #4').actions, [{ kind: 'drag', from: 3, to: 4 }]);
+    assert.throws(() => parseTurn('press #x> note'), ParseError);
+  });
+});
+
+describe('lenient reading of what models actually wrote (live run, 2026-12-19)', () => {
+  const one = (reply: string) => parseTurn(reply).actions;
+
+  it('done with quotes inside, or without quotes', () => {
+    assert.deepEqual(one('> found it\ndone "The article\'s title is "Kelpies at work"."'), [{ kind: 'done', summary: 'The article\'s title is "Kelpies at work".' }]);
+    assert.deepEqual(one('done Created note "Groceries" with eggs, milk and bread.'), [{ kind: 'done', summary: 'Created note "Groceries" with eggs, milk and bread.' }]);
+  });
+
+  it('text left after the closing quote', () => {
+    assert.deepEqual(one('> fill\nset #83 "Thanks!"Done.'), [{ kind: 'set', id: 83, text: 'Thanks!' }]);
+    assert.deepEqual(one('> fill\ntype "Groceries"</type>'), [{ kind: 'type', text: 'Groceries' }]);
+  });
+
+  it('real line breaks inside a quoted string', () => {
+    assert.deepEqual(one('> write\nset #63 "Hi Dana,\n\nSee you Tuesday.\nHenri"\npress #50'), [
+      { kind: 'set', id: 63, text: 'Hi Dana,\n\nSee you Tuesday.\nHenri' },
+      { kind: 'press', id: 50 },
+    ]);
+  });
+
+  it('the action at the end of the note line', () => {
+    const t = parseTurn('> I\'m checking Mail first. open_app "Mail"');
+    assert.deepEqual(t.actions, [{ kind: 'open_app', app: 'Mail' }]);
+    assert.equal(t.note, 'I\'m checking Mail first.');
+    assert.throws(() => parseTurn('> I will press the big button'), ParseError);
+  });
+
+  it('broken and prefixed tool calls', () => {
+    assert.deepEqual(one('<function=mac_press><parameter=id>50</parameter></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('<function=set>#60 "dana@example.com"</function>'), [{ kind: 'set', id: 60, text: 'dana@example.com' }]);
+    assert.deepEqual(one('<function=press>#50</parameter></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('<function=open_app><parameter=Mail</parameter></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+  });
+
+  it('still rejects a garbled action', () => {
+    assert.throws(() => parseTurn('> x\npress #abc'), ParseError);
+    assert.throws(() => parseTurn('> x\nset #5'), ParseError);
+  });
+});
+
+describe('third live run (2026-12-19)', () => {
+  it('says which actions past the limit did not run', () => {
+    const t = parseTurn('> compose\nopen_app "Mail"\nwait 500\nkey cmd+n\nwait 500\nset #60 "dana@example.com"\nset #61 "Running late"\ndone "sent"');
+    assert.equal(t.actions.length, 4);
+    assert.deepEqual(t.dropped, ['set #60 "dana@example.com"', 'set #61 "Running late"']);
+    assert.equal(parseTurn('> x\npress #1').dropped, undefined);
+  });
+
+  it('runs an action stuck to the note even when others follow', () => {
+    const t = parseTurn('> Creating a Groceries note with three items.press #80\nwait 500');
+    assert.deepEqual(t.actions, [{ kind: 'press', id: 80 }, { kind: 'wait', ms: 500 }]);
+    assert.equal(t.note, 'Creating a Groceries note with three items.');
+    assert.deepEqual(parseTurn('> Typing the note.type "Groceries\\neggs"').actions, [{ kind: 'type', text: 'Groceries\neggs' }]);
+    assert.deepEqual(parseTurn('> I need you to open one manually.ask "Press Command-N, then tell me."').actions, [{ kind: 'ask', question: 'Press Command-N, then tell me.' }]);
+  });
+
+  it('reads more MiMo tool-call shapes', () => {
+    const one = (r: string) => parseTurn(r).actions;
+    assert.deepEqual(one('<tool_call><function=open_app><parameter=target>Mail</parameter><parameter=action>open_app</parameter></function></tool_call>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=open_app name="Mail"></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=open_app name="Mail" /></function>'), [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(one('<function=press #50 /></function>'), [{ kind: 'press', id: 50 }]);
+    assert.deepEqual(one('Creating a new note first.<tool_call>> press #80</function>'), [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(one('<function=type><parameter=text>Groceries\\neggs\\nmilk</parameter></function>'), [{ kind: 'type', text: 'Groceries\neggs\nmilk' }]);
+  });
+});
+
+describe('fourth live run (2026-12-19)', () => {
+  it('a keyboard action stuck to the note, but not prose', () => {
+    assert.deepEqual(parseTurn('> Trying the keyboard shortcut.key cmd+n').actions, [{ kind: 'key', combo: 'cmd+n', repeat: 1 }]);
+    assert.throws(() => parseTurn('> Let me take a look'), ParseError);
+    assert.throws(() => parseTurn('> I will wait for it'), ParseError);
+  });
+
+  it('a bare done takes its summary from the line above', () => {
+    assert.deepEqual(parseTurn('Created the note "Groceries" with eggs, milk, and bread.\ndone').actions, [{ kind: 'done', summary: 'Created the note "Groceries" with eggs, milk, and bread.' }]);
+  });
+
+  it('a generic tool naming the verb, and the action written as a tag', () => {
+    assert.deepEqual(parseTurn('<function=act><parameter=action>press</parameter><parameter=id>80</parameter></function>').actions, [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(parseTurn('<tool_call><open_app "Mail"></open_app>').actions, [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(parseTurn('<tool_call><set #60 "dana@example.com"></set>').actions, [{ kind: 'set', id: 60, text: 'dana@example.com' }]);
+  });
 });

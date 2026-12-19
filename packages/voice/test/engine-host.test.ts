@@ -116,7 +116,8 @@ test('a crash mid-listen keeps earlier finals and recovers the rest', async () =
   await sleep(100);
   const firstPid = e.pid;
   h.accept(new Int16Array(320).fill(-999)); // the fake child exits
-  await sleep(150);
+  // The exit reaches us when the OS reports it: on a loaded CI runner that took more than 150 ms.
+  for (let waited = 0; waited < 3000 && !events.some((ev) => ev.type === 'error'); waited += 25) await sleep(25);
   assert.ok(events.some((ev) => ev.type === 'error'), 'the crash is reported');
   for (let i = 0; i < 20; i += 1) h.accept(word(2));
   const text = await h.stop();

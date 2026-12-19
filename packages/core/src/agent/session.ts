@@ -18,7 +18,7 @@ import type {
   TaskPhase,
 } from '@kelpie/protocol';
 import { DriverError, type Driver } from '@kelpie/driver-client';
-import { actionGrammar, formatAction, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
+import { actionGrammar, formatAction, MAX_ACTIONS_PER_TURN, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
 import { newChatSession, type ChatMessage, type ChatResponse } from '../models/chat.ts';
 import type { Profile } from '../models/profiles.ts';
 import { compactObservation, diffObservation, formatFindResults, sameObservation, type DiffResult } from '../observe/observe.ts';
@@ -1046,12 +1046,16 @@ export class TaskSession {
           turn = parseTurn(reply.text);
         } catch (error) {
           formatErrors += 1;
+          if (!reply.text.trim() && reply.reasoning) this.deps.log('warn', `turn ${turns}: the model only reasoned (${reply.reasoning.length} chars, finish ${reply.finishReason}) and wrote no action`);
           messages.push({ role: 'assistant', content: reply.text.trim() || '(empty)' });
-          messages.push({ role: 'user', content: `Format error: ${(error as Error).message}. Reply with "> note" and then valid actions.` });
+          messages.push({ role: 'user', content: `Format error: ${(error as Error).message}. Reply in plain text: a line "> note", then one action per line, written like press #12 or type "hello" (no JSON, no tool calls).` });
           if (formatErrors >= 3) return finish(false, 'The model kept producing invalid actions.');
           continue;
         }
         messages.push({ role: 'assistant', content: reply.text.trim() });
+        // Three bad replies in a row end the task; one now and then between good turns doesn't
+        // (a long task used to fail after the work was done).
+        formatErrors = 0;
 
         const first = turn.actions[0];
         // The user spoke before it could finish: they may want more, so the model hears them first.
@@ -1133,6 +1137,7 @@ export class TaskSession {
           const hit = snap.nodes.find((n) => typeof n.value === 'string' && n.value.replace(/\n/g, ' ').includes(needle));
           if (hit) extras.push(`Your typed text is now in #${hit.id} ${hit.role.replace(/^AX/, '').toLowerCase()} "${hit.label ?? ''}"${hit.value === a.text ? '' : ` (it now reads ${JSON.stringify(String(hit.value).slice(0, 80))})`}.`);
         }
+        if (turn.dropped?.length) extras.push(`Not run: at most ${MAX_ACTIONS_PER_TURN} actions run per turn, so these did not happen: ${turn.dropped.join(' | ')}`);
         const steer = this.takeSteers();
         if (steer) extras.unshift(steer);
         if (noChange >= 2) extras.push('Your last actions changed nothing visible. Try a different approach.');

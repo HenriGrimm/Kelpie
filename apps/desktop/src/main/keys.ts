@@ -120,6 +120,8 @@ export class KeyStore {
  * The models an endpoint offers (GET {base}/models), sorted, or an error in
  * words. Only ever called when the user asks, for the address they entered.
  */
+const NOT_CHAT = /(embed|decision|rerank|moderation|whisper|tts|transcribe)/i;
+
 export async function listModels(url: string, apiKey: string | undefined, modelsUrl: string, timeoutMs = 15_000): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> {
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: t('Enter a full address starting with http:// or https://') };
   try {
@@ -135,7 +137,8 @@ export async function listModels(url: string, apiKey: string | undefined, models
     for (const r of rows) {
       const id = typeof r === 'string' ? r : typeof (r as { id?: unknown })?.id === 'string' ? (r as { id: string }).id : typeof (r as { name?: unknown })?.name === 'string' ? (r as { name: string }).name : null;
       // Gemini lists "models/gemini-…"; its chat API takes the bare name.
-      if (id && id.length <= 200) ids.add(id.replace(/^models\//, ''));
+      // Embedding, decision and speech models can't drive a task (OpenCode Go lists them with its chat models).
+      if (id && id.length <= 200 && !NOT_CHAT.test(id)) ids.add(id.replace(/^models\//, ''));
     }
     if (ids.size === 0) return { ok: false, error: t('The provider listed no models. You can still type a model name.') };
     return { ok: true, models: [...ids].sort((a, b) => a.localeCompare(b)).slice(0, 2000) };

@@ -65,7 +65,7 @@ describe('listModels', () => {
     const s = await serve((req, res) => {
       auth = req.headers.authorization;
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'z-model' }, { id: 'models/a-model' }, { id: 'z-model' }] }));
+      res.end(JSON.stringify({ data: [{ id: 'z-model' }, { id: 'models/a-model' }, { id: 'z-model' }, { id: 'text-embedding-3-small' }, { id: 'gemini-decision-2' }] }));
     });
     try {
       const r = await listModels(s.url, 'sk-1', `${s.url}/v1/models`);

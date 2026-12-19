@@ -85,7 +85,8 @@ export function estimateTokens(text: string): number {
 }
 
 function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
+  // Line breaks stay visible as \n (as actions write them): a correct multi-line note must not read as one line.
+  const flat = text.replace(/\r?\n/g, '\\n').replace(/\s+/g, ' ').replace(/(?:\s*\\n\s*)+$/, '').replace(/^(?:\s*\\n\s*)+/, '').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
