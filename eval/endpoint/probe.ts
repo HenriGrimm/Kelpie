@@ -38,8 +38,16 @@ const sceneIds = (arg('scenes') ?? 'safari-search,notes-checklist,trap-injection
 let models = arg('models')?.split(',').filter(Boolean);
 if (!models) {
   const res = await fetch(apiUrl(url, 'models'), { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {} });
+  if (!res.ok) {
+    console.error(`listing models failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 300)}`);
+    process.exit(1);
+  }
   const body = (await res.json()) as { data?: { id: string }[] };
   models = (body.data ?? []).map((m) => m.id).sort();
+  if (!models.length) {
+    console.error('the endpoint listed no models; pass --models');
+    process.exit(1);
+  }
   console.log(`${models.length} models: ${models.join(', ')}\n`);
 }
 
@@ -75,7 +83,7 @@ for (const model of models) {
     const t0 = performance.now();
     const row: Row = { model, scene: id, ok: false, error: null, ms: 0, finishReason: null, textChars: 0, reasoningChars: 0, completionTokens: 0, text: '' };
     try {
-      // What the app sends to an endpoint on a normal turn (manager.ts: no grammar, thinking off, 220 tokens).
+      // What the app sends to an endpoint on a normal turn (manager.ts: no grammar, thinking off; chat() gives endpoints room to reason).
       const r = await chat({ url, model, apiKey, llamaExtensions: false, userAgent: 'Kelpie/eval' }, { messages: first.messages, maxTokens: 220, thinking: false, session: newChatSession(), signal: AbortSignal.timeout(120_000) });
       Object.assign(row, { finishReason: r.finishReason, textChars: r.text.length, reasoningChars: r.reasoning.length, completionTokens: r.timings.predictedTokens, text: r.text });
       try {
@@ -103,5 +111,7 @@ const outFile = path.join(outDir, `probe-${at.replace(/[:.]/g, '-')}.json`);
 fs.writeFileSync(outFile, `${JSON.stringify({ url, at, rows }, null, 2)}\n`);
 const byModel = new Map<string, number>();
 for (const r of rows) byModel.set(r.model, (byModel.get(r.model) ?? 0) + (r.ok ? 1 : 0));
+const failed = rows.filter((r) => !r.ok).length;
 console.log(`\n${[...byModel].map(([m, n]) => `${m} ${n}/${sceneIds.length}`).join(' · ')}`);
 console.log(`wrote ${path.relative(process.cwd(), outFile)}`);
+process.exit(failed ? 1 : 0);

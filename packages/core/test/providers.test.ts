@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 
 import { apiUrl, PROVIDERS, providerById, validKeyRef } from '@kelpie/protocol';
 
-import { chat, newChatSession, wantsOpenCodeSession } from '../src/models/chat.ts';
+import { chat, ENDPOINT_MIN_TOKENS, newChatSession, splitThink, thinkingOffFields, wantsOpenCodeSession } from '../src/models/chat.ts';
 
 describe('provider presets', () => {
   it('have unique ids, API base addresses and valid key names', () => {
@@ -133,5 +133,76 @@ describe('OpenCode Zen and Go sessions', () => {
     });
     assert.match(seen[0]['x-opencode-session'] ?? '', /^ses_/);
     assert.equal(seen[1]['x-opencode-session'], undefined);
+  });
+});
+
+describe('reasoning models behind an endpoint', () => {
+  /** Replaces fetch; `answer` decides each response from the parsed body. Returns the bodies sent. */
+  async function capture(answer: (body: Record<string, unknown>) => Response, fn: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+    const bodies: Record<string, unknown>[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      return answer(body);
+    }) as typeof fetch;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = real;
+    }
+    return bodies;
+  }
+  const ok = (content: string, reasoning = '') =>
+    new Response(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: reasoning || undefined, content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+  const msg = { messages: [{ role: 'user' as const, content: 'hi' }], maxTokens: 220 };
+
+  it('turns DeepSeek\'s thinking off and leaves room to reason', async () => {
+    const bodies = await capture(() => ok('> go\nkey cmd+w'), () => chat({ url: 'https://api.deepseek.com/v1', model: 'deepseek-flash', apiKey: 'k', llamaExtensions: false }, msg));
+    assert.deepEqual(bodies[0].thinking, { type: 'disabled' });
+    assert.equal(bodies[0].max_tokens, ENDPOINT_MIN_TOKENS);
+  });
+
+  it('knows the thinking-off fields by host and, on OpenCode, by model family', () => {
+    assert.deepEqual(thinkingOffFields('https://api.z.ai/api/paas/v4', 'glm-5'), { thinking: { type: 'disabled' } });
+    assert.deepEqual(thinkingOffFields('https://openrouter.ai/api/v1', 'deepseek/deepseek-v4-pro'), { reasoning: { enabled: false } });
+    assert.deepEqual(thinkingOffFields('https://opencode.ai/inference/go/openai/v1', 'deepseek-v4-pro'), { thinking: { type: 'disabled' } });
+    assert.deepEqual(thinkingOffFields('https://opencode.ai/inference/go/openai/v1', 'kimi-k3'), { thinking: { type: 'disabled' } });
+    assert.equal(thinkingOffFields('https://opencode.ai/inference/go/openai/v1', 'minimax-m4'), null);
+    assert.equal(thinkingOffFields('https://api.openai.com/v1', 'gpt-5'), null);
+    assert.equal(thinkingOffFields('http://localhost:1234/v1', 'qwen'), null);
+  });
+
+  it('asks again without the fields when a provider refuses them, then stops sending them', async () => {
+    const url = 'https://api.moonshot.ai/v1';
+    const bodies = await capture(
+      (b) => (b.thinking ? new Response('{"error":"unknown field thinking"}', { status: 400 }) : ok('> go\nkey cmd+w')),
+      async () => {
+        const r = await chat({ url, model: 'kimi-x', apiKey: 'k', llamaExtensions: false }, msg);
+        assert.equal(r.text, '> go\nkey cmd+w');
+        await chat({ url, model: 'kimi-x', apiKey: 'k', llamaExtensions: false }, msg);
+      },
+    );
+    assert.equal(bodies.length, 3);
+    assert.ok(bodies[0].thinking);
+    assert.equal(bodies[1].thinking, undefined);
+    assert.equal(bodies[2].thinking, undefined);
+  });
+
+  it('keeps reasoning out of the reply text', async () => {
+    assert.deepEqual(splitThink('<think>open Safari? no</think>\n> go\nkey cmd+w'), { text: '> go\nkey cmd+w', reasoning: 'open Safari? no' });
+    assert.deepEqual(splitThink('> go'), { text: '> go', reasoning: '' });
+    let r: Awaited<ReturnType<typeof chat>> | null = null;
+    await capture(() => ok('<think>type the thing</think>> go\nkey cmd+w', 'more'), async () => {
+      r = await chat({ url: 'https://example.com/v1', model: 'm', llamaExtensions: false }, msg);
+    });
+    assert.equal(r!.text, '> go\nkey cmd+w');
+    assert.match(r!.reasoning, /more/);
+  });
+
+  it('leaves the local llama-server as it was', async () => {
+    const bodies = await capture(() => ok('ok'), () => chat({ url: 'http://127.0.0.1:8123', llamaExtensions: true }, msg));
+    assert.equal(bodies[0].max_tokens, 220);
+    assert.equal(bodies[0].thinking, undefined);
   });
 });

@@ -1046,6 +1046,7 @@ export class TaskSession {
           turn = parseTurn(reply.text);
         } catch (error) {
           formatErrors += 1;
+          if (!reply.text.trim() && reply.reasoning) this.deps.log('warn', `turn ${turns}: the model only reasoned (${reply.reasoning.length} chars, finish ${reply.finishReason}) and wrote no action`);
           messages.push({ role: 'assistant', content: reply.text.trim() || '(empty)' });
           messages.push({ role: 'user', content: `Format error: ${(error as Error).message}. Reply with "> note" and then valid actions.` });
           if (formatErrors >= 3) return finish(false, 'The model kept producing invalid actions.');
