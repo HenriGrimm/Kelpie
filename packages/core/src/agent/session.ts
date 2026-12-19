@@ -125,6 +125,8 @@ export class TaskSession {
   private deps: SessionDeps;
   private abort = new AbortController();
   private paused = false;
+  /** Times the task was paused: a turn planned before a pause is not carried on after it. */
+  private pauses = 0;
   private resumeWaiters: (() => void)[] = [];
   private answerWaiter: ((text: string) => void) | null = null;
   private known = new Map<number, AXNode>();
@@ -219,6 +221,7 @@ export class TaskSession {
   pause(reason = 'You took over'): void {
     if (this.paused || this.abort.signal.aborted) return;
     this.paused = true;
+    this.pauses += 1;
     this.setPhase('paused', reason);
   }
 
@@ -247,10 +250,17 @@ export class TaskSession {
    */
   steer(text: string): void {
     const t = text.trim();
-    if (!t || this.abort.signal.aborted) return;
+    if (!t || this.abort.signal.aborted || this.ended) return;
     this.steers.push(t);
     this.said.push(t);
     this.holdUntil = 0;
+    // Paused (the user took over, or said "pause"): new words mean carry on with them.
+    // Without this the task sat paused, showing "Got it", until the hotkey was pressed.
+    if (this.paused) {
+      this.paused = false;
+      this.ignoreActivityUntil = Date.now() + 800;
+      for (const w of this.resumeWaiters.splice(0)) w();
+    }
     // The latest words are what the user sees as the request now.
     this.deps.emit({ type: 'task.request', taskId: this.taskId, text: t });
     this.deps.log('info', 'task: steered by the user');
@@ -273,8 +283,18 @@ export class TaskSession {
     if (!this.steers.length) return null;
     const said = this.steers.map((s) => `"${s}"`).join(' then ');
     this.steers = [];
-    return `The user just said: ${said}. If it is about this task, follow it; it overrides your plan. If it is not meant for you, ignore it.`;
+    return `The user just said: ${said}. It overrides your plan: if it changes the task, do it their way; if it asks for something new, do that now. Ignore it only if it is plainly not meant for you.`;
   }
+
+  /**
+   * Words the user said that the task never got to (it ended first). The task
+   * is over: later steering is not kept. Kelpie runs these as the next command.
+   */
+  takeUnheard(): string[] {
+    this.ended = true;
+    return this.steers.splice(0);
+  }
+  private ended = false;
 
   answer(text: string): boolean {
     if (!this.answerWaiter) return false;
@@ -286,6 +306,11 @@ export class TaskSession {
   /** Ignore real-user activity briefly (hotkeys, approvals). */
   suppressActivity(ms: number): void {
     this.ignoreActivityUntil = Math.max(this.ignoreActivityUntil, Date.now() + ms);
+  }
+
+  /** End a long suppression early: from `ms` from now, real-user activity counts again. */
+  endSuppression(ms = 0): void {
+    this.ignoreActivityUntil = Math.min(this.ignoreActivityUntil, Date.now() + ms);
   }
 
   private setPhase(phase: TaskPhase, detail?: string): void {
@@ -894,9 +919,11 @@ export class TaskSession {
     emit({ type: 'task.request', taskId: this.taskId, text: this.request });
     this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'request', request: this.request });
     const offActivity = driver.on('userActivity', (e) => {
+      // A screen reader user moves through the screen with keys: that is not taking over.
       if (e?.kind === 'key' && this.deps.screenReader?.()) return;
-      if (this.confirming || this.phase === 'thinking' || Date.now() < this.ignoreActivityUntil) return;
-      if (this.phase === 'acting') this.pause('You took over: press the hotkey to resume');
+      if (this.confirming || Date.now() < this.ignoreActivityUntil) return;
+      // While the model thinks too: its plan would otherwise run under the user's hands.
+      if (this.phase === 'acting' || this.phase === 'thinking') this.pause('You took over: press the hotkey to resume');
     });
     const finish = (ok: boolean, summary: string): TaskOutcome => {
       const outcome: TaskOutcome = { taskId: this.taskId, ok, summary, steps: this.steps, elapsedMs: Math.round(performance.now() - this.started), turns, promptTokens, evaluatedTokens, fastPath };
@@ -920,16 +947,19 @@ export class TaskSession {
         this.setPhase('acting', fast.summary);
         const results = [];
         for (const [i, action] of fast.actions.entries()) {
+          await this.waitIfPaused();
           const r = await this.step(action, i);
           results.push(r);
           if (r.stopTask) return finish(false, r.stopTask);
-          if (!r.ok) break;
+          if (!r.ok || this.steers.length) break;
         }
-        if (results.every((r) => r.ok)) {
+        // The user said more while it ran ("open Safari" … "and go to YouTube"): the pilot takes it from here.
+        const steered = this.steers.length > 0 && !!this.deps.pilot;
+        if (results.length === fast.actions.length && results.every((r) => r.ok) && !steered) {
           fastPath = fast.name;
           return finish(true, fast.summary);
         }
-        this.deps.log('info', `fast path ${fast.name} failed; handing to the pilot`);
+        this.deps.log('info', steered ? `fast path ${fast.name} steered; handing to the pilot` : `fast path ${fast.name} failed; handing to the pilot`);
       }
 
       // 2. Pilot loop.
@@ -957,6 +987,7 @@ export class TaskSession {
         // Steering arrived since the last message: add it before asking the model.
         const pending = this.takeSteers();
         if (pending) appendToLast(messages, pending);
+        const pausesBefore = this.pauses;
         const turnAbort = new AbortController();
         this.turnAbort = turnAbort;
         const onTaskAbort = () => turnAbort.abort();
@@ -989,6 +1020,11 @@ export class TaskSession {
           this.turnAbort = null;
           this.abort.signal.removeEventListener('abort', onTaskAbort);
         }
+        // The user spoke as the reply finished: it was planned without their words, so ask again.
+        if (turnAbort.signal.aborted && this.steers.length && !this.abort.signal.aborted) {
+          turns -= 1;
+          continue;
+        }
         promptTokens += reply.timings.promptTokens;
         evaluatedTokens += reply.timings.promptEvaluated;
         // Replies can hold typed text (email bodies): only logged when debugging.
@@ -1009,6 +1045,11 @@ export class TaskSession {
         messages.push({ role: 'assistant', content: reply.text.trim() });
 
         const first = turn.actions[0];
+        // The user spoke before it could finish: they may want more, so the model hears them first.
+        if ((first.kind === 'done' || first.kind === 'fail') && this.steers.length) {
+          messages.push({ role: 'user', content: this.takeSteers()! });
+          continue;
+        }
         if (first.kind === 'done') return finish(true, first.summary);
         if (first.kind === 'fail') return finish(false, first.reason);
         if (first.kind === 'ask') {
@@ -1039,6 +1080,11 @@ export class TaskSession {
         let uiChanged = false;
         for (const [i, action] of turn.actions.entries()) {
           await this.waitIfPaused();
+          // The user took over since this turn was planned: the screen may not be what the plan expects.
+          if (this.pauses !== pausesBefore) {
+            results.push({ line: i === 0 ? '(this turn)' : '(the rest of this turn)', ok: false, detail: 'skipped: the user took over the computer, so the screen may have changed' });
+            break;
+          }
           const r = await this.step(action, i);
           results.push({ line: r.line, ok: r.ok, detail: r.detail });
           uiChanged ||= r.changesUi;
@@ -1057,7 +1103,8 @@ export class TaskSession {
         const prev = snap;
         snap = reuse ? this.snapshot! : await this.observe();
         const diff = this.diffText(prev, snap);
-        const anyFailed = results.some((r) => !r.ok);
+        // Skipped because the user spoke or took over is not the model failing.
+        const anyFailed = results.some((r) => !r.ok && !r.detail?.startsWith('skipped:'));
         failures = anyFailed ? failures + 1 : 0;
         noChange = uiChanged && diff.changed === 0 && !diff.full ? noChange + 1 : 0;
         const progressed = !anyFailed && (diff.changed > 0 || diff.full);
