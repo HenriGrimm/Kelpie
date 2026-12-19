@@ -139,6 +139,8 @@ export class TaskSession {
   private ignoreActivityUntil = 0;
   private steps = 0;
   private floorHits = 0;
+  /** Windows: actions refused because the app runs as administrator. */
+  private blockedHits = 0;
   private phase: TaskPhase = 'idle';
   private started = performance.now();
   private now: Date | undefined;
@@ -318,7 +320,7 @@ export class TaskSession {
 
   private async observe(): Promise<Snapshot> {
     const front = await this.deps.driver.call('apps.frontmost', {});
-    if (front && (FLOOR_APPS.has(front.bundleId) || onDenyList(this.deps.settings().denyApps, front.bundleId))) {
+    if (front && (FLOOR_APPS.has(front) || onDenyList(this.deps.settings().denyApps, front))) {
       const snap: Snapshot = { snapshotId: -1, app: front, window: { title: '(not read)', frame: [0, 0, 0, 0] }, focusedId: null, nodes: [], truncated: false, elapsedMs: 0 };
       this.freshFrames = new Set();
       this.snapshot = snap;
@@ -328,7 +330,7 @@ export class TaskSession {
     const snap = await this.deps.driver.call('ax.snapshot', { scope: 'window', maxNodes: this.deps.profile.observationTokens > 1500 ? 700 : 400, viewportOnly: true });
     this.freshFrames = new Set();
     for (const n of snap.nodes) this.remember(n, snap.app.pid);
-    if (SENSITIVE_APPS.has(snap.app.bundleId) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
+    if (SENSITIVE_APPS.has(snap.app) && snap.nodes.length > 0) this.sensitive.add(snap.app.bundleId);
     this.snapshot = snap;
     this.stale = false;
     return snap;
@@ -534,7 +536,7 @@ export class TaskSession {
       const running = await d.call('apps.list', {}).catch(() => [] as AppInfo[]);
       const resolved = await resolveApp(action.app, running, () => d.call('apps.installed', {}));
       if (!resolved) return { extra: {}, error: `no app called "${action.app}" is installed` };
-      return { extra: { resolvedBundleId: resolved.bundleId }, bundleId: resolved.bundleId };
+      return { extra: { resolvedBundleId: resolved.bundleId, resolvedExe: resolved.exe }, bundleId: resolved.bundleId };
     }
     return { extra: {} };
   }
@@ -752,7 +754,7 @@ export class TaskSession {
         return { ok: true };
       case 'look': {
         const shot = await this.capture();
-        if (!shot) return { ok: false, detail: 'screen capture failed (Screen Recording permission?)' };
+        if (!shot) return { ok: false, detail: currentOS() === 'win32' ? 'screen capture failed (the window may run as administrator)' : 'screen capture failed (Screen Recording permission?)' };
         this.pendingImage = shot.jpegBase64;
         return { ok: true, detail: `screenshot ${shot.width}×${shot.height} attached` };
       }
@@ -863,6 +865,12 @@ export class TaskSession {
       const msg = describeError(error);
       report(decision.risk, 'failed', msg);
       if (error instanceof DriverError && error.code === 'not_permitted') {
+        // Windows has no grant to give: one app is out of reach (it runs as administrator).
+        // Tell the pilot, so it can work elsewhere, and stop if it runs into this again.
+        if (currentOS() === 'win32') {
+          this.blockedHits += 1;
+          return { line, ok: false, detail: msg, changesUi: true, stopTask: this.blockedHits >= 2 ? msg : undefined };
+        }
         return { line, ok: false, detail: msg, changesUi: false, stopTask: 'Kelpie needs Accessibility and Screen Recording permission for KelpieDriver' };
       }
       return { line, ok: false, detail: msg, changesUi: true };
@@ -1136,7 +1144,7 @@ export function describeError(error: unknown): string {
       case 'stale':
         return `${error.message} (the element changed; use the latest ids)`;
       case 'not_permitted':
-        return `macOS permission missing: ${error.message}`;
+        return currentOS() === 'win32' ? error.message : `macOS permission missing: ${error.message}`;
       case 'secure_input':
         return 'a password field or secure input is active; Kelpie will not type there';
       case 'floor':

@@ -23,7 +23,7 @@ export type Point = { x: number; y: number };
 
 export type DriverErrorCode =
   | 'bad_request' // unknown method or invalid params
-  | 'not_permitted' // a macOS grant (Accessibility, Screen Recording, …) is missing
+  | 'not_permitted' // macOS: a grant (Accessibility, Screen Recording, …) is missing; Windows: the app runs as administrator
   | 'floor' // refused by a floor rule; message says which
   | 'stale' // element id unknown or its fingerprint no longer matches
   | 'secure_input' // the target holds secure input / focused element is secure
@@ -85,6 +85,14 @@ export interface AppInfo {
   name: string;
   active: boolean;
   hidden: boolean;
+  /** Windows only: path of the program. bundleId may be an AppUserModelID that does not name it ("Chrome"). */
+  exe?: string | null;
+}
+
+export interface InstalledApp {
+  name: string;
+  id: string;
+  exe?: string | null;
 }
 
 export interface WindowInfo {
@@ -144,8 +152,8 @@ export interface DriverMethods {
   'system.info': { params: Record<string, never>; result: SystemInfo };
 
   'apps.list': { params: Record<string, never>; result: AppInfo[] };
-  /** Windows only: installed apps as the Start menu lists them; id is what apps.open takes. */
-  'apps.installed': { params: Record<string, never>; result: { name: string; id: string }[] };
+  /** Windows only: installed apps as the Start menu lists them; id is what apps.open takes, exe the program it starts, when known. */
+  'apps.installed': { params: Record<string, never>; result: InstalledApp[] };
   'apps.frontmost': { params: Record<string, never>; result: AppInfo | null };
   'apps.activate': { params: { bundleId?: string; pid?: number }; result: { ok: true } };
   /** Launches (or activates) by bundle id; waits until it is frontmost or timeoutMs. */
