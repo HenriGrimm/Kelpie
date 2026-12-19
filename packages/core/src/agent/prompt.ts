@@ -100,7 +100,12 @@ export interface FirstTurnContext {
   observation: string;
   /** The task just before, when this request may follow up on it. */
   previous?: string | null;
+  /** Heard in a conversation without the name: it may be talk to someone else. */
+  overheard?: boolean;
 }
+
+/** The pilot's whole reply to words that were not meant for Kelpie. */
+export const NOT_FOR_ME = 'not for me';
 
 export function firstUserMessage(ctx: FirstTurnContext): string {
   const date = ctx.now.toLocaleString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -111,6 +116,7 @@ export function firstUserMessage(ctx: FirstTurnContext): string {
   if (ctx.runningApps.length) parts.push(`Running apps: ${ctx.runningApps.join(', ')}`);
   parts.push('', ctx.observation, '');
   if (ctx.previous) parts.push(`Previous request: ${ctx.previous}`);
+  if (ctx.overheard) parts.push(`(Heard without your name. If it is talk to someone else, not a request for you, reply only: done "${NOT_FOR_ME}")`);
   parts.push(`Request: ${ctx.request}`);
   return parts.join('\n');
 }

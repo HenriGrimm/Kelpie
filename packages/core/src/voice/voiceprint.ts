@@ -77,6 +77,11 @@ export class Voiceprint {
     return this.samples.length;
   }
 
+  /** The learned voice for the speech engine (it transcribes only the user's parts of a mixed utterance), or null. */
+  forEngine(): { centroid: number[]; other: number; user: number } | null {
+    return this.ready && this.centroid ? { centroid: this.centroid, other: VOICEPRINT.other, user: VOICEPRINT.user } : null;
+  }
+
   /** Similarity of a voiceprint to the user's voice, or null before it is learned. */
   score(voice: ArrayLike<number>): number | null {
     if (!this.ready || !this.centroid) return null;

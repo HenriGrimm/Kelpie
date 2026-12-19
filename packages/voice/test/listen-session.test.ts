@@ -255,6 +255,22 @@ test('tail mode: after the head, partials decode only the latest moments, and sa
   await listen.stop();
 });
 
+test('a mixed utterance is transcribed from the focused audio, and says so', async () => {
+  const heard: number[] = [];
+  const recording = async (samples: Float32Array) => {
+    heard.push(samples.length);
+    return decode(samples);
+  };
+  const short = loud(300);
+  const { listen, events } = session({ decode: recording, partialEveryMs: 60_000, focus: async () => short });
+  await play(listen, loud(1500));
+  await play(listen, quiet(200));
+  await listen.stop();
+  const f = events.find((e) => e.type === 'final');
+  assert.ok(f && f.type === 'final' && f.focused === true && !f.words);
+  assert.equal(heard.at(-1), short.length + 2 * Math.round(0.25 * SAMPLE_RATE), 'the focused audio, padded');
+});
+
 test('finals carry a voiceprint when an embedder is given', async () => {
   const voice = Float32Array.from([0.1, 0.2]);
   const { listen, events } = session({ embed: async () => voice });
