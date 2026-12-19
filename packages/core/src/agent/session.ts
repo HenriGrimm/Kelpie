@@ -1053,6 +1053,9 @@ export class TaskSession {
           continue;
         }
         messages.push({ role: 'assistant', content: reply.text.trim() });
+        // Three bad replies in a row end the task; one now and then between good turns doesn't
+        // (a long task used to fail after the work was done).
+        formatErrors = 0;
 
         const first = turn.actions[0];
         // The user spoke before it could finish: they may want more, so the model hears them first.

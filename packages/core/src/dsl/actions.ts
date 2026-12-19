@@ -452,11 +452,12 @@ export function rewriteStructured(text: string): string {
       return line ? `\n${line}\n` : whole;
     });
     out = out.replace(/<function=([a-z_]+)>([\s\S]*?)<\/function>/gi, (whole, rawVerb: string, body: string) => {
-      const verb = toolVerb(rawVerb);
-      if (!verb) return whole;
-      const args: Args = {};
       const params = [...body.matchAll(/<parameter=([a-z_]+)>([\s\S]*?)<\/parameter>/gi)];
+      const args: Args = {};
       for (const m of params) args[m[1]] = unescapeArg(m[2].trim());
+      // A generic tool ("act", "computer") whose "action" parameter names the verb.
+      const verb = toolVerb(rawVerb) ?? (typeof args.action === 'string' ? toolVerb(args.action) : null);
+      if (!verb) return whole;
       // A parameter naming the tool itself ("action": "open_app") is not an argument.
       for (const [k, v] of Object.entries(args)) if ((k === 'action' || k === 'tool') && toolVerb(String(v)) === verb) delete args[k];
       if (!params.length) {
@@ -469,6 +470,12 @@ export function rewriteStructured(text: string): string {
       }
       const line = actionFromCall(verb, args);
       return line ? `\n${line}\n` : whole;
+    });
+    // The action written as a tag: <open_app "Mail"></open_app>, <set #60 "x"></set>.
+    out = out.replace(/<([a-z_]+) ([^<>]+)>(?:\s*<\/\1>)?/gi, (whole, rawVerb: string, rest: string) => {
+      const verb = toolVerb(rawVerb);
+      const action = verb ? tryParseAction(`${verb} ${rest.trim()}`) : null;
+      return action ? `\n${formatAction(action)}\n` : whole;
     });
     // Leftover tags: <tool_call>, a </function> with no opening, …
     out = out.replace(/<\/?(tool_calls?|function)>/gi, '\n');
@@ -519,11 +526,13 @@ const PROSE_VERBS = new Set(['ask', 'done', 'fail']);
  * "…"Done.`, `type "…"</type>`), and ask/done/fail without a leading quote
  * take the rest of the line (`done Created the note "Groceries"`).
  */
-function lenientAction(line: string): Action | null {
+function lenientAction(line: string, prose: string | null = null): Action | null {
   const m = /^([a-z_]+)\s*/.exec(line);
   if (!m || !STRING_LAST.has(m[1])) return null;
   const verb = m[1];
   const rest = line.slice(m[0].length).trim();
+  // A bare "done" with its summary written on the line above.
+  if (verb === 'done' && !rest) return { kind: 'done', summary: prose ?? '' };
   const first = rest.indexOf('"');
   if (PROSE_VERBS.has(verb) && first !== 0) return rest ? tryParseAction(`${verb} ${quote(rest)}`) : null;
   const last = rest.lastIndexOf('"');
@@ -560,9 +569,12 @@ function joinOpenStrings(lines: string[]): string[] {
 
 /** An action written at the end of the note line ("> Checking Mail… open_app "Mail""), or null. */
 function actionInNote(note: string): { note: string; action: Action } | null {
-  for (const m of note.matchAll(/(?:^|[\s.:;!?…,)])([a-z_]+) (?=["#])/g)) {
-    if (!ACTION_VERBS.has(m[1])) continue;
-    const at = m.index! + m[0].indexOf(m[1]);
+  // Right after punctuation with no space ("…shortcut.key cmd+n"), any verb; after a space,
+  // only a verb with an id or a quoted string, so prose ("take a look") stays prose.
+  for (const m of note.matchAll(/(?:[.:;!?…)]([a-z_]+) |(?:^|\s)([a-z_]+) (?=["#]))|[.:;!?…)](look)$/g)) {
+    const verb = m[1] ?? m[2] ?? m[3];
+    if (!ACTION_VERBS.has(verb)) continue;
+    const at = m.index! + m[0].lastIndexOf(verb);
     const action = tryParseAction(note.slice(at));
     if (action) return { note: note.slice(0, at).trim(), action };
   }
@@ -575,6 +587,7 @@ export function parseTurn(raw: string): Turn {
   let seenNote = false;
   const actions: Action[] = [];
   const dropped: string[] = [];
+  let lastProse: string | null = null;
   for (const rawLine of joinOpenStrings(text.split('\n'))) {
     let line = rawLine.trim();
     if (!line || line.startsWith('```')) continue;
@@ -595,7 +608,10 @@ export function parseTurn(raw: string): Turn {
     line = line.replace(/^[-*]\s+/, '').replace(/^\d+[.)]\s+/, '');
     // Prose around the actions ("Sure, I'll open Safari:"). A line that starts with an action
     // verb, in any case, still has to parse, so a garbled action is a format error, not skipped.
-    if (!startsWithVerb(line)) continue;
+    if (!startsWithVerb(line)) {
+      lastProse = line;
+      continue;
+    }
     if (actions.length >= MAX_ACTIONS_PER_TURN) {
       // Past the limit: not run, but the pilot hears which, so it doesn't think they happened.
       if (!PROSE_VERBS.has(/^[a-z_]+/i.exec(line)![0].toLowerCase())) dropped.push(line);
@@ -605,7 +621,7 @@ export function parseTurn(raw: string): Turn {
     try {
       action = parseAction(line);
     } catch (error) {
-      const salvaged = actionBeforeNote(line) ?? lenientAction(line);
+      const salvaged = actionBeforeNote(line) ?? lenientAction(line, lastProse);
       if (!salvaged) throw error;
       action = salvaged;
     }

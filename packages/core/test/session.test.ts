@@ -596,3 +596,19 @@ test('with a screen reader on, its navigation keys do not pause the task; the mo
     assert.equal((await running).ok, true, kind);
   }
 });
+
+test('a bad reply now and then between good turns does not end the task; three in a row do', async () => {
+  const pilot = scriptedPilot(['oops', '> Subject\nset #2 "Q3"', 'oops', '> Subject\nset #2 "Q4"', 'oops', 'done "Set the subject"']);
+  const h = harness(mailScene(), pilot);
+  const ok = await new TaskSession(h.deps, 'fill in the subject').run();
+  assert.equal(ok.ok, true, ok.summary);
+  const bad = await new TaskSession(harness(mailScene(), scriptedPilot(['oops', 'oops', 'oops'])).deps, 'fill in the subject').run();
+  assert.equal(bad.summary, 'The model kept producing invalid actions.');
+});
+
+test('actions past the per-turn limit are reported as not run', async () => {
+  const pilot = scriptedPilot(['> Fill\nset #2 "a"\nset #2 "b"\nset #2 "c"\nset #2 "d"\nset #2 "e"', 'done "x"']);
+  const h = harness(mailScene(), pilot);
+  await new TaskSession(h.deps, 'fill it').run();
+  assert.match(pilot.calls[1].messages.at(-1)!.content as string, /Not run: .*set #2 "e"/);
+});

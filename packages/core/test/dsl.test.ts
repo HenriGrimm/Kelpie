@@ -204,3 +204,21 @@ describe('third live run (2026-12-19)', () => {
     assert.deepEqual(one('<function=type><parameter=text>Groceries\\neggs\\nmilk</parameter></function>'), [{ kind: 'type', text: 'Groceries\neggs\nmilk' }]);
   });
 });
+
+describe('fourth live run (2026-12-19)', () => {
+  it('a keyboard action stuck to the note, but not prose', () => {
+    assert.deepEqual(parseTurn('> Trying the keyboard shortcut.key cmd+n').actions, [{ kind: 'key', combo: 'cmd+n', repeat: 1 }]);
+    assert.throws(() => parseTurn('> Let me take a look'), ParseError);
+    assert.throws(() => parseTurn('> I will wait for it'), ParseError);
+  });
+
+  it('a bare done takes its summary from the line above', () => {
+    assert.deepEqual(parseTurn('Created the note "Groceries" with eggs, milk, and bread.\ndone').actions, [{ kind: 'done', summary: 'Created the note "Groceries" with eggs, milk, and bread.' }]);
+  });
+
+  it('a generic tool naming the verb, and the action written as a tag', () => {
+    assert.deepEqual(parseTurn('<function=act><parameter=action>press</parameter><parameter=id>80</parameter></function>').actions, [{ kind: 'press', id: 80 }]);
+    assert.deepEqual(parseTurn('<tool_call><open_app "Mail"></open_app>').actions, [{ kind: 'open_app', app: 'Mail' }]);
+    assert.deepEqual(parseTurn('<tool_call><set #60 "dana@example.com"></set>').actions, [{ kind: 'set', id: 60, text: 'dana@example.com' }]);
+  });
+});
