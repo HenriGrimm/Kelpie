@@ -19,7 +19,7 @@ import type {
 } from '@kelpie/protocol';
 import { DriverError, type Driver } from '@kelpie/driver-client';
 import { actionGrammar, formatAction, OBSERVING_KINDS, ParseError, parseTurn, type Action, type Turn } from '../dsl/actions.ts';
-import type { ChatMessage, ChatResponse } from '../models/chat.ts';
+import { newChatSession, type ChatMessage, type ChatResponse } from '../models/chat.ts';
 import type { Profile } from '../models/profiles.ts';
 import { compactObservation, diffObservation, formatFindResults, sameObservation, type DiffResult } from '../observe/observe.ts';
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
@@ -35,6 +35,8 @@ export interface PilotCall {
   thinking?: boolean;
   maxTokens: number;
   signal: AbortSignal;
+  /** The conversation id (`newChatSession()`) for gateways that route by it. */
+  session?: string;
   onText?: (delta: string, soFar: string) => void;
 }
 
@@ -117,6 +119,8 @@ class StopSignal extends Error {
 
 export class TaskSession {
   readonly taskId = crypto.randomUUID();
+  /** Sent with every pilot call of this task, so a gateway keeps one conversation together. */
+  readonly chatSession: string;
   readonly request: string;
   private deps: SessionDeps;
   private abort = new AbortController();
@@ -151,8 +155,11 @@ export class TaskSession {
    * `previous`: the task just before, for follow-ups ("now reply to her").
    * `overheard`: spoken in a conversation without the name; the pilot may
    * decide it was talk to someone else.
+   * `chatSession`: the conversation id that warming and speculation already
+   * used for this command, so the task continues it; a new one otherwise.
    */
-  constructor(deps: SessionDeps, request: string, opts: { now?: Date; previous?: string | null; overheard?: boolean } = {}) {
+  constructor(deps: SessionDeps, request: string, opts: { now?: Date; previous?: string | null; overheard?: boolean; chatSession?: string } = {}) {
+    this.chatSession = opts.chatSession ?? newChatSession();
     this.deps = deps;
     this.request = request.trim();
     this.now = opts.now;
@@ -565,6 +572,7 @@ export class TaskSession {
       grammar: 'root ::= ([0-9]{1,5} "," [0-9]{1,5}) | "none"',
       maxTokens: 16,
       signal: this.abort.signal,
+      session: this.chatSession,
     });
     const m = /^(\d+),(\d+)$/.exec(reply.text.trim());
     if (!m) return null;
@@ -963,6 +971,7 @@ export class TaskSession {
           thinking: escalate,
           maxTokens: escalate ? 3000 : 220,
           signal: turnAbort.signal,
+          session: this.chatSession,
           onText: (_d, soFar) => {
             if (noteSent) return;
             const m = /^>\s*(.+)\n/.exec(soFar);

@@ -30,6 +30,8 @@ export interface ModelManagerOptions {
   secret?: (ref: string) => string | undefined;
   emit: (event: CoreEvent) => void;
   log: Log;
+  /** Sent as `User-Agent` to a configured endpoint, e.g. `Kelpie/0.1.5`. */
+  userAgent?: string;
 }
 
 const hubUrl = (repo: string, file: string, dir?: string) => `https://huggingface.co/${repo}/resolve/main/${dir ? `${dir}/` : ''}${file}`;
@@ -395,7 +397,7 @@ export class ModelManager {
   private endpointFor(role: 'primary' | 'escalation'): ChatEndpoint | null {
     const e = this.opts.settings().endpoint;
     if (!e || e.role !== role) return null;
-    return { url: e.url, model: e.model, apiKey: e.apiKeyRef ? (this.opts.secret?.(e.apiKeyRef) ?? process.env[e.apiKeyRef]) : undefined, llamaExtensions: false };
+    return { url: e.url, model: e.model, apiKey: e.apiKeyRef ? (this.opts.secret?.(e.apiKeyRef) ?? process.env[e.apiKeyRef]) : undefined, llamaExtensions: false, userAgent: this.opts.userAgent };
   }
 
   /** The Pilot the agent loop uses. Loads lazily; restarts a crashed server once. */
