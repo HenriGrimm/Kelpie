@@ -64,26 +64,38 @@ export interface WordTime {
 export type SessionEvent =
   /** The VAD opened an utterance (speech started). `t0` in ms of session audio. */
   | { type: 'speech'; utterance: number; t0: number }
-  | { type: 'partial'; utterance: number; text: string }
-  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; words?: WordTime[] }
+  /** `tail`: the text is only the last moments of a long utterance (heard for "stop"), not all of it. */
+  | { type: 'partial'; utterance: number; text: string; tail?: boolean }
+  /** `voice`: the speaker's voiceprint for this utterance, when a speaker model is loaded and it was long enough. */
+  | { type: 'final'; utterance: number; text: string; t0: number; t1: number; words?: WordTime[]; voice?: Float32Array }
   | { type: 'segment'; utterance: number; t0: number; t1: number; samples: Float32Array }
   | { type: 'done' }
   | { type: 'error'; message: string };
 
 export type Decoder = (samples: Float32Array) => Promise<DecodeResult>;
+/** A voiceprint for one utterance's audio, or null (no speaker model, or too short to tell). */
+export type Embedder = (samples: Float32Array) => Promise<Float32Array | null>;
 
 export interface ListenSessionOptions {
   vad: VadLike;
   decode?: Decoder | null;
+  embed?: Embedder | null;
   emit: (event: SessionEvent) => void;
   words?: boolean;
   partialEveryMs?: number;
 }
 
-/** Partials for whole utterances, or only their first moments (enough to hear a wake word). */
-export type PartialMode = 'all' | 'head';
-/** In 'head' mode, partials stop this far into an utterance. */
+/**
+ * Partials for whole utterances ('all'), only their first moments ('head',
+ * enough to hear a wake word), or the first moments and then only the latest
+ * ones ('tail': while Kelpie works, so a "stop" said into someone else's long
+ * utterance is heard at once, at a bounded cost).
+ */
+export type PartialMode = 'all' | 'head' | 'tail';
+/** In 'head' and 'tail' mode, whole-utterance partials stop this far into an utterance. */
 export const HEAD_PARTIAL_SAMPLES = Math.round(1.6 * SAMPLE_RATE);
+/** In 'tail' mode, past the head, partials decode only this much of the latest audio. */
+export const TAIL_PARTIAL_SAMPLES = Math.round(2 * SAMPLE_RATE);
 
 const toMs = (samples: number): number => Math.round((samples / SAMPLE_RATE) * 1000);
 
@@ -120,6 +132,7 @@ export function int16ToFloat32(pcm: Int16Array): Float32Array {
 export class ListenSession {
   readonly vad: VadLike;
   readonly decode: Decoder | null;
+  readonly embed: Embedder | null;
   readonly emit: (event: SessionEvent) => void;
   readonly words: boolean;
   readonly partialEverySamples: number;
@@ -151,6 +164,7 @@ export class ListenSession {
   constructor(options: ListenSessionOptions) {
     this.vad = options.vad;
     this.decode = options.decode ?? null;
+    this.embed = options.embed ?? null;
     this.emit = options.emit;
     this.words = options.words ?? false;
     const every = options.partialEveryMs ?? DEFAULT_PARTIAL_EVERY_MS;
@@ -259,6 +273,10 @@ export class ListenSession {
       // An empty final still tells listeners the utterance closed (a cough, noise).
       const event: SessionEvent = { type: 'final', utterance, text, t0, t1 };
       if (this.words && text) event.words = wordsFromResult(result, toMs(audio.start) - toMs(FINAL_PAD_SAMPLES));
+      if (this.embed && text) {
+        const voice = await this.embed(segment.samples).catch(() => null);
+        if (voice) event.voice = voice;
+      }
       if (text) this.finals += 1;
       this.emit(event);
     });
@@ -281,10 +299,13 @@ export class ListenSession {
 
   schedulePartial(): void {
     if (!this.decode || this.partialBusy || this.stopped) return;
-    if (this.partialMode === 'head' && this.fed - this.openStart > HEAD_PARTIAL_SAMPLES) return;
+    const pastHead = this.fed - this.openStart > HEAD_PARTIAL_SAMPLES;
+    if (this.partialMode === 'head' && pastHead) return;
+    const tail = this.partialMode === 'tail' && pastHead;
     this.sinceLastPartial = 0;
     const utterance = this.utterance;
-    const from = Math.max(this.openStart, this.bufferStart) - this.bufferStart;
+    const start = tail ? Math.max(this.openStart, this.fed - TAIL_PARTIAL_SAMPLES) : this.openStart;
+    const from = Math.max(start, this.bufferStart) - this.bufferStart;
     const samples = this.buffer.slice(from, this.bufferLength);
     if (samples.length < MIN_PARTIAL_SAMPLES) return;
     this.partialBusy = true;
@@ -296,7 +317,7 @@ export class ListenSession {
         const text = String(result?.text ?? '').trim();
         if (utterance !== this.utterance || !text || text === this.lastPartialText) return;
         this.lastPartialText = text;
-        this.emit({ type: 'partial', utterance, text });
+        this.emit(tail ? { type: 'partial', utterance, text, tail: true } : { type: 'partial', utterance, text });
       } finally {
         this.partialBusy = false;
       }

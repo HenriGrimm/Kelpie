@@ -152,6 +152,12 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
   const wakeHintText = (n: string): string => `Start with it: “${n}, open Safari” or “Hey ${n} … ”. Pause when you’re done; there’s no button to press. A short, distinctive name works best.`;
   const wakeHint = h('div.hint', null, wakeHintText(s.settings.wakeWord));
   const wake = h('div.row', null, h('div.row-text', null, h('div.label', null, 'Name'), wakeHint), wakeInput);
+  const match = toggle({
+    label: 'Only my voice',
+    hint: 'Kelpie learns your voice from the commands you give it by name or shortcut. In a conversation it then ignores other people talking nearby; anyone can still say its name or “stop”. Your voiceprint stays on this computer; turning this off forgets it.',
+    checked: s.settings.voiceMatch !== false,
+    onChange: (on) => set({ voiceMatch: on }),
+  });
   const speak = toggle({ label: 'Speak results', hint: 'Read the summary aloud with the system voice when a task ends.', checked: s.settings.speakResults, onChange: (on) => set({ speakResults: on }) });
   const talkKey = h('kbd');
   const talk = h(
@@ -165,13 +171,14 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
     null,
     h('h1.title', null, 'Voice'),
     h('p.lede', null, `Talk to Kelpie by name or with a shortcut. Everything you say is understood on ${thisComputer()}.`),
-    ...group('Listening', listen.el, wake),
+    ...group('Listening', listen.el, wake, match.el),
     ...group('Talking', talk, speak.el),
   );
   return {
     el,
     update: (st) => {
       listen.set(st.settings.alwaysListening);
+      match.set(st.settings.voiceMatch !== false);
       if (document.activeElement !== wakeInput) wakeInput.value = st.settings.wakeWord;
       wakeHint.textContent = wakeHintText(st.settings.wakeWord);
       speak.set(st.settings.speakResults);

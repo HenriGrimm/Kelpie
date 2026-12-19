@@ -198,6 +198,41 @@ function isStop(t: string, name?: string): boolean {
   return ws.length <= 4 && ws.filter((w) => w === 'stop').length >= 1 && ws.every(stopWord);
 }
 
+const LIVE_STOP_EXTRA = new Set(['no', 'ok', 'okay', 'hey', 'oh', 'wait', 'please', 'just', 'it', 'now', 'right']);
+
+/**
+ * "Stop" in the live words of an utterance (a partial), where acting early
+ * must not misfire: only the word itself ("stop", "no, stop", "okay stop it",
+ * "Kelpie, stop"), never a mishearing ("shop") or "cancel", which a partial
+ * often turns out to be the start of something else ("cancel my 3 pm").
+ */
+export function liveStop(text: string, name?: string): boolean {
+  const ws = words(text).map((w) => w.norm);
+  if (!ws.length || ws.length > 6 || !ws.includes('stop')) return false;
+  const nameWords = name ? wakeWords(name) : [];
+  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
+  return ws.every((w) => w === 'stop' || LIVE_STOP_EXTRA.has(w) || isName(w));
+}
+
+/**
+ * A long utterance (often someone else talking, or a TV) with an unmistakable
+ * stop in it: "stop, stop" or "Kelpie, stop" / "stop, Kelpie", anywhere, since
+ * the other talker's words keep coming after it. One "stop" in a sentence
+ * ("… at the next stop") doesn't count.
+ */
+export function stopPair(text: string, name?: string): boolean {
+  const ws = words(text).map((w) => w.norm);
+  const nameWords = name ? wakeWords(name) : [];
+  const isName = (w: string) => nameWords.length === 1 && distance(w, nameWords[0]) !== null;
+  for (let i = 1; i < ws.length; i += 1) {
+    const prev = ws[i - 1];
+    const cur = ws[i];
+    if (cur === 'stop' && (prev === 'stop' || isName(prev))) return true;
+    if (prev === 'stop' && isName(cur)) return true;
+  }
+  return false;
+}
+
 /**
  * One word that is no command: not a control word and not something the
  * caller can act on alone (`actionable`, e.g. the fast path). In a

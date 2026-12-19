@@ -5,7 +5,11 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { TIMING, VoiceListener, type ListenEventIn, type ListenerDeps } from '../src/voice/listener.ts';
-import { clearlyNotWake, continuation, controlWord, matchWake, soundsUnfinished, strayWord } from '../src/voice/wake.ts';
+import { clearlyNotWake, continuation, controlWord, liveStop, matchWake, soundsUnfinished, strayWord, stopPair } from '../src/voice/wake.ts';
+import { Voiceprint, VOICEPRINT } from '../src/voice/voiceprint.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // ── Wake word ───────────────────────────────────────────────────────────────
 
@@ -355,7 +359,7 @@ test('during a task, speech in a conversation goes to core (to steer it); stop i
     assert.ok(log.includes('command:Make it four instead.:conversation'));
     say(speech(2));
     say(final(2, 'Stop.'));
-    assert.ok(log.includes('command:Stop.:conversation'));
+    assert.ok(log.includes('command:Stop.:wake'));
   } finally {
     mock.timers.reset();
   }
@@ -547,7 +551,7 @@ test('during a task "no, stop" works without the name, in or out of a conversati
     const c = inConversation({ busy: () => true });
     c.say(speech(1));
     c.say(final(1, 'Stop, stop.'));
-    assert.ok(c.log.includes('command:Stop, stop.:conversation'), 'sent at once, no pause');
+    assert.ok(c.log.includes('command:Stop, stop.:wake'), 'sent at once, no pause');
   } finally {
     mock.timers.reset();
   }
@@ -568,4 +572,239 @@ test('"…and open it" right after a command joins it into one sentence', () => 
   assert.equal(continuation('Go to Google.', 'Open Mail.'), null);
   assert.equal(continuation('Go to Google.', 'And.'), null);
   assert.equal(continuation('Go to Google.', 'Andrew is here'), null);
+});
+
+// ── Stop, at once ───────────────────────────────────────────────────────────
+
+const tailPartial = (u: number, text: string): ListenEventIn => ({ type: 'partial', utterance: u, text, tail: true });
+
+test('live stop: only the plain word, never a mishearing or "cancel"', () => {
+  for (const t of ['Stop', 'stop.', 'No, stop!', 'Okay stop it', 'Kelpie, stop', 'stop stop', 'Stop now please']) assert.ok(liveStop(t, 'Kelpie'), t);
+  for (const t of ['Shop', 'Stopped.', 'Cancel', 'Stop the music', 'stop at the bridge', '']) assert.ok(!liveStop(t, 'Kelpie'), t);
+  for (const t of ['and then he said stop stop', 'blah blah Kelpie stop', 'whatever, stop Kelpie', 'yeah stop, stop it']) assert.ok(stopPair(t, 'Kelpie'), t);
+  for (const t of ['so the parking stop stop is honestly terrible', 'I end up Kelpie stop circling the block']) assert.ok(stopPair(t, 'Kelpie'), `in the middle: ${t}`);
+  for (const t of ['get off at the next stop', 'stop', 'please stop', 'non stop', 'stop the car and stop the music']) assert.ok(!stopPair(t, 'Kelpie'), t);
+});
+
+test('while busy, "stop" acts on the live words, and its final does nothing more', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const stops: number[] = [];
+    const { l, log, say } = harness({ busy: () => true, onStop: () => stops.push(1) });
+    l.startAmbient();
+    say(speech(0));
+    say(partial(0, 'Stop'));
+    assert.equal(stops.length, 1, 'stopped before the utterance ended');
+    say(final(0, 'Stop.'));
+    assert.equal(stops.length, 1, 'once');
+    assert.ok(!log.some((x) => x.startsWith('command')));
+    // Idle: a partial "stop" does nothing.
+    const idle = harness({ busy: () => false, onStop: () => stops.push(2) });
+    idle.l.startAmbient();
+    idle.say(speech(0));
+    idle.say(partial(0, 'Stop'));
+    assert.ok(!stops.includes(2));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('while busy, partials follow long utterances to their end, so "stop" said over other talk is heard', () => {
+  let busy = false;
+  const stops: string[] = [];
+  const { l, say, handles, log } = harness({ busy: () => busy, onStop: () => stops.push('stop') });
+  l.startAmbient();
+  assert.equal(handles[0].partials.at(-1), 'head');
+  busy = true;
+  l.syncPartials();
+  assert.equal(handles[0].partials.at(-1), 'tail');
+  say(speech(0));
+  say(partial(0, 'so anyway we drove'));
+  say(tailPartial(0, 'Kelpie open Mail'));
+  assert.equal(l.state, 'ambient', 'the latest words of a long utterance never wake');
+  say(tailPartial(0, 'at the next stop'));
+  assert.equal(stops.length, 0);
+  say(tailPartial(0, 'the bus stop, stop'));
+  assert.equal(stops.length, 1);
+  busy = false;
+  say(final(0, 'so anyway we drove to the bus stop, stop'));
+  say(speech(1));
+  assert.equal(handles[0].partials.at(-1), 'head', 'idle again: head only');
+  assert.ok(!log.some((x) => x.startsWith('command')));
+});
+
+test('"stop" after other words in a command stops, and the rest is not sent as a new task', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const stops: number[] = [];
+    const { log, say } = inConversation({ busy: () => true, onStop: () => stops.push(1) });
+    say(speech(1));
+    say(final(1, 'Make it bigger'));
+    say(speech(2));
+    say(partial(2, 'No, stop'));
+    assert.equal(stops.length, 1);
+    mock.timers.tick(TIMING.unfinishedMs * 2);
+    assert.ok(!log.some((x) => x.startsWith('command:Make it bigger')), 'dropped');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a question is waiting: "cancel" is an answer, only "stop" stops', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const stops: number[] = [];
+    const { l, log, say } = harness({ busy: () => true, expectingAnswer: () => true, onStop: () => stops.push(1) });
+    l.startAmbient();
+    say(speech(0));
+    say(partial(0, 'Cancel'));
+    say(final(0, 'Cancel.'));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.equal(stops.length, 0);
+    assert.ok(log.includes('command:Cancel.:answer'));
+    say(speech(1));
+    say(partial(1, 'Stop'));
+    assert.equal(stops.length, 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// ── Whose voice ─────────────────────────────────────────────────────────────
+
+const v = (...xs: number[]) => Float32Array.from(xs);
+const finalV = (u: number, text: string, voice: Float32Array): ListenEventIn => ({ type: 'final', utterance: u, text, t0: u * 1000, t1: u * 1000 + 800, voice });
+
+test('in a conversation, someone else\'s voice is not a command; the user\'s and the name still are', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const me = v(1, 0, 0);
+    const voiceOf = (x: Float32Array): 'user' | 'other' | 'unknown' => (x[0] > 0.9 ? 'user' : x[1] > 0.9 ? 'other' : 'unknown');
+    const enrolled: Array<{ n: number; strong: boolean }> = [];
+    const h = harness({ voiceOf, enroll: (vs, strong) => enrolled.push({ n: vs.length, strong }) });
+    h.l.startAmbient();
+    h.say(speech(0));
+    h.say(finalV(0, 'Kelpie, open Messages.', me));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.deepEqual(enrolled, [{ n: 1, strong: true }], 'a command by name teaches the voice');
+    h.say(speech(1));
+    h.say(finalV(1, 'Did you see the game last night?', v(0, 1, 0)));
+    mock.timers.tick(TIMING.unfinishedMs);
+    assert.ok(!h.log.some((x) => x.includes('game')), 'someone else: dropped');
+    assert.equal(h.l.state, 'conversation', 'the conversation goes on');
+    h.say(speech(2));
+    h.say(finalV(2, 'Kelpie, open Notes.', v(0, 1, 0)));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(h.log.includes('command:Open Notes.:conversation'), 'anyone can use the name');
+    h.say(speech(3));
+    h.say(finalV(3, 'Now open Safari.', me));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(h.log.includes('command:Now open Safari.:conversation'));
+    h.say(speech(4));
+    h.say(final(4, 'And Mail too.'));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(h.log.includes('command:And Mail too.:conversation'), 'no voiceprint (short): kept');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('someone else cannot answer Kelpie\'s question', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const h = harness({ expectingAnswer: () => true, voiceOf: (x) => (x[1] > 0.9 ? 'other' : 'user') });
+    h.l.startAmbient();
+    h.say(speech(0));
+    h.say(finalV(0, 'Yes, go ahead.', v(0, 1, 0)));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(!h.log.some((x) => x.startsWith('command')));
+    h.say(speech(1));
+    h.say(finalV(1, 'Yes, go ahead.', v(1, 0, 0)));
+    mock.timers.tick(TIMING.endpointMs);
+    assert.ok(h.log.includes('command:Yes, go ahead.:answer'));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('the voiceprint learns from commands, then tells the user from others, and persists', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-vp-'));
+  const file = path.join(dir, 'voiceprint.json');
+  try {
+    const rand = (seed: number) => {
+      let x = seed;
+      return () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31) - 0.5;
+    };
+    const base = Array.from({ length: 192 }, rand(1));
+    const other = Array.from({ length: 192 }, rand(2));
+    const near = (b: number[], seed: number, k = 0.6) => {
+      const r = rand(seed);
+      return b.map((x) => x + r() * k);
+    };
+    const vp = new Voiceprint({ file });
+    assert.equal(vp.verdict(base), 'unknown', 'nothing learned yet');
+    vp.enroll([near(base, 10)], true);
+    assert.equal(vp.verdict(other), 'unknown', 'still learning');
+    vp.enroll([near(base, 11)], true);
+    assert.ok(vp.ready);
+    assert.equal(vp.verdict(near(base, 20)), 'user');
+    assert.equal(vp.verdict(other), 'other');
+    vp.enroll([other], true);
+    assert.equal(vp.size, VOICEPRINT.minSamples, 'a clearly different voice using the name is not learned');
+    const again = new Voiceprint({ file });
+    assert.equal(again.size, 2);
+    assert.equal(again.verdict(near(base, 21)), 'user');
+    again.reset();
+    assert.ok(!fs.existsSync(file));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('answering over Kelpie with words of its own question: the user\'s voice is not taken for its echo', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { l, log, say } = harness({
+      selfSpeaking: () => true,
+      expectingAnswer: () => true,
+      isEcho: (t) => /^(safari|chrome|safari or chrome)\W*$/i.test(t.trim()),
+      voiceOf: (x) => (x[0] > 0.9 ? 'user' : 'unknown'),
+    });
+    l.startAmbient();
+    say(speech(0));
+    say(finalV(0, 'Safari or Chrome?', v(0, 0, 1)));
+    assert.ok(!log.some((x) => x.startsWith('command')), 'Kelpie\'s own voice: dropped');
+    say(speech(1));
+    say(finalV(1, 'Chrome.', v(1, 0, 0)));
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:Chrome.:answer'), 'the user\'s voice: an answer');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('an answer that runs on past Kelpie\'s question is the user, even in the question\'s words', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let speaking = true;
+    const { l, log, say } = harness({
+      selfSpeaking: () => speaking,
+      expectingAnswer: () => true,
+      isEcho: (t) => /^(safari|chrome|safari or chrome|or chrome chrome)\W*$/i.test(t.trim().replace(/[?,.]/g, '')),
+    });
+    l.startAmbient();
+    const frame = new Int16Array(1600); // 100 ms
+    for (let i = 0; i < 20; i += 1) l.accept(frame); // Kelpie talks for 2 s
+    say(speech(0));
+    say({ type: 'final', utterance: 0, text: 'Safari or Chrome?', t0: 500, t1: 1900 });
+    assert.ok(!log.some((x) => x.startsWith('command')), 'within its voice: echo');
+    say({ type: 'speech', utterance: 1, t0: 1950 }); // begins under the question's last word
+    speaking = false;
+    for (let i = 0; i < 15; i += 1) l.accept(frame); // 1.5 s more, Kelpie quiet
+    say({ type: 'final', utterance: 1, text: 'Or Chrome? Chrome.', t0: 1950, t1: 3300 });
+    mock.timers.tick(TIMING.completeMs);
+    assert.ok(log.includes('command:Or Chrome? Chrome.:answer'), 'went on after Kelpie stopped: the user');
+  } finally {
+    mock.timers.reset();
+  }
 });

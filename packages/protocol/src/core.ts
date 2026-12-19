@@ -149,6 +149,8 @@ export interface Settings {
   alwaysListening: boolean;
   /** The name Kelpie answers to, with or without "hey" (default "Kelpie"). */
   wakeWord: string;
+  /** Learn the user's voice and, where no name is needed, ignore other voices nearby. */
+  voiceMatch: boolean;
   stopHotkey: string; // default "ctrl+alt+escape"
   approveHotkey: string; // default "ctrl+alt+return"
   tierOverride: TierId | null;
@@ -169,6 +171,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pushToTalk: 'ctrl+alt+space',
   alwaysListening: true,
   wakeWord: 'Kelpie',
+  voiceMatch: true,
   stopHotkey: 'ctrl+alt+escape',
   approveHotkey: 'ctrl+alt+return',
   tierOverride: null,

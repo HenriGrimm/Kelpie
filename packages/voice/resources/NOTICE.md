@@ -48,6 +48,17 @@ MIT License text:
   (`sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2`, used unchanged).
 - This attribution must also appear in Kelpie's About window.
 
+## NVIDIA TitaNet small (downloaded, not bundled)
+
+- Role: voice match, a voiceprint per utterance so Kelpie can tell the user's
+  voice from other people's (`speaker-en`).
+- Attribution: **NVIDIA TitaNet small (Apache-2.0), ONNX export by k2-fsa sherpa-onnx**
+- License: Apache-2.0, the NVIDIA NeMo toolkit's license, which the model card
+  applies to it (https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small).
+- Source: https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
+  (`nemo_en_titanet_small.onnx`, used unchanged).
+- SHA-256: `ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e` (40,257,283 bytes).
+
 ## sherpa-onnx runtime (npm dependency, not in this folder)
 
 `sherpa-onnx-node` and `sherpa-onnx-darwin-arm64` (which bundles onnxruntime) are
