@@ -82,12 +82,22 @@ function stepsShown(v: HudView): number {
   return 0;
 }
 
-/** The step under way in the working card, after the finished ones. */
+/**
+ * The step under way in the working card, after the finished ones. Always
+ * a line, so the card keeps its height as Kelpie switches between thinking
+ * and acting several times a step (issue #21): between actions, the next
+ * step is being worked out.
+ */
 function currentStep(v: HudView): string {
   if (v.mode === 'confirming') return 'Waiting for your OK';
-  if (v.mode === 'thinking') return 'Working out the next step…';
   const last = v.steps[v.steps.length - 1];
-  return v.headline && v.headline !== last?.text ? v.headline : '';
+  if (v.mode === 'acting' && v.headline && v.headline !== last?.text) return v.headline;
+  return 'Working out the next step…';
+}
+
+/** Both views are the working card of the same task: the card stays put and only its lines change. */
+function sameCard(a: HudView | null, b: HudView): boolean {
+  return !!a && a.taskKey === b.taskKey && isWorking(a) && isWorking(b);
 }
 
 // ── Rendering ───────────────────────────────────────────────────────────────
@@ -110,7 +120,7 @@ function kbd(text: string, label?: string): HTMLElement {
 function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string } {
   if (isWorking(v)) {
     if (v.mode === 'confirming') return { text: 'Needs your OK', count: `step ${v.steps.length + 1}` };
-    return { text: 'Working', count: `step ${v.steps.length + (currentStep(v) ? 1 : 0)}` };
+    return { text: 'Working', count: `step ${v.steps.length + 1}` };
   }
   switch (v.mode) {
     case 'listening':
@@ -298,8 +308,11 @@ function renderFooter(v: HudView): void {
       h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id }) }, v.action.label),
       h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.close' }) }, 'Dismiss'),
     );
-  } else if (v.mode === 'acting' && isWorking(v)) {
-    footer.append(h('span', null, 'Move the mouse or type to take over'));
+  } else if (isWorking(v)) {
+    // Taking over only works while Kelpie acts, but the line keeps its place
+    // (hidden) the rest of the time so the card doesn't change height.
+    const idle = v.mode !== 'acting';
+    footer.append(h('span', { class: idle ? 'idle' : '', 'aria-hidden': idle ? 'true' : null }, 'Move the mouse or type to take over'));
   } else if (v.mode === 'done' && v.steps.length) {
     // A finished task keeps its steps one click away.
     const n = v.steps.length;
@@ -421,13 +434,13 @@ function render(next: HudView): void {
 
   if (appearing) {
     play(hud, [{ opacity: 0, transform: 'translateY(-4px) scale(0.985)' }, { opacity: 1, transform: 'none' }], 220);
-  } else if (modeChanged) {
+  } else if (modeChanged && !sameCard(prev, next)) {
     // A short crossfade; a bigger lift when the shape changes.
     const lift = wasCompact !== compact ? 4 : 2;
     play(col, [{ opacity: 0, transform: `translateY(${lift}px)` }, { opacity: 1, transform: 'none' }], 200);
     play(trail, [{ opacity: 0 }, { opacity: 1 }], 200);
-  } else if (next.mode === 'acting' && prev && prev.headline !== next.headline) {
-    // Each new action eases in rather than snapping.
+  } else if (next.mode === 'acting' && !isWorking(next) && prev && prev.headline !== next.headline) {
+    // Each new action eases in rather than snapping (on the pill; the card's headline is the task and stays still).
     play(headline, [{ opacity: 0.25, transform: 'translateX(-3px)' }, { opacity: 1, transform: 'none' }], 180);
   }
 

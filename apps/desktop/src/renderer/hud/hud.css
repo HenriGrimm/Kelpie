@@ -689,6 +689,11 @@ body.snapshot .hud {
   display: none;
 }
 
+/* The working card's take-over hint while Kelpie thinks: hidden, but keeps its space. */
+.footer span.idle {
+  visibility: hidden;
+}
+
 .footer span {
   display: inline-flex;
   align-items: center;
