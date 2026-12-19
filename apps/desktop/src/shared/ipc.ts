@@ -134,7 +134,8 @@ export type UpdateState = 'unsupported' | 'idle' | 'checking' | 'downloading' | 
 /**
  * Why this copy of Kelpie can't update itself: a development run, a build
  * not signed with Kelpie's Developer ID (Squirrel.Mac would refuse the new
- * one), an app run from the DMG or a translocated folder, or not macOS.
+ * one), an app run from the DMG or a translocated folder (on Windows: a copy
+ * the installer didn't put in place, such as the portable zip), or neither macOS nor Windows.
  */
 export type UpdateUnsupportedReason = 'dev' | 'unsigned' | 'not-installed' | 'platform';
 

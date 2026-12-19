@@ -34,10 +34,11 @@ import {
   restartRequest,
   shouldCheck,
   stripIdentifyingHeaders,
+  unsupportedReasonText,
   updateSupport,
   type UpdateEvent,
 } from '../src/main/updater-core.ts';
-import { UPDATE_OWNER, UPDATE_REPO as FEED_REPO, appUpdateYml, latestMacYml, sha512Base64, writeLatestMacYml } from '../../../scripts/update-feed.ts';
+import { UPDATE_OWNER, UPDATE_REPO as FEED_REPO, appUpdateYml, latestMacYml, latestWindowsYml, sha512Base64, writeLatestMacYml, writeLatestWindowsYml } from '../../../scripts/update-feed.ts';
 
 const base = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({ ...initialUpdateStatus({ currentVersion: '0.1.0', automatic: true, unsupported: null }), ...over });
 const run = (events: UpdateEvent[], start = base()) => events.reduce(reduceUpdateStatus, start);
@@ -92,6 +93,16 @@ describe('support', () => {
     assert.equal(isReleaseSigned('Authority=Apple Development: someone\nTeamIdentifier=9JX6P6RFB6'), false);
     // A fork signed by another team could never install our updates.
     assert.equal(isReleaseSigned('Authority=Developer ID Application: Someone Else (ABCDE12345)\nTeamIdentifier=ABCDE12345'), false);
+  });
+
+  it('on Windows, needs a copy the installer put in place (not the portable zip)', () => {
+    const win = { packaged: true, platform: 'win32', execPath: 'C:\\Users\\a\\AppData\\Local\\Programs\\Kelpie\\Kelpie.exe', codesignOutput: () => assert.fail('no codesign on Windows') };
+    assert.equal(updateSupport({ ...win, windowsInstalled: () => true }), null);
+    assert.equal(updateSupport({ ...win, windowsInstalled: () => false }), 'not-installed');
+    assert.equal(updateSupport(win), 'not-installed');
+    assert.equal(updateSupport({ ...win, packaged: false, windowsInstalled: () => true }), 'dev');
+    assert.match(unsupportedReasonText('not-installed', 'win32'), /installer/);
+    assert.match(unsupportedReasonText('not-installed', 'darwin'), /Applications/);
   });
 
   it('does not run codesign for builds that are out anyway', () => {
@@ -247,7 +258,9 @@ describe('errors', () => {
     assert.match(friendlyUpdateError(Object.assign(new Error('No published versions on GitHub'), { code: 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' })), /No Kelpie release/);
     assert.match(friendlyUpdateError(new Error('sha512 checksum mismatch, expected abc, got def')), /damaged/);
     assert.match(friendlyUpdateError(new Error('Code signature at URL file:///… did not pass validation: code failed to satisfy specified code requirement(s)')), /isn’t signed by Kelpie’s developer/);
-    assert.match(friendlyUpdateError(new Error('Cannot update while running on a read-only volume')), /Applications/);
+    assert.match(friendlyUpdateError(new Error('Cannot update while running on a read-only volume'), 'darwin'), /Applications/);
+    assert.match(friendlyUpdateError(Object.assign(new Error('Cannot find latest.yml in the latest release artifacts'), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' }), 'win32'), /no Windows update files/);
+    assert.match(friendlyUpdateError(Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }), 'win32'), /installer/);
     assert.match(friendlyUpdateError(new Error('HttpError: 403 Forbidden rate limit exceeded')), /limiting/);
     assert.match(friendlyUpdateError(new Error('Something odd\nstack…')), /^The update failed: Something odd$/);
     assert.match(friendlyUpdateError(undefined), /unknown reason/);
@@ -351,6 +364,27 @@ describe('update feed files', () => {
     assert.throws(() => latestMacYml({ version: '1.0.0', zipName: 'Kelpie 1.zip', sha512: sha, size: 1, releaseDate: '' }), /zip name/);
     assert.throws(() => latestMacYml({ version: '1.0.0', zipName: 'Kelpie.zip', sha512: 'abc', size: 1, releaseDate: '' }), /sha512/);
     assert.throws(() => latestMacYml({ version: '1.0.0', zipName: 'Kelpie.zip', sha512: sha, size: 0, releaseDate: '' }), /size/);
+  });
+
+  it('writes a Windows latest.yml naming the installer, that electron-updater reads back', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kelpie-feed-'));
+    try {
+      const exe = path.join(dir, 'Kelpie-Setup-0.2.0-x64.exe');
+      fs.writeFileSync(exe, crypto.randomBytes(2048));
+      const yml = writeLatestWindowsYml(exe, '0.2.0', new Date('2026-12-17T10:00:00Z'));
+      assert.equal(path.basename(yml), 'latest.yml');
+      const info = parseUpdateInfo(fs.readFileSync(yml, 'utf8'), 'latest.yml', new URL('https://github.com/HenriGrimm/Kelpie/releases/download/v0.2.0/latest.yml'));
+      assert.equal(info.version, '0.2.0');
+      assert.equal(info.files.length, 1);
+      assert.equal(info.files[0]!.url, 'Kelpie-Setup-0.2.0-x64.exe');
+      assert.equal(info.files[0]!.sha512, sha512Base64(exe));
+      assert.equal(info.files[0]!.size, 2048);
+      const sha = sha512Base64(exe);
+      assert.throws(() => latestWindowsYml({ version: '0.2.0', installerName: 'Kelpie.zip', sha512: sha, size: 1, releaseDate: '' }), /installer name/);
+      assert.throws(() => latestWindowsYml({ version: '0.2.0', installerName: 'Kelpie Setup.exe', sha512: sha, size: 1, releaseDate: '' }), /installer name/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('names the cache folder in app-update.yml', () => {

@@ -110,14 +110,14 @@ export function updateStatus(u: AppState['update'], now = Date.now()): { text: s
         tone: 'idle',
         detail:
           u.unsupported === 'not-installed'
-            ? 'Move Kelpie to the Applications folder to get updates.'
+            ? isWindows()
+              ? 'This copy wasn’t installed with the Kelpie installer, so it can’t update itself. Install Kelpie with Kelpie-Setup to get updates.'
+              : 'Move Kelpie to the Applications folder to get updates.'
             : u.unsupported === 'unsigned'
               ? 'This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself.'
               : u.unsupported === 'dev'
                 ? 'Development builds don’t update themselves.'
-                : isWindows()
-                  ? 'This Windows build doesn’t update itself yet. Download new releases from GitHub.'
-                  : 'Updates are only available on macOS.',
+                : 'Updates are only available on macOS and Windows.',
       };
     case 'checking':
       return { text: 'Checking…', tone: 'busy', detail: '' };
