@@ -378,7 +378,7 @@ test('a row wider than its list is drawn clipped to the list', async () => {
   });
   const pilot = scriptedPilot(['> Open it\npress #1', 'done "ok"']);
   const h = harness(driver, pilot);
-  const outcome = await new TaskSession(h.deps, 'open wallpaper').run();
+  const outcome = await new TaskSession(h.deps, 'click the wallpaper folder').run();
   assert.equal(outcome.ok, true, outcome.summary);
   const box = h.events.find((e) => e.type === 'overlay.highlight') as { rect: number[] } | undefined;
   assert.deepEqual(box?.rect, [200, 150, 465, 24], JSON.stringify(h.events.filter((e) => e.type.startsWith('overlay') || e.type === 'task.step')));
