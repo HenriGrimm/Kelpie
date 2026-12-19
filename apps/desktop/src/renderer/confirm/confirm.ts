@@ -62,6 +62,8 @@ function show(c: ConfirmRequest, hk: HudHotkeys): void {
   chip.append(severe ? 'Can’t be undone' : 'Worth a look');
   appEl.textContent = c.app?.name ? `in ${c.app.name}` : '';
   title.textContent = c.title;
+  // VoiceOver names the card by its window title: say what it's for.
+  document.title = `Kelpie needs your OK: ${c.title}`;
   facts.replaceChildren(...c.facts.flatMap((f) => [h('dt', null, f.label), h('dd', null, f.value)]), h('dt', null, 'You asked'), h('dd.asked', null, `“${c.request}”`));
 
   const verb = cap(c.verb && c.verb !== 'yes' ? c.verb : 'Approve');
@@ -70,7 +72,7 @@ function show(c: ConfirmRequest, hk: HudHotkeys): void {
   approve.replaceChildren(verb, h('kbd', { 'aria-label': hk.approve }, hk.approve));
   approve.setAttribute('aria-label', `${verb}. Shortcut ${hk.approve}`);
   cancel.replaceChildren(decline, h('kbd', { 'aria-label': hk.stop }, hk.stop));
-  cancel.setAttribute('aria-label', `${decline}: stops the task. Shortcut ${hk.stop}`);
+  cancel.setAttribute('aria-label', `${decline}, and end the task. Shortcut ${hk.stop}`);
   const say = c.verb && c.verb !== 'yes' ? `say “${c.verb} it” or “don’t ${c.verb}”` : 'say “yes” or “no”';
   voice.textContent = hk.wake ? `Or ${say}` : `Or press ${hk.ptt} and ${say}`;
   after.textContent = 'Declining stops the task';

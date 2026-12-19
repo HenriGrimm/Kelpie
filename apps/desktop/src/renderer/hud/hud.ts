@@ -367,7 +367,7 @@ function accessibleSummary(v: HudView): { text: string; assertive: boolean } {
     case 'acting':
       return { text: v.headline, assertive: false };
     case 'confirming':
-      return { text: `Kelpie needs your OK: ${v.headline}. Approve with ${v.hotkeys.approve}.`, assertive: true };
+      return { text: `Kelpie needs your OK: ${v.headline}. Approve with ${v.hotkeys.approve}, or decline with ${v.hotkeys.stop}.`, assertive: true };
     case 'paused':
       return { text: v.ambient ? `Paused. Say “${v.wakeWord}, resume” or press ${v.hotkeys.ptt}.` : `Paused. Press ${v.hotkeys.ptt} to resume.`, assertive: true };
     case 'asking':
@@ -448,6 +448,8 @@ function render(next: HudView): void {
   if (a.text && a.text !== lastAnnounce) {
     lastAnnounce = a.text;
     announce(a.assertive ? alertRegion : live, a.text);
+    // This window never takes focus, and VoiceOver skips live regions outside the focused app.
+    kelpie.send({ type: 'hud.announce', text: a.text, assertive: a.assertive });
   }
   if (waving) startWave();
   else stopWave();

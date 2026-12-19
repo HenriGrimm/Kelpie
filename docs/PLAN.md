@@ -392,6 +392,7 @@ The classifier runs in kelpie-core **after the model and before the driver**. Th
 - **Audit log:** encrypted at rest (key in the user's Keychain), with retention (30 days by default) and purge. It never contains secure-field content or screenshots unless the user turns them on.
 - **Multi-user:** per-user driver and settings. Models live in a shared `/Users/Shared/Kelpie/models` folder if an admin opts in, to avoid duplicate downloads.
 - **Kelpie's own accessibility:** HUD, cards and settings are fully usable with VoiceOver and the keyboard.
+  - **Screen reader mode** (on whenever Electron detects a screen reader): a confirm card or question takes a spoken reply only through the talk hotkey, because the mic hears VoiceOver read the card ("Don't Delete", "Delete") and the card's title holds the wake word; no card counts down; key presses don't pause a task (they're the screen reader's navigation); the agent cursor overlay stays off; HUD status lines go out as macOS accessibility announcements (`a11y.announce`), since Kelpie's unfocused windows' live regions aren't spoken. Settings and onboarding offer to move ⌃⌥ shortcuts, which VoiceOver takes, to ⌃⇧. First VoiceOver test (2026-12-19, 0.1.4) found all of these; Windows screen readers are not yet tested, and the Windows driver has no `a11y.announce` yet.
 - **Telemetry:** none. `kelpie bench` exports a reviewed, anonymous JSON that users can attach to GitHub issues to build the public per-tier results table.
 
 ### 5.12 Onboarding

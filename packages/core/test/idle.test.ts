@@ -81,3 +81,33 @@ test('a PC runs a screen-sized prompt after restoring the prefix; a Mac does not
   }
   assert.ok(warmUpText().length > 4000 && warmUpText().length < 10_000);
 });
+
+test('with a screen reader on, only the talk hotkey answers a confirm card, and nothing counts down', async () => {
+  const { k, events } = kelpie();
+  await k.handle({ type: 'a11y.screenReader', on: true });
+  type Priv = { askConfirm(r: object, s: AbortSignal): Promise<boolean>; onSpokenCommand(t: string, i: object): void };
+  const p = k as unknown as Priv;
+  const req = { confirmId: 'c1', taskId: 't1', risk: 'notable', title: 'Delete 3 files', facts: [], request: 'tidy up', verb: 'delete', countdownSec: 3 };
+  let settled: boolean | null = null;
+  const answer = p.askConfirm(req, new AbortController().signal).then((v) => (settled = v));
+  const shown = events.find((e) => e.type === 'confirm.request') as unknown as { confirm: { countdownSec: number | null } };
+  assert.equal(shown.confirm.countdownSec, null);
+  // VoiceOver reading the card aloud: the bare verb, the decline button, the title with the name.
+  const later = performance.now() + 1;
+  for (const [text, via] of [['Delete', 'answer'], ['Don’t Delete, and end the task', 'conversation'], ['needs your OK: Delete 3 files', 'wake']]) {
+    p.onSpokenCommand(text, { via, addressedAt: later });
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, null);
+  p.onSpokenCommand('delete it', { via: 'hotkey', addressedAt: later });
+  assert.equal(await answer, true);
+});
+
+test('without a screen reader a spoken reply still answers the card', async () => {
+  const { k } = kelpie();
+  type Priv = { askConfirm(r: object, s: AbortSignal): Promise<boolean>; onSpokenCommand(t: string, i: object): void };
+  const p = k as unknown as Priv;
+  const answer = p.askConfirm({ confirmId: 'c2', taskId: 't2', risk: 'irreversible', title: 'Delete 3 files', facts: [], request: 'tidy up', verb: 'delete', countdownSec: null }, new AbortController().signal);
+  p.onSpokenCommand('no', { via: 'answer', addressedAt: performance.now() + 1 });
+  assert.equal(await answer, false);
+});

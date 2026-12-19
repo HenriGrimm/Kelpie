@@ -176,7 +176,9 @@ export class Controller {
       logPath: LOG_PATH,
       update: this.updater.current,
       storedKeys: this.keys?.names() ?? [],
+      screenReader: app.isAccessibilitySupportEnabled(),
     };
+    app.on('accessibility-support-changed', (_e, on) => this.setScreenReader(on));
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
       entry: () => this.openEntry(),
@@ -294,7 +296,8 @@ export class Controller {
     const s = this.state.settings;
     return {
       ptt: formatCombo(s.pushToTalk),
-      wake: s.alwaysListening ? s.wakeWord : undefined,
+      // With a screen reader on, spoken answers go through the talk hotkey (core ignores the name then).
+      wake: s.alwaysListening && !this.state.screenReader ? s.wakeWord : undefined,
       stop: formatCombo(s.stopHotkey),
       approve: formatCombo(s.approveHotkey),
       entry: formatCombo(this.state.prefs.entryHotkey),
@@ -382,6 +385,7 @@ export class Controller {
     const prev = this.state.core.state;
     this.state.core = status;
     if (status.state === 'up' && prev !== 'up' && this.practice.active) this.send({ type: 'voice.hold', on: true });
+    if (status.state === 'up' && prev !== 'up') this.send({ type: 'a11y.screenReader', on: this.state.screenReader });
     this.schedulePushState();
     this.syncListening();
     if (status.state === 'restarting' && prev !== 'restarting') {
@@ -569,8 +573,7 @@ export class Controller {
     this.state.settings = { ...DEFAULT_SETTINGS, ...settings };
     this.settingsKnown = true;
     this.prefs.rememberSettings(this.state.settings);
-    this.overlay.enabled = this.state.settings.showAgentCursor;
-    if (!this.state.settings.showAgentCursor) this.overlay.clear();
+    this.syncOverlay();
     if (prev.approveHotkey !== this.state.settings.approveHotkey && this.card.request) {
       this.hotkeys.set('approve', this.state.settings.approveHotkey, () => this.approveFromHotkey());
     }
@@ -998,6 +1001,9 @@ export class Controller {
       case 'hud.resize':
         if (from('hud')) this.hud.resize(cmd.height);
         return;
+      case 'hud.announce':
+        if (from('hud') && this.state.screenReader) this.send({ type: 'a11y.announce', text: cmd.text, assertive: cmd.assertive });
+        return;
       case 'hud.hover':
         if (!from('hud')) return;
         this.hovering = cmd.on;
@@ -1217,6 +1223,26 @@ export class Controller {
     return typeof ref === 'string' && validKeyRef(ref) ? this.keys?.get(ref) : undefined;
   }
 
+  /**
+   * A screen reader came or went. The agent cursor is drawn for sighted eyes
+   * only, and its window pulled VoiceOver's cursor away mid-task, so it stays
+   * off while one runs; core gets stricter about spoken answers.
+   */
+  private setScreenReader(on: boolean): void {
+    if (this.state.screenReader === on) return;
+    this.state.screenReader = on;
+    log.info(`screen reader ${on ? 'on' : 'off'}`);
+    this.send({ type: 'a11y.screenReader', on });
+    this.syncOverlay();
+    this.schedulePushState();
+  }
+
+  private syncOverlay(): void {
+    const on = this.state.settings.showAgentCursor && !this.state.screenReader;
+    this.overlay.enabled = on;
+    if (!on) this.overlay.clear();
+  }
+
   setSettings(patch: Partial<Settings>): void {
     const clean = sanitizeSettingsPatch(patch);
     if (Object.keys(clean).length === 0) return;
@@ -1224,7 +1250,7 @@ export class Controller {
     this.prefs.rememberSettings(this.state.settings);
     this.send({ type: 'settings.set', patch: clean });
     this.applyHotkeys();
-    this.overlay.enabled = this.state.settings.showAgentCursor;
+    this.syncOverlay();
     this.schedulePushState();
   }
 

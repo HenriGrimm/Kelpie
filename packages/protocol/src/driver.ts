@@ -236,6 +236,13 @@ export interface DriverMethods {
 
   /** Overlay drawing is done by Kelpie.app; the driver exposes the secure-input owner so core can explain refusals. */
   'secure.status': { params: Record<string, never>; result: { secureInput: boolean; pid: number | null } };
+
+  /**
+   * Has the running screen reader say `text` (macOS: an NSAccessibility
+   * announcement, which VoiceOver speaks whichever app is in front). Kelpie's
+   * own windows never take focus, so their live regions alone go unheard.
+   */
+  'a11y.announce': { params: { text: string; assertive?: boolean }; result: { ok: true } };
 }
 
 export type Modifier = 'cmd' | 'shift' | 'alt' | 'ctrl' | 'fn';

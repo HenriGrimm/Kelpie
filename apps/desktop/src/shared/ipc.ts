@@ -191,6 +191,8 @@ export interface AppState {
   update: UpdateStatus;
   /** Names of the API keys stored for endpoints (never the keys). */
   storedKeys: string[];
+  /** A screen reader is running (VoiceOver, Narrator, NVDA…), as Electron detects it. */
+  screenReader: boolean;
 }
 
 export interface RunningApp {
@@ -223,6 +225,8 @@ export type UiCommand =
   | { type: 'hud.answer'; text: string }
   | { type: 'hud.close' }
   | { type: 'hud.resize'; height: number }
+  /** What the HUD's live region just said, for the screen reader (its window never has focus). */
+  | { type: 'hud.announce'; text: string; assertive: boolean }
   | { type: 'hud.action'; id: string }
   /** Pointer over the HUD; `control` when it is over a button or field (the HUD then takes clicks). */
   | { type: 'hud.hover'; on: boolean; control?: boolean }

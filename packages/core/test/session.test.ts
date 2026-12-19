@@ -464,3 +464,20 @@ test('cmd+q quits through the menu item bound to âŒ˜Q (Chrome ignores a tapped â
     else process.env.KELPIE_PLATFORM = prev;
   }
 });
+
+test('with a screen reader on, its navigation keys do not pause the task; the mouse still does', async () => {
+  for (const [kind, paused] of [['key', false], ['mouse', true]] as const) {
+    const driver = mailScene();
+    const pilot = scriptedPilot(['> Fill\nset #1 "a@b.c"\nwait 300\nset #2 "hi"', 'done "ok"']);
+    const h = harness(driver, pilot);
+    driver.apps.get('com.apple.mail')!.onSetValue = (node) => {
+      if (node.id === 1) setTimeout(() => driver.emit('userActivity', { kind }), 50);
+    };
+    const session = new TaskSession({ ...h.deps, screenReader: () => true }, 'fill it');
+    const running = session.run();
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(session.isPaused, paused, kind);
+    if (paused) session.resume();
+    assert.equal((await running).ok, true, kind);
+  }
+});

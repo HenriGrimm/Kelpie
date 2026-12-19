@@ -71,6 +71,8 @@ export class MockDriver implements Driver {
   frontmost: string | null = null;
   calls: { method: string; params: unknown }[] = [];
   clipboard: string | null = null;
+  /** What core asked the screen reader to say. */
+  announced: string[] = [];
   permissions: Permissions = { accessibility: true, screenRecording: true, inputMonitoring: false };
   connected = true;
   private events = new EventEmitter();
@@ -282,6 +284,9 @@ export class MockDriver implements Driver {
         return r({ ok: true, output: '{}' });
       case 'secure.status':
         return r({ secureInput: false, pid: null });
+      case 'a11y.announce':
+        this.announced.push(p.text);
+        return r({ ok: true });
       default:
         throw new DriverError('bad_request', `mock does not implement ${method}`, method);
     }

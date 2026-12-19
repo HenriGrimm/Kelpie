@@ -16,6 +16,7 @@ import { TIER_ORDER, TIERS, tiersUpTo } from '../../shared/ipc.ts';
 import { $, h, isCloseShortcut, kelpie } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented, toggle } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
+import { voiceOverShortcutNotice } from '../shared/voiceover.ts';
 import { firstProblem, type Problem } from '../../shared/problems.ts';
 import { AUTONOMY_OPTIONS, AUTONOMY_ROWS, coreStatusText, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES, updateStatus } from '../shared/status.ts';
 
@@ -172,7 +173,7 @@ function voice(): { el: HTMLElement; update: (s: AppState) => void } {
     'div.row',
     null,
     h('div.row-text', null, h('div.label', null, 'Talk shortcut'), h('div.hint', null, 'Talk without saying the name. A pause sends; press again to send right away.')),
-    h('div.actions', null, talkKey, h('button.btn', { type: 'button', onclick: () => navigate('shortcuts') }, 'Change…')),
+    h('div.actions', null, talkKey, h('button.btn', { type: 'button', 'aria-label': 'Change the talk shortcut', onclick: () => navigate('shortcuts') }, 'Change…')),
   );
   const el = h(
     'div',
@@ -227,7 +228,9 @@ function shortcuts(): { el: HTMLElement; update: (s: AppState) => void } {
       entry.set(st.prefs.entryHotkey);
       stop.set(st.settings.stopHotkey);
       approve.set(st.settings.approveHotkey);
+      const vo = voiceOverShortcutNotice(st);
       errs.replaceChildren(
+        ...(vo ? [vo] : []),
         ...(st.hotkeyErrors.filter((e) => e === 'entry').length
           ? [h('div.box', null, h('div.row', null, h('div.row-text', null, h('div.label', null, `${formatCombo(st.prefs.entryHotkey)} is taken by another app`), h('div.hint', null, 'Pick a different shortcut for typing a task.')), pill('Conflict', 'warn')))]
           : []),

@@ -15,6 +15,7 @@ import { PRACTICE_APP, type PracticeView, practicePhrase } from '../../shared/pr
 import { $, announce, h, isCloseShortcut, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
 import { denyList, hotkeyField, pill, segmented } from '../shared/controls.ts';
 import { markSvg } from '../shared/mark.ts';
+import { voiceOverShortcutNotice } from '../shared/voiceover.ts';
 import { AUTONOMY_OPTIONS, driverStatus, grantStatus, micStatus, modelTone, ROLE_NAMES } from '../shared/status.ts';
 
 const side = $('#side');
@@ -337,12 +338,14 @@ const ALL_STEPS: Step[] = [
         onChange: (v) => kelpie.send({ type: 'settings.set', patch: { autonomy: v } }),
       });
       const deny = denyList({ value: s.settings.denyApps, onChange: (ids) => kelpie.send({ type: 'settings.set', patch: { denyApps: ids } }) });
+      const vo = h('div');
       const el = h(
         'div',
         null,
         h('h1.title', null, 'Make it yours'),
         h('p.lede', null, 'You can change all of this later in Settings.'),
         h('h2.group', null, 'Shortcuts'),
+        vo,
         h('div.box', null, ptt.el, entry.el),
         h('h2.group', null, 'Autonomy'),
         h('div.box', null, autonomy.el),
@@ -355,6 +358,8 @@ const ALL_STEPS: Step[] = [
           ptt.set(st.settings.pushToTalk);
           entry.set(st.prefs.entryHotkey);
           autonomy.set(st.settings.autonomy);
+          const notice = voiceOverShortcutNotice(st);
+          vo.replaceChildren(...(notice ? [notice] : []));
         },
         next: { label: 'Start Using Kelpie' },
       };
