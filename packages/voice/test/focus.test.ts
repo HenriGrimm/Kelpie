@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FOCUS, focusUser, scoreWindows } from '../src/engine/focus.ts';
+import { FOCUS, focusUser, quietest, scoreWindows } from '../src/engine/focus.ts';
 import { SAMPLE_RATE } from '../src/engine/listen-session.ts';
 
 const vp = { centroid: [1, 0], other: 0.35, user: 0.5 };
@@ -61,4 +61,22 @@ test('windows cover the whole utterance, including its end', async () => {
   const w = await scoreWindows(voice('user', 3.2), embed, vp);
   assert.equal(w.at(-1)!.end, Math.round(3.2 * SAMPLE_RATE));
   assert.ok(w.every((x) => x.who === 'user'));
+});
+
+test('the cut lands in the pause between the voices, not a window past it', async () => {
+  for (const userFirst of [true, false]) {
+    const parts = userFirst ? [voice('user', 2.3), voice('quiet', 0.1), voice('other', 4.1)] : [voice('other', 4.1), voice('quiet', 0.1), voice('user', 2.3)];
+    const kept = await focusUser(join(...parts), embed, vp);
+    assert.ok(kept, 'mixed');
+    const other = kept!.filter((x) => Math.abs(x - 0.6) < 0.01).length;
+    const user = kept!.filter((x) => Math.abs(x - 0.3) < 0.01).length;
+    assert.equal(other, 0, `no other voice (${userFirst ? 'user first' : 'other first'})`);
+    assert.equal(user, Math.round(2.3 * SAMPLE_RATE));
+  }
+});
+
+test('quietest picks the silent frame', async () => {
+  const s = join(voice('user', 1), voice('quiet', 0.05), voice('other', 1));
+  const at = quietest(s, 0, s.length);
+  assert.ok(at >= SAMPLE_RATE && at <= SAMPLE_RATE + 0.05 * SAMPLE_RATE, String(at));
 });

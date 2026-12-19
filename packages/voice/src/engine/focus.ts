@@ -30,8 +30,8 @@ export const FOCUS = {
   /** Long utterances step further, to keep the cost flat (~1 embedding per 0.75 s). */
   longHopSamples: Math.round(0.75 * SAMPLE_RATE),
   longSamples: 8 * SAMPLE_RATE,
-  /** Kept around each of the user's stretches. */
-  marginSamples: Math.round(0.15 * SAMPLE_RATE),
+  /** Frames for finding the quiet moment where the voice changes. */
+  frameSamples: Math.round(0.02 * SAMPLE_RATE),
   /** Silence between joined stretches. */
   gapSamples: Math.round(0.2 * SAMPLE_RATE),
 };
@@ -82,14 +82,30 @@ export async function focusUser(samples: Float32Array, embed: WindowEmbedder, vp
   const others = windows.filter((w) => w.who === 'other').length;
   // Mixed: the user somewhere, and someone else in at least two windows (one could be a fluke).
   if (!user.length || others < 2) return null;
+  // Where the voice changes is somewhere between the middle of the last window
+  // that is mostly one voice and the middle of the next that is mostly the
+  // other; cut there at the quietest moment, so a window that straddles the
+  // change doesn't bring in the other voice's words.
+  const mid = (w: { start: number; end: number }) => Math.round((w.start + w.end) / 2);
   const spans: [number, number][] = [];
-  for (const w of user) {
-    const a = Math.max(0, w.start - FOCUS.marginSamples);
-    const b = Math.min(samples.length, w.end + FOCUS.marginSamples);
+  let i = 0;
+  while (i < windows.length) {
+    if (windows[i].who !== 'user') {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < windows.length && windows[j + 1].who === 'user') j += 1;
+    const before = windows[i - 1];
+    const after = windows[j + 1];
+    const a = before ? quietest(samples, mid(before), mid(windows[i])) : 0;
+    const b = after ? quietest(samples, mid(windows[j]), mid(after)) : samples.length;
     const last = spans.at(-1);
     if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-    else spans.push([a, b]);
+    else if (b > a) spans.push([a, b]);
+    i = j + 1;
   }
+  if (!spans.length) return null;
   const total = spans.reduce((n, [a, b]) => n + (b - a), 0) + FOCUS.gapSamples * (spans.length - 1);
   if (total >= samples.length * 0.95) return null;
   const out = new Float32Array(total);
@@ -100,4 +116,25 @@ export async function focusUser(samples: Float32Array, embed: WindowEmbedder, vp
     at += b - a;
   }
   return out;
+}
+
+/** The quietest point between `from` and `to` (20 ms frames; ties go to the middle). */
+export function quietest(samples: Float32Array, from: number, to: number): number {
+  const f = FOCUS.frameSamples;
+  const lo = Math.max(0, Math.min(from, to));
+  const hi = Math.min(samples.length, Math.max(from, to));
+  if (hi - lo < f) return Math.round((lo + hi) / 2);
+  const centre = (lo + hi) / 2;
+  let best = lo;
+  let bestEnergy = Infinity;
+  for (let s = lo; s + f <= hi; s += f) {
+    let e = 0;
+    for (let k = s; k < s + f; k += 1) e += samples[k] * samples[k];
+    const at = s + f / 2;
+    if (e < bestEnergy - 1e-9 || (Math.abs(e - bestEnergy) <= 1e-9 && Math.abs(at - centre) < Math.abs(best - centre))) {
+      bestEnergy = e;
+      best = Math.round(at);
+    }
+  }
+  return best;
 }
