@@ -24,6 +24,8 @@ export interface SpecCall {
   grammar?: string;
   thinking?: boolean;
   maxTokens: number;
+  /** Conversation id; not part of the key (the task reuses the reply under its own, the same one). */
+  session?: string;
 }
 
 const keyOf = (c: SpecCall): string => JSON.stringify([c.messages, c.grammar ?? null, !!c.thinking, c.maxTokens]);
@@ -110,12 +112,12 @@ export class Speculator {
    * for what follows it. Not aborted by speech: a half-evaluated prefix is
    * still cached.
    */
-  warm(pilot: Pilot, messages: ChatMessage[]): void {
+  warm(pilot: Pilot, messages: ChatMessage[], session?: string): void {
     if (this.warming) return;
     this.warming = true;
     const t = performance.now();
     pilot
-      .complete({ messages, maxTokens: 1, signal: new AbortController().signal })
+      .complete({ messages, maxTokens: 1, signal: new AbortController().signal, session })
       .then((r) => this.log('debug', `warmed ${r.timings.promptEvaluated} prompt tokens in ${Math.round(performance.now() - t)} ms`))
       .catch(() => undefined)
       .finally(() => {

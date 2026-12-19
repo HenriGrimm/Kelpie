@@ -28,6 +28,7 @@ import { warmAppIndex } from './agent/apps.ts';
 import { currentOS } from './platform.ts';
 import { matchFastPath } from './agent/fastpath.ts';
 import { Speculator } from './agent/speculate.ts';
+import { newChatSession } from './models/chat.ts';
 import { systemPrompt } from './agent/prompt.ts';
 import { TaskSession, type SessionDeps, type TaskOutcome } from './agent/session.ts';
 import { ModelManager } from './models/manager.ts';
@@ -161,6 +162,8 @@ export class Kelpie {
   private taskSource: 'voice' | 'text' | 'mcp' | 'cli' | null = null;
   /** The follow-up context fixed when the current spoken command began. */
   private commandPrev: string | null = null;
+  /** Conversation id for the command being spoken: warming, speculation and its task share it. */
+  private commandSession: string | null = null;
   /** Kelpie.app decides what a spoken command runs (onboarding practice): see `voice.hold`. */
   private holdSpoken = false;
   /** A screen reader is running (Kelpie.app says so): see `a11y.screenReader` in the protocol. */
@@ -267,7 +270,7 @@ export class Kelpie {
     const switching = !!this.profile;
     this.profile = profile;
     if (this.models) this.models.setProfile(profile);
-    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), secret: (ref) => this.secrets.get(ref), emit: this.opts.emit, log: this.log });
+    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), secret: (ref) => this.secrets.get(ref), emit: this.opts.emit, log: this.log, userAgent: `Kelpie/${this.opts.appVersion}` });
     this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
     this.emitStatus();
     // The user picked this profile: get its model (download if needed) and warm it.
@@ -784,13 +787,15 @@ export class Kelpie {
   private warmForCommand(): void {
     this.commandNow = new Date();
     this.commandPrev = this.followUp();
+    this.commandSession = newChatSession();
     if (this.task || !this.driver || !this.models || !this.profile) return;
     const seq = ++this.specSeq;
     const pilot = this.models.pilot();
-    void new TaskSession(this.sessionDeps(''), '', { now: this.commandNow, previous: this.commandPrev })
+    const session = this.commandSession;
+    void new TaskSession(this.sessionDeps(''), '', { now: this.commandNow, previous: this.commandPrev, chatSession: session })
       .firstTurn(pilot)
       .then(({ messages }) => {
-        if (seq === this.specSeq && !this.task) this.speculator.warm(pilot, messages);
+        if (seq === this.specSeq && !this.task) this.speculator.warm(pilot, messages, session);
       })
       .catch((error) => this.log('debug', `warm: ${(error as Error).message}`));
   }
@@ -814,10 +819,12 @@ export class Kelpie {
     this.specBuilding = true;
     try {
       const overheard = this.listener?.addressedVia === 'conversation';
-      const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard }).firstTurn(pilot);
+      this.commandSession ??= newChatSession();
+      const session = this.commandSession;
+      const first = await new TaskSession(this.sessionDeps(text), text, { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard, chatSession: session }).firstTurn(pilot);
       if (seq !== this.specSeq || this.task) return;
       this.specText = text;
-      this.speculator.start(pilot, { messages: first.messages, grammar: first.grammar, thinking: false, maxTokens: 220 });
+      this.speculator.start(pilot, { messages: first.messages, grammar: first.grammar, thinking: false, maxTokens: 220, session });
     } catch (error) {
       this.log('debug', `speculate: ${(error as Error).message}`);
     } finally {
@@ -891,7 +898,9 @@ export class Kelpie {
         text = whole;
       }
     }
-    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard }).catch((error) => this.startFailed(error));
+    const chatSession = this.commandSession ?? undefined;
+    this.commandSession = null;
+    void this.runTask(text, 'voice', { now: this.commandNow ?? undefined, previous: this.commandPrev, overheard, chatSession }).catch((error) => this.startFailed(error));
   }
 
   // ── Tasks ─────────────────────────────────────────────────────────────────
@@ -923,7 +932,7 @@ export class Kelpie {
     };
   }
 
-  async runTask(text: string, source: 'voice' | 'text' | 'mcp' | 'cli', opts: { now?: Date; previous?: string | null; overheard?: boolean } = {}): Promise<TaskOutcome> {
+  async runTask(text: string, source: 'voice' | 'text' | 'mcp' | 'cli', opts: { now?: Date; previous?: string | null; overheard?: boolean; chatSession?: string } = {}): Promise<TaskOutcome> {
     if (this.task) {
       if (this.task.answer(text)) return this.taskPromise!;
       throw new Error('a task is already running');
@@ -932,7 +941,7 @@ export class Kelpie {
     if (!this.models || !this.profile) throw new Error('models are not configured');
     if (source !== 'voice') this.speculator.abort();
     this.taskSource = source;
-    const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp(), overheard: source === 'voice' && !!opts.overheard });
+    const session = new TaskSession(this.sessionDeps(text), text, { now: opts.now, previous: opts.previous !== undefined ? opts.previous : this.followUp(), overheard: source === 'voice' && !!opts.overheard, chatSession: opts.chatSession });
     this.task = session;
     this.listener?.syncPartials();
     this.log('info', `task (${source}): ${text}`);

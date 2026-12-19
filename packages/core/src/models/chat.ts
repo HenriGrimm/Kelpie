@@ -21,6 +21,12 @@ export interface ChatRequest {
   thinking?: boolean;
   stop?: string[];
   signal?: AbortSignal;
+  /**
+   * The conversation this call belongs to (`newChatSession()`), stable for a
+   * whole task. Sent to gateways that route and cache by it (OpenCode Zen and
+   * Go); a call without one gets a fresh id there.
+   */
+  session?: string;
   /** Streams visible content as it arrives. */
   onText?: (delta: string, soFar: string) => void;
 }
@@ -49,6 +55,34 @@ export interface ChatEndpoint {
   model?: string;
   /** True for llama-server: send grammar/cache_prompt/kwargs. */
   llamaExtensions: boolean;
+  /** `User-Agent`, e.g. `Kelpie/0.1.5`. Some gateways (OpenCode Go) want the client named, not the HTTP library. */
+  userAgent?: string;
+}
+
+const SESSION_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
+/**
+ * A new conversation id in OpenCode's own form: `ses_` and 26 characters (12
+ * hex digits of time, 14 random). Random per task; it names no user or Mac.
+ */
+export function newChatSession(now = Date.now()): string {
+  const time = (BigInt(now) * 0x1000n).toString(16).padStart(12, '0').slice(-12);
+  const bytes = crypto.getRandomValues(new Uint8Array(14));
+  return `ses_${time}${Array.from(bytes, (b) => SESSION_CHARS[b % 62]).join('')}`;
+}
+
+/**
+ * OpenCode Zen and Go (opencode.ai) take a stable session id on every chat
+ * request in `x-opencode-session`; Go refuses requests without one. See
+ * https://opencode.ai/docs/console/harnesses (Sessions) and /docs/console/go.
+ */
+export function wantsOpenCodeSession(url: string): boolean {
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase();
+    return host === 'opencode.ai' || host.endsWith('.opencode.ai');
+  } catch {
+    return false;
+  }
 }
 
 export class ChatError extends Error {
@@ -84,6 +118,8 @@ export async function chat(endpoint: ChatEndpoint, req: ChatRequest): Promise<Ch
     headers: {
       'content-type': 'application/json',
       ...(endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : {}),
+      ...(endpoint.userAgent ? { 'user-agent': endpoint.userAgent } : {}),
+      ...(wantsOpenCodeSession(endpoint.url) ? { 'x-opencode-session': req.session ?? newChatSession() } : {}),
     },
     body: JSON.stringify(body),
     signal: req.signal,

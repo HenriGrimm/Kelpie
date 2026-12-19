@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 
 import { apiUrl, PROVIDERS, providerById, validKeyRef } from '@kelpie/protocol';
 
-import { chat } from '../src/models/chat.ts';
+import { chat, newChatSession, wantsOpenCodeSession } from '../src/models/chat.ts';
 
 describe('provider presets', () => {
   it('have unique ids, API base addresses and valid key names', () => {
@@ -75,5 +75,63 @@ describe('chat against an API base with a path', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('OpenCode Zen and Go sessions', () => {
+  const sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+
+  /** Runs `fn` with fetch replaced, returning the headers of each request it made. */
+  async function capture(fn: () => Promise<unknown>): Promise<Record<string, string>[]> {
+    const seen: Record<string, string>[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push(Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])));
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = real;
+    }
+    return seen;
+  }
+
+  it('session ids have OpenCode\'s form and differ', () => {
+    const a = newChatSession();
+    const b = newChatSession();
+    assert.match(a, /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    assert.notEqual(a, b);
+  });
+
+  it('only opencode.ai wants the header', () => {
+    for (const id of ['opencode-zen', 'opencode-go']) assert.ok(wantsOpenCodeSession(providerById(id)!.url), id);
+    assert.ok(wantsOpenCodeSession('https://opencode.ai/zen/v1'));
+    assert.ok(!wantsOpenCodeSession(providerById('openrouter')!.url));
+    assert.ok(!wantsOpenCodeSession('http://127.0.0.1:8123'));
+    assert.ok(!wantsOpenCodeSession('https://notopencode.ai/v1'));
+    assert.ok(!wantsOpenCodeSession('not a url'));
+  });
+
+  it('sends the task\'s session id and the user agent to OpenCode Go', async () => {
+    const url = providerById('opencode-go')!.url;
+    const session = newChatSession();
+    const seen = await capture(async () => {
+      for (let i = 0; i < 2; i++) await chat({ url, model: 'kimi-k3', apiKey: 'k', llamaExtensions: false, userAgent: 'Kelpie/0.1.5' }, { messages: [{ role: 'user', content: 'hi' }], maxTokens: 4, session });
+    });
+    assert.equal(seen.length, 2);
+    for (const h of seen) {
+      assert.equal(h['x-opencode-session'], session);
+      assert.equal(h['user-agent'], 'Kelpie/0.1.5');
+    }
+  });
+
+  it('gives a call without a session a fresh one on OpenCode, and none elsewhere', async () => {
+    const seen = await capture(async () => {
+      await chat({ url: providerById('opencode-zen')!.url, model: 'm', apiKey: 'k', llamaExtensions: false }, { messages: [{ role: 'user', content: 'hi' }], maxTokens: 1 });
+      await chat({ url: providerById('openrouter')!.url, model: 'm', apiKey: 'k', llamaExtensions: false }, { messages: [{ role: 'user', content: 'hi' }], maxTokens: 1, session: newChatSession() });
+    });
+    assert.match(seen[0]['x-opencode-session'] ?? '', /^ses_/);
+    assert.equal(seen[1]['x-opencode-session'], undefined);
   });
 });
