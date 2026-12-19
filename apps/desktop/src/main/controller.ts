@@ -33,6 +33,7 @@ import { cleanKey, type KeyStore } from './keys.ts';
 import { LOG_PATH, scoped, tailLog } from './log.ts';
 import { Mic, WINDOWS_MIC_SETTINGS } from './mic.ts';
 import { Overlay } from './overlay.ts';
+import { ScreenReaderWatch } from './screen-reader.ts';
 import { Panels } from './panels.ts';
 import { PrefsStore, sanitizePrefsPatch } from './prefs.ts';
 import { KelpieTray, type TrayMode } from './tray.ts';
@@ -176,9 +177,9 @@ export class Controller {
       logPath: LOG_PATH,
       update: this.updater.current,
       storedKeys: this.keys?.names() ?? [],
-      screenReader: app.isAccessibilitySupportEnabled(),
+      screenReader: false,
     };
-    app.on('accessibility-support-changed', (_e, on) => this.setScreenReader(on));
+    new ScreenReaderWatch((on) => this.setScreenReader(on));
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
       entry: () => this.openEntry(),
