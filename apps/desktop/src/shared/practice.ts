@@ -9,6 +9,7 @@
  * On Windows the practice app is Notepad (docs/research/windows-port.md §2.3).
  */
 
+import { t, uiLanguage } from './i18n.ts';
 import { isWindows } from './platform.ts';
 
 /** The practice app's name as shown and said. */
@@ -23,10 +24,11 @@ export const PRACTICE_TASK = isWindows() ? 'Open Notepad, open a new tab and typ
 /** What the user says (after the wake word): short and natural. */
 export const PRACTICE_LINE = `open ${PRACTICE_APP} and type hello from Kelpie`;
 
-/** The line as shown: with the name when always-listening is on ("Kelpie, open TextEdit…"), else on its own. */
+/** The line as shown, in the app's language: with the name when always-listening is on ("Kelpie, open TextEdit…"), else on its own. */
 export function practicePhrase(wakeWord: string | null | undefined): string {
+  const line = t('open {0} and type hello from Kelpie', PRACTICE_APP);
   const name = wakeWord?.trim();
-  return name ? `${name}, ${PRACTICE_LINE}` : PRACTICE_LINE.charAt(0).toUpperCase() + PRACTICE_LINE.slice(1);
+  return name ? `${name}, ${line}` : line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 export type PracticeMatch = 'match' | 'other' | 'empty';
@@ -65,6 +67,8 @@ export function matchPractice(text: string): PracticeMatch {
   const type = TYPE.test(s);
   const open = OPEN.test(s);
   if (textEdit && (open || hello || type)) return 'match';
+  // In another language "open" and "type" are other words; the app's name is enough.
+  if (textEdit && uiLanguage().lang !== 'en') return 'match';
   if (open && type && hello) return 'match';
   return 'other';
 }

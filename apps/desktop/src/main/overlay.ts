@@ -28,6 +28,7 @@ import type { Rect } from '@kelpie/protocol';
 import type { OverlayMsg } from '../shared/ipc.ts';
 import { scoped } from './log.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('overlay');
 const IDLE_HIDE_MS = 2500;
@@ -106,7 +107,7 @@ export class Overlay {
       alwaysOnTop: true,
       enableLargerThanScreen: true,
       roundedCorners: false,
-      title: 'Kelpie Cursor',
+      title: t('Kelpie Cursor'),
     });
     win.setIgnoreMouseEvents(true);
     win.setAlwaysOnTop(true, 'screen-saver', 2);

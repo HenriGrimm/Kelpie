@@ -14,6 +14,7 @@ import './hud.css';
 import type { HudMode, HudStep, HudView } from '../../shared/ipc.ts';
 import { $, announce, h, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
 import { ALERT_SVG, CHECK_SVG, CROSS_SVG, markSvg, PAUSE_SVG } from '../shared/mark.ts';
+import { t, tn } from '../../shared/i18n.ts';
 
 const hud = $('#hud');
 const badge = $('#badge');
@@ -89,10 +90,10 @@ function stepsShown(v: HudView): number {
  * step is being worked out.
  */
 function currentStep(v: HudView): string {
-  if (v.mode === 'confirming') return 'Waiting for your OK';
+  if (v.mode === 'confirming') return t('Waiting for your OK');
   const last = v.steps[v.steps.length - 1];
   if (v.mode === 'acting' && v.headline && v.headline !== last?.text) return v.headline;
-  return 'Working out the next step…';
+  return t('Working out the next step…');
 }
 
 /** Both views are the working card of the same task: the card stays put and only its lines change. */
@@ -119,22 +120,22 @@ function kbd(text: string, label?: string): HTMLElement {
 /** Eyebrow for the taller shape (the pill has none). */
 function eyebrowFor(v: HudView): { text: string; live?: boolean; count?: string } {
   if (isWorking(v)) {
-    if (v.mode === 'confirming') return { text: 'Needs your OK', count: `step ${v.steps.length + 1}` };
-    return { text: 'Working', count: `step ${v.steps.length + 1}` };
+    if (v.mode === 'confirming') return { text: t('Needs your OK'), count: `step ${v.steps.length + 1}` };
+    return { text: t('Working'), count: `step ${v.steps.length + 1}` };
   }
   switch (v.mode) {
     case 'listening':
-      return { text: 'Listening', live: true };
+      return { text: t('Listening'), live: true };
     case 'paused':
-      return { text: 'Paused' };
+      return { text: t('Paused') };
     case 'asking':
-      return { text: 'Kelpie asks' };
+      return { text: t('Kelpie asks') };
     case 'done':
-      return { text: v.ok ? 'Done' : 'Couldn’t finish', count: v.meta || undefined };
+      return { text: v.ok ? t('Done') : t('Couldn’t finish'), count: v.meta || undefined };
     case 'error':
-      return { text: 'Something’s wrong', count: v.meta || undefined };
+      return { text: t('Something’s wrong'), count: v.meta || undefined };
     case 'update':
-      return { text: v.update?.phase === 'ready' ? 'Update ready' : 'Updating' };
+      return { text: v.update?.phase === 'ready' ? t('Update ready') : t('Updating') };
     default:
       return { text: '' };
   }
@@ -151,12 +152,12 @@ function renderHeadline(v: HudView): void {
   if (typeof v.steering === 'string' && (v.mode === 'thinking' || v.mode === 'acting' || v.mode === 'paused')) {
     // Words spoken over a running task: they steer it once said.
     if (v.steering) headline.append(h('span.run', null, `“${v.steering}”`, h('span.caret')));
-    else headline.append(h('span.run.placeholder', null, 'Listening…'));
+    else headline.append(h('span.run.placeholder', null, t('Listening…')));
     return;
   }
   if (isWorking(v)) {
     // The task itself; its steps follow below.
-    headline.textContent = v.request || 'Working on it';
+    headline.textContent = v.request || t('Working on it');
     return;
   }
   switch (v.mode) {
@@ -167,22 +168,22 @@ function renderHeadline(v: HudView): void {
         const head = words.slice(0, -3).join(' ');
         headline.append(h('span.run', null, head ? `${head} ` : '', h('span.tail', null, tail), h('span.caret')));
       } else {
-        headline.append(h('span.run.placeholder', null, v.detail ? 'Say your answer…' : v.conversation ? 'Still listening' : 'Listening…'));
+        headline.append(h('span.run.placeholder', null, v.detail ? t('Say your answer…') : v.conversation ? t('Still listening') : t('Listening…')));
       }
       return;
     }
     case 'transcribing':
-      headline.append(h('span.run.shimmer', null, v.partial || v.request || 'Transcribing…'));
+      headline.append(h('span.run.shimmer', null, v.partial || v.request || t('Transcribing…')));
       return;
     case 'thinking':
-      headline.append(h('span.run.shimmer', null, v.request ? `“${v.request}”` : v.headline || 'Working out what to do…'));
+      headline.append(h('span.run.shimmer', null, v.request ? `“${v.request}”` : v.headline || t('Working out what to do…')));
       return;
     case 'acting':
-      headline.append(h('span.run', null, v.headline || 'Working…'));
+      headline.append(h('span.run', null, v.headline || t('Working…')));
       if (v.steps.length) headline.append(h('span.meta', null, `step ${v.steps.length}`));
       return;
     case 'confirming':
-      headline.append(h('span.flag', null, 'Needs your OK'), h('span.run.dim', null, v.headline));
+      headline.append(h('span.flag', null, t('Needs your OK')), h('span.run.dim', null, v.headline));
       return;
     case 'entry':
       return;
@@ -211,8 +212,8 @@ function renderSub(v: HudView): void {
       return;
     case 'paused':
       if (v.detail) sub.append(`${v.detail}. `);
-      if (v.ambient) sub.append(`Say “${v.wakeWord}, resume” or press `, kbd(v.hotkeys.ptt), '.');
-      else sub.append('Press ', kbd(v.hotkeys.ptt), ' to resume.');
+      if (v.ambient) sub.append(t('Say “{0}, resume” or press ', v.wakeWord), kbd(v.hotkeys.ptt), '.');
+      else sub.append(t('Press '), kbd(v.hotkeys.ptt), t(' to resume.'));
       return;
     case 'error':
       sub.textContent = v.detail;
@@ -228,8 +229,8 @@ function renderSub(v: HudView): void {
 function stopButton(v: HudView): HTMLElement {
   return h(
     'button.btn.ghost.stop',
-    { type: 'button', 'aria-label': `Stop, ${v.hotkeys.stop}`, onclick: () => kelpie.send({ type: 'hud.stop' }) },
-    'Stop',
+    { type: 'button', 'aria-label': t('Stop, {0}', v.hotkeys.stop), onclick: () => kelpie.send({ type: 'hud.stop' }) },
+    t('Stop'),
     kbd(v.hotkeys.stop),
   );
 }
@@ -241,17 +242,17 @@ function renderTrail(v: HudView): void {
     const quiet = !!v.partial;
     trail.append(
       v.conversation && !quiet
-        ? h('span.hint', null, 'say “stop listening” to end')
+        ? h('span.hint', null, t('say “stop listening” to end'))
         : v.ambient
-        ? h('span.hint', { class: quiet ? 'quiet' : '' }, 'pause to send')
-        : h('span.hint', { class: quiet ? 'quiet' : '' }, 'pause or press', kbd(v.hotkeys.ptt), 'to send'),
+        ? h('span.hint', { class: quiet ? 'quiet' : '' }, t('pause to send'))
+        : h('span.hint', { class: quiet ? 'quiet' : '' }, t('pause or press'), kbd(v.hotkeys.ptt), t('to send')),
     );
   } else if (v.mode === 'thinking' || v.mode === 'acting' || v.mode === 'confirming' || v.mode === 'paused' || v.mode === 'transcribing') {
     trail.append(stopButton(v));
   } else if (v.mode === 'update' && v.update?.phase === 'ready') {
     trail.append(
-      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-later' }) }, 'Later'),
-      h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-restart' }) }, 'Restart'),
+      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-later' }) }, t('Later')),
+      h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-restart' }) }, t('Restart')),
     );
   }
 }
@@ -306,13 +307,13 @@ function renderFooter(v: HudView): void {
     const id = v.action.id;
     footer.append(
       h('button.btn.primary.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id }) }, v.action.label),
-      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.close' }) }, 'Dismiss'),
+      h('button.btn.ghost.act', { type: 'button', onclick: () => kelpie.send({ type: 'hud.close' }) }, t('Dismiss')),
     );
   } else if (isWorking(v)) {
     // Taking over only works while Kelpie acts, but the line keeps its place
     // (hidden) the rest of the time so the card doesn't change height.
     const idle = v.mode !== 'acting';
-    footer.append(h('span', { class: idle ? 'idle' : '', 'aria-hidden': idle ? 'true' : null }, 'Move the mouse or type to take over'));
+    footer.append(h('span', { class: idle ? 'idle' : '', 'aria-hidden': idle ? 'true' : null }, t('Move the mouse or type to take over')));
   } else if (v.mode === 'done' && v.steps.length) {
     // A finished task keeps its steps one click away.
     const n = v.steps.length;
@@ -322,25 +323,25 @@ function renderFooter(v: HudView): void {
         expandedKey = v.taskKey;
         if (view) render(view);
       };
-      footer.append(h('button.linkish', { type: 'button', onclick: open }, listed ? 'Show more steps' : n === 1 ? 'Show the step' : `Show ${n} steps`));
+      footer.append(h('button.linkish', { type: 'button', onclick: open }, listed ? t('Show more steps') : n === 1 ? t('Show the step') : t('Show {0} steps', n)));
     } else if (listed < n) {
-      footer.append(h('span', null, `and ${n - listed} earlier`));
+      footer.append(h('span', null, t('and {0} earlier', n - listed)));
     }
   } else if (v.mode === 'entry') {
     footer.append(
-      h('span', null, kbd('↩', 'Return'), 'Run'),
-      h('span', null, kbd('esc', 'Escape'), 'Close'),
-      v.ambient ? h('span', null, `or say “${v.wakeWord}, …”`) : h('span', null, 'or press', kbd(v.hotkeys.ptt), 'to speak'),
+      h('span', null, kbd('↩', t('Return')), t('Run')),
+      h('span', null, kbd('esc', t('Escape')), t('Close')),
+      v.ambient ? h('span', null, t('or say “{0}, …”', v.wakeWord)) : h('span', null, t('or press'), kbd(v.hotkeys.ptt), t('to speak')),
     );
   } else if (v.mode === 'asking') {
     footer.append(
-      h('span', null, kbd('↩', 'Return'), 'Answer'),
-      v.ambient || v.hearing ? h('span', null, 'or just say it') : h('span', null, 'or press', kbd(v.hotkeys.ptt), 'and say it'),
+      h('span', null, kbd('↩', t('Return')), t('Answer')),
+      v.ambient || v.hearing ? h('span', null, t('or just say it')) : h('span', null, t('or press'), kbd(v.hotkeys.ptt), t('and say it')),
     );
   } else if (v.mode === 'update' && v.update) {
     footer.append(
-      h('button.linkish', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-notes' }) }, 'What’s new'),
-      h('span', null, v.update.phase === 'ready' ? 'Or it installs when Kelpie quits' : 'Downloading in the background'),
+      h('button.linkish', { type: 'button', onclick: () => kelpie.send({ type: 'hud.action', id: 'update-notes' }) }, t('What’s new')),
+      h('span', null, v.update.phase === 'ready' ? t('Or it installs when Kelpie quits') : t('Downloading in the background')),
     );
   }
 }
@@ -361,23 +362,23 @@ function renderHideline(v: HudView): void {
 function accessibleSummary(v: HudView): { text: string; assertive: boolean } {
   switch (v.mode) {
     case 'listening':
-      return { text: 'Listening.', assertive: false };
+      return { text: t('Listening.'), assertive: false };
     case 'thinking':
-      return { text: 'Thinking.', assertive: false };
+      return { text: t('Thinking.'), assertive: false };
     case 'acting':
       return { text: v.headline, assertive: false };
     case 'confirming':
-      return { text: `Kelpie needs your OK: ${v.headline}. Approve with ${v.hotkeys.approve}.`, assertive: true };
+      return { text: t('Kelpie needs your OK: {0}. Approve with {1}.', v.headline, v.hotkeys.approve), assertive: true };
     case 'paused':
-      return { text: v.ambient ? `Paused. Say “${v.wakeWord}, resume” or press ${v.hotkeys.ptt}.` : `Paused. Press ${v.hotkeys.ptt} to resume.`, assertive: true };
+      return { text: v.ambient ? t('Paused. Say “{0}, resume” or press {1}.', v.wakeWord, v.hotkeys.ptt) : t('Paused. Press {0} to resume.', v.hotkeys.ptt), assertive: true };
     case 'asking':
-      return { text: `Kelpie asks: ${v.headline}`, assertive: true };
+      return { text: t('Kelpie asks: {0}', v.headline), assertive: true };
     case 'done':
-      return { text: `${v.ok ? 'Done' : 'Couldn’t finish'}: ${v.headline}`, assertive: false };
+      return { text: `${v.ok ? t('Done') : t('Couldn’t finish')}: ${v.headline}`, assertive: false };
     case 'error':
       return { text: `${v.headline}. ${v.detail}`, assertive: true };
     case 'update':
-      return { text: v.update?.phase === 'ready' ? `${v.headline}. Restart now, or it installs when Kelpie quits.` : v.headline, assertive: false };
+      return { text: v.update?.phase === 'ready' ? t('{0}. Restart now, or it installs when Kelpie quits.', v.headline) : v.headline, assertive: false };
     default:
       return { text: '', assertive: false };
   }
@@ -424,8 +425,8 @@ function render(next: HudView): void {
   if (next.mode === 'listening' || next.mode === 'transcribing') fitTail();
 
   if (next.mode === 'entry' || next.mode === 'asking') {
-    entry.placeholder = next.mode === 'entry' ? 'What should Kelpie do?' : 'Type your answer…';
-    $('#entryLabel').textContent = next.mode === 'entry' ? 'Task for Kelpie' : `Answer: ${next.headline}`;
+    entry.placeholder = next.mode === 'entry' ? t('What should Kelpie do?') : t('Type your answer…');
+    $('#entryLabel').textContent = next.mode === 'entry' ? t('Task for Kelpie') : t('Answer: {0}', next.headline);
     if (modeChanged) {
       entry.value = '';
       window.setTimeout(() => entry.focus(), 30);

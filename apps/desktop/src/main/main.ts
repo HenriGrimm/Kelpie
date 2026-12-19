@@ -25,6 +25,7 @@ import { CoreHost } from './core-host.ts';
 import { cleanKey, KeyStore, listModels } from './keys.ts';
 import type { CoreLink } from './core-link.ts';
 import { refreshDriverAfterUpdate } from './driver-refresh.ts';
+import { applyLanguage, installLanguageIpc, systemLanguages } from './language.ts';
 import { LOG_DIR, scoped, setLogEcho } from './log.ts';
 import { Mic } from './mic.ts';
 import { MockCore } from './mock-core.ts';
@@ -58,14 +59,6 @@ process.on('unhandledRejection', (reason) => log.error('unhandled rejection', re
 let controller: Controller | null = null;
 let quitting = false;
 
-function systemLanguages(): string {
-  try {
-    return app.getPreferredSystemLanguages().join(',');
-  } catch {
-    return app.getLocale();
-  }
-}
-
 function buildLink(keys: KeyStore): CoreLink {
   if (mock) {
     log.info('using the mock core');
@@ -77,7 +70,7 @@ function buildLink(keys: KeyStore): CoreLink {
   return new CoreHost({
     entry: CORE_ENTRY,
     // The system's preferred languages, so Settings › Voice › Language "Automatic" follows them.
-    env: { KELPIE_VOICE_CHILD: VOICE_CHILD, KELPIE_APP_VERSION: app.getVersion(), KELPIE_LOCALES: systemLanguages() },
+    env: { KELPIE_VOICE_CHILD: VOICE_CHILD, KELPIE_APP_VERSION: app.getVersion(), KELPIE_LOCALES: systemLanguages().join(',') },
     init: (): Extract<CoreCommand, { type: 'init' }> => ({
       type: 'init',
       dataDir: app.getPath('userData'),
@@ -161,6 +154,8 @@ async function main(): Promise<void> {
   Mic.installPermissionHandlers();
 
   const prefs = new PrefsStore(app.getPath('userData'));
+  installLanguageIpc();
+  applyLanguage(prefs.lastSettings?.language);
   const keys = new KeyStore(app.getPath('userData'), {
     available: () => safeStorage.isEncryptionAvailable(),
     encrypt: (plain) => safeStorage.encryptString(plain),
