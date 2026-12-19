@@ -12,6 +12,7 @@ import path from 'node:path';
 import { validKeyRef } from '@kelpie/protocol';
 
 import { scoped } from './log.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('keys');
 
@@ -120,14 +121,14 @@ export class KeyStore {
  * words. Only ever called when the user asks, for the address they entered.
  */
 export async function listModels(url: string, apiKey: string | undefined, modelsUrl: string, timeoutMs = 15_000): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> {
-  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Enter a full address starting with http:// or https://' };
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: t('Enter a full address starting with http:// or https://') };
   try {
     const res = await fetch(modelsUrl, {
       headers: { accept: 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, error: apiKey ? 'The provider didn’t accept this key.' : 'This provider needs an API key.' };
-    if (!res.ok) return { ok: false, error: `The provider answered ${res.status}. You can still type a model name.` };
+    if (res.status === 401 || res.status === 403) return { ok: false, error: apiKey ? t('The provider didn’t accept this key.') : t('This provider needs an API key.') };
+    if (!res.ok) return { ok: false, error: t('The provider answered {0}. You can still type a model name.', res.status) };
     const body = (await res.json()) as unknown;
     const rows = Array.isArray(body) ? body : Array.isArray((body as { data?: unknown })?.data) ? (body as { data: unknown[] }).data : Array.isArray((body as { models?: unknown })?.models) ? (body as { models: unknown[] }).models : [];
     const ids = new Set<string>();
@@ -136,10 +137,10 @@ export async function listModels(url: string, apiKey: string | undefined, models
       // Gemini lists "models/gemini-…"; its chat API takes the bare name.
       if (id && id.length <= 200) ids.add(id.replace(/^models\//, ''));
     }
-    if (ids.size === 0) return { ok: false, error: 'The provider listed no models. You can still type a model name.' };
+    if (ids.size === 0) return { ok: false, error: t('The provider listed no models. You can still type a model name.') };
     return { ok: true, models: [...ids].sort((a, b) => a.localeCompare(b)).slice(0, 2000) };
   } catch (error) {
     const e = error as Error;
-    return { ok: false, error: e.name === 'TimeoutError' ? 'The provider didn’t answer in time.' : `Couldn’t reach the provider (${e.message}).` };
+    return { ok: false, error: e.name === 'TimeoutError' ? t('The provider didn’t answer in time.') : t('Couldn’t reach the provider ({0}).', e.message) };
   }
 }

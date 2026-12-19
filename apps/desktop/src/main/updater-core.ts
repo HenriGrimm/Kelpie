@@ -9,6 +9,7 @@
  */
 
 import type { UpdateStatus, UpdateUnsupportedReason } from '../shared/ipc.ts';
+import { t } from '../shared/i18n.ts';
 
 /** Where releases come from. The only host update checks talk to is github.com (plus its release download hosts). */
 export const UPDATE_REPO = { owner: 'HenriGrimm', repo: 'Kelpie' } as const;
@@ -297,33 +298,33 @@ export function friendlyUpdateError(raw: unknown, platform: string = process.pla
   const code = String((raw as { code?: unknown })?.code ?? '');
   const has = (re: RegExp) => re.test(text) || re.test(code);
   if (has(/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_CONNECTION|ERR_TIMED_OUT|ERR_PROXY/i)) {
-    return 'Couldn’t reach GitHub. Check the internet connection and try again.';
+    return t('Couldn’t reach GitHub. Check the internet connection and try again.');
   }
-  if (has(/ERR_UPDATER_NO_PUBLISHED_VERSIONS|ERR_UPDATER_LATEST_VERSION_NOT_FOUND/)) return 'No Kelpie release is published on GitHub yet.';
-  if (has(/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|latest(-mac)?\.yml/)) return `The newest release has no ${windows ? 'Windows' : 'Mac'} update files yet. Try again later.`;
-  if (has(/ERR_UPDATER_ZIP_FILE_NOT_FOUND|ERR_UPDATER_NO_FILES_PROVIDED/)) return `The newest release has no ${windows ? 'Windows' : 'Mac'} download yet. Try again later.`;
-  if (has(/sha512 checksum mismatch|checksum mismatch|ERR_CHECKSUM_MISMATCH/i)) return 'The download was damaged on the way. Kelpie will try again later.';
-  if (has(/code ?signature|did not pass validation|designated requirement|SQRLCodeSignatureErrorDomain/i)) return 'macOS refused the update because it isn’t signed by Kelpie’s developer. It wasn’t installed.';
+  if (has(/ERR_UPDATER_NO_PUBLISHED_VERSIONS|ERR_UPDATER_LATEST_VERSION_NOT_FOUND/)) return t('No Kelpie release is published on GitHub yet.');
+  if (has(/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|latest(-mac)?\.yml/)) return t('The newest release has no {0} update files yet. Try again later.', windows ? 'Windows' : 'Mac');
+  if (has(/ERR_UPDATER_ZIP_FILE_NOT_FOUND|ERR_UPDATER_NO_FILES_PROVIDED/)) return t('The newest release has no {0} download yet. Try again later.', windows ? 'Windows' : 'Mac');
+  if (has(/sha512 checksum mismatch|checksum mismatch|ERR_CHECKSUM_MISMATCH/i)) return t('The download was damaged on the way. Kelpie will try again later.');
+  if (has(/code ?signature|did not pass validation|designated requirement|SQRLCodeSignatureErrorDomain/i)) return t('macOS refused the update because it isn’t signed by Kelpie’s developer. It wasn’t installed.');
   if (has(/read-only|ShipIt|could not be moved|Permission denied|EACCES|EPERM/i)) {
-    return windows ? 'Kelpie couldn’t run the update installer. Download the newest installer from GitHub and run it.' : 'Kelpie couldn’t replace itself. Move Kelpie to the Applications folder and try again.';
+    return windows ? t('Kelpie couldn’t run the update installer. Download the newest installer from GitHub and run it.') : t('Kelpie couldn’t replace itself. Move Kelpie to the Applications folder and try again.');
   }
-  if (has(/rate limit|\b403\b|\b429\b/i)) return 'GitHub is limiting requests right now. Kelpie will try again later.';
-  if (has(/\b5\d\d\b/)) return 'GitHub had a problem answering. Kelpie will try again later.';
-  if (has(/ENOSPC/)) return 'There isn’t enough disk space to download the update.';
+  if (has(/rate limit|\b403\b|\b429\b/i)) return t('GitHub is limiting requests right now. Kelpie will try again later.');
+  if (has(/\b5\d\d\b/)) return t('GitHub had a problem answering. Kelpie will try again later.');
+  if (has(/ENOSPC/)) return t('There isn’t enough disk space to download the update.');
   const first = text.split('\n')[0]!.replace(/^Error:\s*/, '').trim();
-  return first ? `The update failed: ${first.length > 160 ? `${first.slice(0, 159)}…` : first}` : 'The update failed for an unknown reason. The log has details.';
+  return first ? t('The update failed: {0}', first.length > 160 ? `${first.slice(0, 159)}…` : first) : t('The update failed for an unknown reason. The log has details.');
 }
 
 export function unsupportedReasonText(reason: UpdateUnsupportedReason, platform: string = process.platform): string {
   switch (reason) {
     case 'dev':
-      return 'Development builds don’t update themselves.';
+      return t('Development builds don’t update themselves.');
     case 'unsigned':
-      return 'This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself. Download a release from GitHub.';
+      return t('This build isn’t signed with Kelpie’s Developer ID, so it can’t update itself. Download a release from GitHub.');
     case 'not-installed':
-      return platform === 'win32' ? 'This copy wasn’t installed with the Kelpie installer, so it can’t update itself. Install Kelpie with Kelpie-Setup to get updates.' : 'Move Kelpie to the Applications folder to get updates.';
+      return platform === 'win32' ? t('This copy wasn’t installed with the Kelpie installer, so it can’t update itself. Install Kelpie with Kelpie-Setup to get updates.') : t('Move Kelpie to the Applications folder to get updates.');
     case 'platform':
-      return 'Updates are only available on macOS and Windows.';
+      return t('Updates are only available on macOS and Windows.');
   }
 }
 

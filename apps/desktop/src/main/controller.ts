@@ -40,6 +40,8 @@ import { KelpieTray, type TrayMode } from './tray.ts';
 import { Updater, type ManualResult } from './updater.ts';
 import { PROMPT_VISIBLE_MS, notesExcerpt, nextUpdateStep, restartRequest, runningFromTemporaryCopy, unsupportedReasonText } from './updater-core.ts';
 import { push } from './windows.ts';
+import { applyLanguage } from './language.ts';
+import { t, tn } from '../shared/i18n.ts';
 
 const log = scoped('app');
 const coreLog = scoped('core-log');
@@ -156,7 +158,7 @@ export class Controller {
           this.scheduleUpdateStep(0);
         },
         onManualResult: (result) => this.onManualUpdateResult(result),
-        onInstallFailed: (message) => this.toast('error', 'Kelpie couldn’t install the update', message, { id: 'update-check', label: 'Try Again' }),
+        onInstallFailed: (message) => this.toast('error', t('Kelpie couldn’t install the update'), message, { id: 'update-check', label: t('Try Again') }),
       },
     });
     this.state = {
@@ -390,19 +392,19 @@ export class Controller {
     this.schedulePushState();
     this.syncListening();
     if (status.state === 'restarting' && prev !== 'restarting') {
-      this.abandonTask('Kelpie’s engine stopped while working. Restarting it…');
+      this.abandonTask(t('Kelpie’s engine stopped while working. Restarting it…'));
     } else if (status.state === 'failed') {
       this.render({
         ...this.blankView('error'),
-        headline: 'Kelpie’s engine keeps crashing',
-        detail: status.detail ?? 'Open the logs for details.',
-        action: { id: 'restart-core', label: 'Restart Engine' },
+        headline: t('Kelpie’s engine keeps crashing'),
+        detail: status.detail ?? t('Open the logs for details.'),
+        action: { id: 'restart-core', label: t('Restart Engine') },
       });
       this.scheduleHide(9000);
     } else if (status.state === 'missing' && !this.snapshot) {
       this.render({
         ...this.blankView('error'),
-        headline: 'Kelpie’s engine isn’t built yet',
+        headline: t('Kelpie’s engine isn’t built yet'),
         detail: status.detail ?? '',
       });
       this.scheduleHide(6000);
@@ -426,7 +428,7 @@ export class Controller {
     this.asking = null;
     if (this.task || this.view.mode !== 'hidden') {
       this.task = null;
-      this.render({ ...this.blankView('error'), headline: 'Kelpie hit a snag', detail: message, taskKey: this.view.taskKey });
+      this.render({ ...this.blankView('error'), headline: t('Kelpie hit a snag'), detail: message, taskKey: this.view.taskKey });
       this.scheduleHide(FAIL_HIDE_MS);
     }
   }
@@ -517,7 +519,7 @@ export class Controller {
         this.card.show(event.confirm, this.hotkeyLabels());
         this.hotkeys.set('approve', this.state.settings.approveHotkey, () => this.approveFromHotkey());
         this.ensureTask(event.confirm.taskId);
-        this.render({ mode: 'confirming', headline: event.confirm.title, detail: 'Waiting for your OK' });
+        this.render({ mode: 'confirming', headline: event.confirm.title, detail: t('Waiting for your OK') });
         this.schedulePushState();
         return;
       case 'confirm.closed':
@@ -574,6 +576,7 @@ export class Controller {
     this.state.settings = { ...DEFAULT_SETTINGS, ...settings };
     this.settingsKnown = true;
     this.prefs.rememberSettings(this.state.settings);
+    applyLanguage(this.state.settings.language);
     this.syncOverlay();
     if (prev.approveHotkey !== this.state.settings.approveHotkey && this.card.request) {
       this.hotkeys.set('approve', this.state.settings.approveHotkey, () => this.approveFromHotkey());
@@ -639,10 +642,10 @@ export class Controller {
         this.render({ mode: 'acting', headline: detail ?? this.view.headline ?? '', detail: '' });
         break;
       case 'confirming':
-        this.render({ mode: 'confirming', headline: detail ?? this.view.headline, detail: 'Waiting for your OK' });
+        this.render({ mode: 'confirming', headline: detail ?? this.view.headline, detail: t('Waiting for your OK') });
         break;
       case 'paused':
-        this.render({ mode: 'paused', headline: 'You took over', detail: detail ?? '' });
+        this.render({ mode: 'paused', headline: t('You took over'), detail: detail ?? '' });
         this.applyHotkeys();
         break;
       case 'done':
@@ -650,7 +653,7 @@ export class Controller {
       case 'stopped':
         // task.done carries the summary; if it never comes, close out ourselves.
         setTimeout(() => {
-          if (this.task?.id === taskId) this.onDone(taskId, phase === 'done', phase === 'stopped' ? 'Stopped.' : phase === 'failed' ? 'That didn’t work.' : 'Done.', task.steps.length, Date.now() - task.startedAt);
+          if (this.task?.id === taskId) this.onDone(taskId, phase === 'done', phase === 'stopped' ? t('Stopped.') : phase === 'failed' ? t('That didn’t work.') : t('Done.'), task.steps.length, Date.now() - task.startedAt);
         }, 600);
         break;
       default:
@@ -688,11 +691,11 @@ export class Controller {
     this.task = null;
     this.asking = null;
     this.overlay.clear();
-    const meta = [steps > 0 ? `${steps} step${steps === 1 ? '' : 's'}` : '', elapsedMs > 0 ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ');
+    const meta = [steps > 0 ? tn(steps, '{0} step', '{0} steps') : '', elapsedMs > 0 ? formatDuration(elapsedMs) : ''].filter(Boolean).join(' · ');
     // It failed and Kelpie is missing a permission or its screen helper: say that, with the fix, until it's dealt with.
     const blocked = ok ? null : blockingProblem(this.state);
     if (blocked) {
-      this.render({ ...this.blankView('error'), headline: blocked.title, detail: blocked.detail, meta: steps > 0 ? `stopped after step ${steps}` : 'stopped before the first step', action: { id: 'open-permissions', label: 'Fix in Settings' }, taskKey: this.view.taskKey });
+      this.render({ ...this.blankView('error'), headline: blocked.title, detail: blocked.detail, meta: steps > 0 ? t('stopped after step {0}', steps) : t('stopped before the first step'), action: { id: 'open-permissions', label: t('Fix in Settings') }, taskKey: this.view.taskKey });
       this.applyHotkeys();
       this.schedulePushState();
       return;
@@ -717,7 +720,7 @@ export class Controller {
     this.card.close(confirmId, approved, reason);
     if (!this.card.request) this.hotkeys.clear('approve');
     if (this.view.mode === 'confirming') {
-      this.render({ mode: 'acting', headline: approved ? 'Going ahead' : 'Cancelled', detail: '' });
+      this.render({ mode: 'acting', headline: approved ? t('Going ahead') : t('Cancelled'), detail: '' });
     }
     this.schedulePushState();
   }
@@ -802,7 +805,7 @@ export class Controller {
   pttDown(): void {
     if (this.task?.phase === 'paused') {
       this.send({ type: 'task.resume' });
-      this.render({ mode: 'acting', headline: 'Picking up where I left off', detail: '' });
+      this.render({ mode: 'acting', headline: t('Picking up where I left off'), detail: '' });
       return;
     }
     if (this.voice.mode !== 'off') {
@@ -811,7 +814,7 @@ export class Controller {
     }
     const access = Mic.access();
     if (access === 'denied' || access === 'restricted') {
-      this.micFailed('Kelpie isn’t allowed to use the microphone.', 'NotAllowedError');
+      this.micFailed(t('Kelpie isn’t allowed to use the microphone.'), 'NotAllowedError');
       return;
     }
     if (this.view.mode === 'entry') this.closeEntry();
@@ -883,9 +886,9 @@ export class Controller {
     this.state.microphone = Mic.access();
     this.render({
       ...this.blankView('error'),
-      headline: denied ? 'Kelpie can’t hear you' : 'The microphone didn’t start',
+      headline: denied ? t('Kelpie can’t hear you') : t('The microphone didn’t start'),
       detail: denied ? micDeniedHint() + formatCombo(this.state.prefs.entryHotkey) + '.' : message,
-      ...(denied ? { action: { id: 'open-mic-settings' as const, label: 'Open Microphone Settings' } } : {}),
+      ...(denied ? { action: { id: 'open-mic-settings' as const, label: t('Open Microphone Settings') } } : {}),
       taskKey: this.view.taskKey,
     }, true);
     this.scheduleHide(7000);
@@ -916,7 +919,7 @@ export class Controller {
       this.hideHud();
       return;
     }
-    this.render({ detail: 'Stopping…' });
+    this.render({ detail: t('Stopping…') });
     const taskId = this.task!.id;
     this.clearStopTimer();
     this.stopTimer = setTimeout(() => {
@@ -924,7 +927,7 @@ export class Controller {
       const task = this.task;
       if (task?.id !== taskId) return;
       log.warn(`core did not confirm the stop in ${STOP_CONFIRM_MS} ms; closing the task`);
-      this.onDone(taskId, false, 'Stopped.', task.steps.length, Date.now() - task.startedAt);
+      this.onDone(taskId, false, t('Stopped.'), task.steps.length, Date.now() - task.startedAt);
       this.closedTask = taskId;
     }, STOP_CONFIRM_MS);
   }
@@ -957,7 +960,7 @@ export class Controller {
     const mode: HudMode =
       task.phase === 'paused' ? 'paused' : task.phase === 'confirming' ? 'confirming' : task.phase === 'listening' || task.phase === 'transcribing' ? task.phase : task.steps.length ? 'acting' : 'thinking';
     const last = task.steps[task.steps.length - 1];
-    this.render({ ...this.blankView(mode), request: task.request, steps: task.steps, headline: mode === 'paused' ? 'You took over' : (last?.text ?? ''), taskKey: `${task.id}:${this.taskSeq}` }, true);
+    this.render({ ...this.blankView(mode), request: task.request, steps: task.steps, headline: mode === 'paused' ? t('You took over') : (last?.text ?? ''), taskKey: `${task.id}:${this.taskSeq}` }, true);
   }
 
   private submitTask(text: string): void {
@@ -1212,11 +1215,11 @@ export class Controller {
     if (!this.keys || !validKeyRef(ref)) return;
     const key = raw === null ? null : cleanKey(raw);
     if (raw !== null && !key) {
-      this.toast('error', 'That doesn’t look like an API key', 'Paste the whole key, without spaces.');
+      this.toast('error', t('That doesn’t look like an API key'), t('Paste the whole key, without spaces.'));
       return;
     }
     if (!this.keys.set(ref, key)) {
-      this.toast('error', 'Kelpie couldn’t store the key', process.platform === 'darwin' ? 'Kelpie keeps API keys encrypted with your Keychain, and it isn’t available.' : 'Kelpie keeps API keys encrypted for your Windows account, and that isn’t available.');
+      this.toast('error', t('Kelpie couldn’t store the key'), process.platform === 'darwin' ? t('Kelpie keeps API keys encrypted with your Keychain, and it isn’t available.') : t('Kelpie keeps API keys encrypted for your Windows account, and that isn’t available.'));
       return;
     }
     log.info(key ? `stored API key ${ref}` : `removed API key ${ref}`);
@@ -1329,8 +1332,8 @@ export class Controller {
     const notes = notesExcerpt(this.state.update.notes);
     this.render({
       ...this.blankView('update'),
-      headline: phase === 'ready' ? `Kelpie ${version} is ready to install` : `Downloading Kelpie ${version}…`,
-      detail: phase === 'ready' ? 'Restart Kelpie now, or it installs the next time Kelpie quits.' : 'Kelpie will offer to restart when it’s ready. Keep working meanwhile.',
+      headline: phase === 'ready' ? t('Kelpie {0} is ready to install', version) : t('Downloading Kelpie {0}…', version),
+      detail: phase === 'ready' ? t('Restart Kelpie now, or it installs the next time Kelpie quits.') : t('Kelpie will offer to restart when it’s ready. Keep working meanwhile.'),
       update: { version, phase, notes },
       taskKey: `update:${phase}:${version}`,
     }, true);
@@ -1347,7 +1350,7 @@ export class Controller {
   private onManualUpdateResult(result: ManualResult): void {
     switch (result.kind) {
       case 'up-to-date':
-        this.toast('done', `Kelpie ${this.state.version} is up to date`, '');
+        this.toast('done', t('Kelpie {0} is up to date', this.state.version), '');
         return;
       case 'downloading':
         if (!this.busy() && ['hidden', 'done', 'error', 'update'].includes(this.view.mode)) this.showUpdate('downloading', result.version);
@@ -1358,10 +1361,10 @@ export class Controller {
         this.scheduleUpdateStep(0);
         return;
       case 'failed':
-        this.toast('error', 'Couldn’t check for updates', result.message, { id: 'update-check', label: 'Try Again' });
+        this.toast('error', t('Couldn’t check for updates'), result.message, { id: 'update-check', label: t('Try Again') });
         return;
       case 'unsupported':
-        this.toast('error', 'Kelpie can’t update itself here', this.state.update.unsupported ? unsupportedReasonText(this.state.update.unsupported) : result.message);
+        this.toast('error', t('Kelpie can’t update itself here'), this.state.update.unsupported ? unsupportedReasonText(this.state.update.unsupported) : result.message);
         return;
     }
   }
@@ -1374,9 +1377,9 @@ export class Controller {
     log.warn(`driver setup refused: running from ${process.execPath}`);
     const r = await dialog.showMessageBox({
       type: 'warning',
-      message: 'Move Kelpie to Applications first',
-      detail: 'Kelpie is running from its disk image or a temporary copy. KelpieDriver set up from here stops working once that goes away, and macOS won’t let you turn its permissions on. Kelpie moves itself to Applications and opens again.',
-      buttons: ['Move to Applications', 'Cancel'],
+      message: t('Move Kelpie to Applications first'),
+      detail: t('Kelpie is running from its disk image or a temporary copy. KelpieDriver set up from here stops working once that goes away, and macOS won’t let you turn its permissions on. Kelpie moves itself to Applications and opens again.'),
+      buttons: [t('Move to Applications'), t('Cancel')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -1385,7 +1388,7 @@ export class Controller {
       app.moveToApplicationsFolder();
     } catch (error) {
       log.warn(`moveToApplicationsFolder: ${(error as Error).message}`);
-      dialog.showErrorBox('Couldn’t move Kelpie', 'Drag Kelpie into your Applications folder, open it from there, and run setup again.');
+      dialog.showErrorBox(t('Couldn’t move Kelpie'), t('Drag Kelpie into your Applications folder, open it from there, and run setup again.'));
     }
   }
 
@@ -1429,8 +1432,8 @@ export class Controller {
     this.render({
       ...this.blankView('done'),
       ok: true,
-      headline: hk.wake ? `You’re all set. Say “${hk.wake}, …” whenever you need something.` : `You’re all set. Press ${hk.ptt} and say what you want.`,
-      meta: `Or press ${hk.entry} to type`,
+      headline: hk.wake ? t('You’re all set. Say “{0}, …” whenever you need something.', hk.wake) : t('You’re all set. Press {0} and say what you want.', hk.ptt),
+      meta: t('Or press {0} to type', hk.entry),
       taskKey: `welcome:${Date.now()}`,
       hideAt: Date.now() + 4500,
     });
@@ -1439,19 +1442,19 @@ export class Controller {
 
   private about(): void {
     app.setAboutPanelOptions({
-      applicationName: 'Kelpie',
+      applicationName: t('Kelpie'),
       applicationVersion: app.getVersion(),
-      version: this.link.mock ? 'demo mode' : '',
-      copyright: 'Local, open-source, voice-driven desktop agent.',
+      version: this.link.mock ? t('demo mode') : '',
+      copyright: t('Local, open-source, voice-driven desktop agent.'),
       credits: [
-        `Everything runs on ${thisComputer()}. No account, no telemetry.`,
+        t('Everything runs on {0}. No account, no telemetry.', thisComputer()),
         '',
-        'Kelpie is licensed under the Apache License 2.0.',
+        t('Kelpie is licensed under the Apache License 2.0.'),
         '',
-        'Speech recognition: NVIDIA Parakeet TDT 0.6B v2 (and 110M), CC-BY-4.0, via sherpa-onnx.',
-        'Voice match: NVIDIA TitaNet small, Apache-2.0, via sherpa-onnx.',
-        'Language models: Qwen, Apache-2.0.',
-        'Inference: llama.cpp, MIT. Speech runtime: sherpa-onnx, Apache-2.0.',
+        t('Speech recognition: NVIDIA Parakeet TDT 0.6B v2 and v3 (and 110M), CC-BY-4.0; Dolphin small (DataoceanAI) and Qwen3-ASR 0.6B, Apache-2.0; via sherpa-onnx.'),
+        t('Voice match: NVIDIA TitaNet small, Apache-2.0, via sherpa-onnx.'),
+        t('Language models: Qwen, Apache-2.0.'),
+        t('Inference: llama.cpp, MIT. Speech runtime: sherpa-onnx, Apache-2.0.'),
       ].join('\n'),
     });
     app.focus({ steal: true });
@@ -1501,18 +1504,18 @@ export class Controller {
   }
 
   debugPermissionError(): void {
-    this.render({ ...this.blankView('error'), headline: 'Screen Recording is off', detail: 'Kelpie can’t see the window it’s working in.', meta: 'stopped before the first step', action: { id: 'open-permissions', label: 'Fix in Settings' } });
+    this.render({ ...this.blankView('error'), headline: t('Screen Recording is off'), detail: t('Kelpie can’t see the window it’s working in.'), meta: t('stopped before the first step'), action: { id: 'open-permissions', label: t('Fix in Settings') } });
   }
 
   debugError(headline: string, detail: string): void {
-    this.render({ ...this.blankView('error'), headline, detail, action: { id: 'restart-core', label: 'Restart Engine' } });
+    this.render({ ...this.blankView('error'), headline, detail, action: { id: 'restart-core', label: t('Restart Engine') } });
   }
 }
 
 function micDeniedHint(): string {
   return process.platform === 'win32'
-    ? 'Turn on “Let desktop apps access your microphone” in Settings › Privacy & security › Microphone, or type with '
-    : 'Allow Kelpie in System Settings › Privacy & Security › Microphone, or type with ';
+    ? t('Turn on “Let desktop apps access your microphone” in Settings › Privacy & security › Microphone, or type with ')
+    : t('Allow Kelpie in System Settings › Privacy & Security › Microphone, or type with ');
 }
 
 function safeLoginItem(): boolean {

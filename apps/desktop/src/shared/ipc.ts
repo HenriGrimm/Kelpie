@@ -20,12 +20,15 @@ import type {
   TierId,
 } from '@kelpie/protocol';
 
+import { m, type UiLanguage } from './i18n.ts';
 import type { PracticeView } from './practice.ts';
 import { isWindows } from './platform.ts';
 
 export const CH_PUSH = 'kelpie:push';
 export const CH_SEND = 'kelpie:send';
 export const CH_INVOKE = 'kelpie:invoke';
+/** Sync, at preload time: the app's language and its catalog (UiLanguage). */
+export const CH_LANGUAGE = 'kelpie:language';
 
 export type WindowRole = 'hud' | 'overlay' | 'confirm' | 'onboarding' | 'settings' | 'mic' | 'sandbox';
 
@@ -216,7 +219,9 @@ export type Push =
   | { kind: 'practice'; view: PracticeView }
   | { kind: 'onboarding-step'; step: number }
   | { kind: 'settings-section'; section: string }
-  | { kind: 'snapshot'; on: boolean };
+  | { kind: 'snapshot'; on: boolean }
+  /** The app's language changed (Settings › Voice › Language). */
+  | { kind: 'language'; language: UiLanguage };
 
 export type PrivacyPane = 'accessibility' | 'screenRecording' | 'microphone' | 'inputMonitoring' | 'automation';
 
@@ -293,6 +298,8 @@ export interface KelpieBridge {
   invoke<R extends UiRequest>(req: R): Promise<UiResponse<R>>;
   on(listener: (push: Push) => void): () => void;
   platform: string;
+  /** The app's language when the window opened; later changes come as a 'language' push. */
+  language: UiLanguage;
 }
 
 // ── Tier facts (PLAN §3) ────────────────────────────────────────────────────
@@ -317,46 +324,46 @@ const MAC_TIERS: Record<TierId, TierFacts> = {
   compact: {
     id: 'compact',
     name: 'Compact',
-    ram: '16–24 GB',
-    budget: '≈ 10 GB (16–18 GB) · ≈ 19 GB (24 GB)',
-    pilot: 'Qwen4 35B-A3B at Q3 on 24 GB; Qwen3.5 9B on 16–18 GB',
-    grounder: 'The pilot',
+    ram: m('16–24 GB'),
+    budget: m('≈ 10 GB (16–18 GB) · ≈ 19 GB (24 GB)'),
+    pilot: m('Qwen4 35B-A3B at Q3 on 24 GB; Qwen3.5 9B on 16–18 GB'),
+    grounder: m('The pilot'),
     context: '16k',
-    download: '≈ 6.5–29 GB',
-    targets: 'about 2 s per step',
+    download: m('≈ 6.5–29 GB'),
+    targets: m('about 2 s per step'),
   },
   standard: {
     id: 'standard',
     name: 'Standard',
-    ram: '32–48 GB',
-    budget: '≈ 25–26 GB',
-    pilot: 'Qwen4 35B-A3B at Q4',
-    grounder: 'Dedicated 4B grounder, on demand',
+    ram: m('32–48 GB'),
+    budget: m('≈ 25–26 GB'),
+    pilot: m('Qwen4 35B-A3B at Q4'),
+    grounder: m('Dedicated 4B grounder, on demand'),
     context: '32k',
-    download: '≈ 36 GB',
-    targets: 'about 1.5 s per step',
+    download: m('≈ 36 GB'),
+    targets: m('about 1.5 s per step'),
   },
   pro: {
     id: 'pro',
     name: 'Pro',
-    ram: '64 GB',
-    budget: '≈ 26 GB',
-    pilot: 'Qwen4 35B-A3B at Q4',
-    grounder: 'The pilot, or an 8B grounder',
+    ram: m('64 GB'),
+    budget: m('≈ 26 GB'),
+    pilot: m('Qwen4 35B-A3B at Q4'),
+    grounder: m('The pilot, or an 8B grounder'),
     context: '64k',
-    download: '≈ 36 GB',
-    targets: 'about 1 s per step',
+    download: m('≈ 36 GB'),
+    targets: m('about 1 s per step'),
   },
   max: {
     id: 'max',
     name: 'Max',
-    ram: '96 GB and up',
-    budget: '≈ 32 GB',
-    pilot: 'Qwen4 35B-A3B at Q6',
-    grounder: '8–9B grounder at Q8',
+    ram: m('96 GB and up'),
+    budget: m('≈ 32 GB'),
+    pilot: m('Qwen4 35B-A3B at Q6'),
+    grounder: m('8–9B grounder at Q8'),
     context: '128k',
-    download: '≈ 53 GB',
-    targets: 'under 1 s per step',
+    download: m('≈ 53 GB'),
+    targets: m('under 1 s per step'),
   },
 };
 
@@ -367,33 +374,33 @@ const MAC_TIERS: Record<TierId, TierFacts> = {
 const WIN_TIERS: Record<TierId, TierFacts> = {
   compact: {
     ...MAC_TIERS.compact,
-    ram: '8 GB graphics, 16 GB RAM',
-    pilot: 'Qwen3.5-9B vision model, fully on the graphics card',
+    ram: m('8 GB graphics, 16 GB RAM'),
+    pilot: m('Qwen3.5-9B vision model, fully on the graphics card'),
   },
   standard: {
     ...MAC_TIERS.standard,
-    ram: '6 GB graphics, 24 GB RAM',
-    budget: 'graphics memory, then RAM',
-    pilot: 'Qwen4 35B-A3B, on the graphics card or split with RAM',
-    grounder: 'The pilot',
-    download: '≈ 30–37 GB',
-    targets: 'about 2 s per step',
+    ram: m('6 GB graphics, 24 GB RAM'),
+    budget: m('graphics memory, then RAM'),
+    pilot: m('Qwen4 35B-A3B, on the graphics card or split with RAM'),
+    grounder: m('The pilot'),
+    download: m('≈ 30–37 GB'),
+    targets: m('about 2 s per step'),
   },
   pro: {
     ...MAC_TIERS.pro,
-    ram: '16 GB graphics, 32 GB RAM',
-    budget: 'graphics memory, then RAM',
-    pilot: 'Qwen4 35B-A3B mixture-of-experts',
-    grounder: 'The pilot',
-    download: '≈ 30–37 GB',
+    ram: m('16 GB graphics, 32 GB RAM'),
+    budget: m('graphics memory, then RAM'),
+    pilot: m('Qwen4 35B-A3B mixture-of-experts'),
+    grounder: m('The pilot'),
+    download: m('≈ 30–37 GB'),
   },
   max: {
     ...MAC_TIERS.max,
-    ram: '32 GB graphics, 64 GB RAM',
-    budget: 'graphics memory',
-    pilot: 'Qwen4 35B-A3B, fully on the graphics card',
-    grounder: 'The pilot',
-    download: '≈ 37 GB',
+    ram: m('32 GB graphics, 64 GB RAM'),
+    budget: m('graphics memory'),
+    pilot: m('Qwen4 35B-A3B, fully on the graphics card'),
+    grounder: m('The pilot'),
+    download: m('≈ 37 GB'),
   },
 };
 

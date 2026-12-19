@@ -159,6 +159,10 @@ export interface CoreStatus {
   profile: string | null;
   models: { role: string; name: string; state: 'absent' | 'downloading' | 'cold' | 'loading' | 'warm' | 'error'; detail?: string }[];
   voice: 'absent' | 'ready' | 'error';
+  /** The language Kelpie listens and answers in (resolved from Settings › Voice › Language). */
+  language?: string;
+  /** A speech model being downloaded for that language ("Multilingual dictation"). */
+  voiceDownloading?: string;
   task: { taskId: string; phase: TaskPhase; request: string } | null;
 }
 
@@ -172,6 +176,12 @@ export interface Settings {
   wakeWord: string;
   /** Learn the user's voice and, where no name is needed, ignore other voices nearby. */
   voiceMatch: boolean;
+  /**
+   * The language Kelpie listens and answers in: a code from LANGUAGES ("de"),
+   * or "auto" for the system's language (English when Kelpie doesn't speak it).
+   * Each language other than English downloads its speech model on first use.
+   */
+  language?: string;
   stopHotkey: string; // default "ctrl+alt+escape"
   approveHotkey: string; // default "ctrl+alt+return"
   tierOverride: TierId | null;
@@ -211,6 +221,7 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysListening: true,
   wakeWord: 'Kelpie',
   voiceMatch: true,
+  language: 'auto',
   stopHotkey: 'ctrl+alt+escape',
   approveHotkey: 'ctrl+alt+return',
   tierOverride: null,

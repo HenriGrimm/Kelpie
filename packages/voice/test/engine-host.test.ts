@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ListenEvent } from '../src/api.ts';
-import { createVoiceEngine } from '../src/engine-host.ts';
+import { createVoiceEngine, engineThreadCount } from '../src/engine-host.ts';
 import type { VoiceEngineHost } from '../src/engine-host.ts';
 
 const childEntry = fileURLToPath(new URL('./fixtures/fake-child.ts', import.meta.url));
@@ -195,4 +195,11 @@ test('dispose ends open listens with what they heard', async () => {
   await e.dispose();
   assert.equal(await h.stop(), 'w1');
   assert.throws(() => e.listen({ onEvent: () => {} }), /disposed/);
+});
+
+test('Qwen3-ASR gets up to half the cores; the other models a quarter', () => {
+  assert.equal(engineThreadCount(8), 2);
+  assert.equal(engineThreadCount(8, 'qwen3'), 4);
+  assert.equal(engineThreadCount(4, 'qwen3'), 2);
+  assert.equal(engineThreadCount(16, 'dolphin'), 4);
 });

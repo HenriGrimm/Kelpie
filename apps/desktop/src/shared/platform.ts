@@ -1,3 +1,5 @@
+
+import { t } from './i18n.ts';
 /**
  * Which OS Kelpie runs on, for code shared by the main process and the
  * renderers. Main reads `process.platform`; a sandboxed renderer has no
@@ -24,10 +26,10 @@ export function isWindows(): boolean {
 
 /** "this Mac" / "this PC", for user-facing copy. */
 export function thisComputer(): string {
-  return isWindows() ? 'this PC' : 'this Mac';
+  return isWindows() ? t('this PC') : t('this Mac');
 }
 
 /** "System Settings" / "Settings": the OS settings app, for user-facing copy. */
 export function osSettingsName(): string {
-  return isWindows() ? 'Windows Settings' : 'System Settings';
+  return isWindows() ? t('Windows Settings') : t('System Settings');
 }

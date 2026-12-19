@@ -16,6 +16,10 @@ import type { ConfirmRequest } from '@kelpie/protocol';
 
 import type { HudHotkeys } from '../../shared/ipc.ts';
 import { $, h, kelpie, prefersReducedMotion } from '../shared/bridge.ts';
+import { m, t, uiLanguage } from '../../shared/i18n.ts';
+
+/** Fact labels core puts on a card (safety/classify.ts), for translation. */
+export const FACT_LABELS = [m('App'), m('To'), m('Cc'), m('Subject'), m('Conversation'), m('Items'), m('Amount'), m('Control'), m('Text'), m('URL'), m('Shortcut')];
 
 const card = $('#card');
 const chip = $('#chip');
@@ -59,23 +63,25 @@ function show(c: ConfirmRequest, hk: HudHotkeys): void {
   card.style.animation = '';
 
   chip.innerHTML = severe ? SHIELD : DOT;
-  chip.append(severe ? 'Can’t be undone' : 'Worth a look');
-  appEl.textContent = c.app?.name ? `in ${c.app.name}` : '';
+  chip.append(severe ? t('Can’t be undone') : t('Worth a look'));
+  appEl.textContent = c.app?.name ? t('in {0}', c.app.name) : '';
   title.textContent = c.title;
   // VoiceOver names the card by its window title: say what it's for.
-  document.title = `Kelpie needs your OK: ${c.title}`;
-  facts.replaceChildren(...c.facts.flatMap((f) => [h('dt', null, f.label), h('dd', null, f.value)]), h('dt', null, 'You asked'), h('dd.asked', null, `“${c.request}”`));
+  document.title = t('Kelpie needs your OK: {0}', c.title);
+  facts.replaceChildren(...c.facts.flatMap((f) => [h('dt', null, t(f.label)), h('dd', null, f.value)]), h('dt', null, t('You asked')), h('dd.asked', null, `“${c.request}”`));
 
-  const verb = cap(c.verb && c.verb !== 'yes' ? c.verb : 'Approve');
-  const decline = counting ? 'Not Now' : c.verb && c.verb !== 'yes' ? `Don’t ${cap(c.verb)}` : 'Cancel';
+  // The action's verb ("Send", "Don't send") is English; another language says Approve and Cancel.
+  const ownVerb = !!c.verb && c.verb !== 'yes' && uiLanguage().lang === 'en';
+  const verb = ownVerb ? cap(c.verb!) : t('Approve');
+  const decline = counting ? t('Not Now') : ownVerb ? `Don’t ${cap(c.verb!)}` : t('Cancel');
   approve.className = `btn ${severe ? 'danger' : 'primary'}`;
   approve.replaceChildren(verb, h('kbd', { 'aria-label': hk.approve }, hk.approve));
-  approve.setAttribute('aria-label', `${verb}. Shortcut ${hk.approve}`);
+  approve.setAttribute('aria-label', t('{0}. Shortcut {1}', verb, hk.approve));
   cancel.replaceChildren(decline, h('kbd', { 'aria-label': hk.stop }, hk.stop));
-  cancel.setAttribute('aria-label', `${decline}, and end the task. Shortcut ${hk.stop}`);
-  const say = c.verb && c.verb !== 'yes' ? `say “${c.verb} it” or “don’t ${c.verb}”` : 'say “yes” or “no”';
-  voice.textContent = hk.wake ? `Or ${say}` : `Or press ${hk.ptt} and ${say}`;
-  after.textContent = 'Declining stops the task';
+  cancel.setAttribute('aria-label', t('{0}: stops the task. Shortcut {1}', decline, hk.stop));
+  const say = ownVerb ? `say “${c.verb} it” or “don’t ${c.verb}”` : t('say “yes” or “no”');
+  voice.textContent = hk.wake ? t('Or {0}', say) : t('Or press {0} and {1}', hk.ptt, say);
+  after.textContent = t('Declining stops the task');
 
   if (counting) startCountdown(c.countdownSec! * 1000);
   else card.classList.remove('counting');
@@ -95,8 +101,8 @@ function drawCountdown(): void {
   if (!countdown) return;
   const left = leftMs();
   const secs = Math.ceil(left / 1000);
-  if (countdown.heldLeftMs != null) countText.textContent = 'Held while the pointer is here';
-  else countText.textContent = left > 0 ? `Going ahead in ${secs} s · hover to hold` : 'Going ahead…';
+  if (countdown.heldLeftMs != null) countText.textContent = t('Held while the pointer is here');
+  else countText.textContent = left > 0 ? t('Going ahead in {0} s · hover to hold', secs) : t('Going ahead…');
   barFill.style.transform = `scaleX(${(1 - left / countdown.totalMs).toFixed(4)})`;
   card.classList.toggle('held', countdown.heldLeftMs != null);
   if (left <= 0) window.clearInterval(timer);
@@ -143,7 +149,7 @@ function closed(confirmId: string, approved: boolean, reason: string): void {
   approve.disabled = true;
   cancel.disabled = true;
   stamp.className = `stamp on ${approved ? 'ok' : 'no'}`;
-  stamp.textContent = approved ? (reason === 'countdown' ? 'Going ahead' : 'Approved') : reason === 'stopped' ? 'Stopped' : 'Declined';
+  stamp.textContent = approved ? (reason === 'countdown' ? t('Going ahead') : t('Approved')) : reason === 'stopped' ? t('Stopped') : t('Declined');
   current = null;
 }
 

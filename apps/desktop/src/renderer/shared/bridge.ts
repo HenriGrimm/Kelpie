@@ -1,5 +1,6 @@
 /** Typed access to the preload's `window.kelpie`, plus small DOM helpers. */
 
+import { setUiLanguage, t, uiLanguage, type UiLanguage } from '../../shared/i18n.ts';
 import type { KelpieBridge } from '../../shared/ipc.ts';
 
 declare global {
@@ -12,6 +13,65 @@ export const kelpie: KelpieBridge = window.kelpie;
 
 // CSS keys off this: Windows has no vibrancy behind the translucent surfaces (base.css).
 document.documentElement.classList.add(`platform-${kelpie?.platform ?? 'darwin'}`);
+
+// ── Language ────────────────────────────────────────────────────────────────
+
+const TRANSLATED_ATTRS = ['aria-label', 'title', 'placeholder', 'alt'] as const;
+const sourceText = new WeakMap<Node, string>();
+const languageListeners = new Set<() => void>();
+
+/** Translates the page's own (HTML) text: text nodes and labels, keyed by their English. */
+export function translateDom(root: ParentNode = document): void {
+  if (root === document) document.title = translateKept(document, document.title);
+  const walker = document.createTreeWalker(root as Node, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const raw = node.nodeValue ?? '';
+    const trimmed = (sourceText.get(node) ?? raw).trim();
+    if (!trimmed || !/\p{L}/u.test(trimmed)) continue;
+    if (!sourceText.has(node)) sourceText.set(node, trimmed);
+    const translated = t(trimmed);
+    node.nodeValue = raw.replace(raw.trim() || trimmed, translated);
+  }
+  for (const el of (root as ParentNode).querySelectorAll<HTMLElement>(TRANSLATED_ATTRS.map((a) => `[${a}]`).join(','))) {
+    for (const attr of TRANSLATED_ATTRS) {
+      const value = el.getAttribute(attr);
+      if (!value) continue;
+      const key = `data-i18n-${attr}`;
+      const source = el.getAttribute(key) ?? value;
+      if (!el.hasAttribute(key)) el.setAttribute(key, source);
+      el.setAttribute(attr, t(source));
+    }
+  }
+}
+
+const titleSource = new WeakMap<Document, string>();
+function translateKept(doc: Document, value: string): string {
+  const source = titleSource.get(doc) ?? value;
+  titleSource.set(doc, source);
+  return t(source);
+}
+
+function applyLanguage(language: UiLanguage | undefined): void {
+  setUiLanguage(language);
+  const { lang, dir } = uiLanguage();
+  document.documentElement.lang = lang;
+  document.documentElement.dir = dir;
+}
+
+/** Runs `render` now that the language is set, and again whenever it changes. */
+export function onLanguage(render: () => void): void {
+  languageListeners.add(render);
+}
+
+applyLanguage(kelpie?.language);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => translateDom());
+else translateDom();
+kelpie?.on((push) => {
+  if (push.kind !== 'language') return;
+  applyLanguage(push.language);
+  translateDom();
+  for (const render of languageListeners) render();
+});
 
 /** Close-window shortcut: ⌘W on macOS, Ctrl+W on Windows. */
 export function isCloseShortcut(e: KeyboardEvent): boolean {

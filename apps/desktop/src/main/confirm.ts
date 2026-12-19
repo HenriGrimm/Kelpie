@@ -12,6 +12,7 @@ import type { ConfirmRequest } from '@kelpie/protocol';
 import type { HudHotkeys } from '../shared/ipc.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
 import { HUD_WIDTH } from './hud.ts';
+import { t } from '../shared/i18n.ts';
 
 /** Same width as the HUD, so the card sits flush under it. */
 export const CARD_WIDTH = HUD_WIDTH;
@@ -53,7 +54,7 @@ export class ConfirmCard {
       alwaysOnTop: true,
       roundedCorners: true,
       acceptFirstMouse: true,
-      title: 'Kelpie needs your OK',
+      title: t('Kelpie needs your OK'),
     });
     win.setAlwaysOnTop(true, 'screen-saver', 1);
     if (process.platform === 'darwin') {

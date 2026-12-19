@@ -12,6 +12,7 @@ import { BrowserWindow, session, shell, systemPreferences } from 'electron';
 
 import { scoped } from './log.ts';
 import { createWindow, push, whenLoaded } from './windows.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('mic');
 const WARM_MS = 30_000;
@@ -151,7 +152,7 @@ export class Mic {
       log.warn(`mic error: ${name ?? ''} ${error ?? ''}`);
       this.capturing = false;
       this.stopWaiter?.();
-      this.onError?.(error ?? 'The microphone could not start.', name);
+      this.onError?.(error ?? t('The microphone could not start.'), name);
     }
   }
 

@@ -54,6 +54,7 @@ import {
   WINDOWS_UNINSTALLER,
   type UpdateEvent,
 } from './updater-core.ts';
+import { t } from '../shared/i18n.ts';
 
 const log = scoped('updater');
 
@@ -280,8 +281,8 @@ export class Updater {
     this.shutDown = true;
     // Squirrel.Mac may still be unpacking the zip; if it never quits us, don't sit there shut down.
     // On Windows the installer runs with /S --updated --force-run, per user, so no UAC prompt.
-    const os = process.platform === 'win32' ? 'The installer' : 'macOS';
-    setTimeout(() => this.relaunchAfterFailure(`${os} didn’t finish installing the update in time. It wasn’t installed.`), INSTALL_TIMEOUT_MS);
+    const os = process.platform === 'win32' ? t('The installer') : 'macOS';
+    setTimeout(() => this.relaunchAfterFailure(t('{0} didn’t finish installing the update in time. It wasn’t installed.', os)), INSTALL_TIMEOUT_MS);
     try {
       this.updater.quitAndInstall(true, true);
       return true;
