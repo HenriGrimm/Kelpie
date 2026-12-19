@@ -23,7 +23,7 @@ export type Point = { x: number; y: number };
 
 export type DriverErrorCode =
   | 'bad_request' // unknown method or invalid params
-  | 'not_permitted' // a macOS grant (Accessibility, Screen Recording, …) is missing
+  | 'not_permitted' // macOS: a grant (Accessibility, Screen Recording, …) is missing; Windows: the app runs as administrator
   | 'floor' // refused by a floor rule; message says which
   | 'stale' // element id unknown or its fingerprint no longer matches
   | 'secure_input' // the target holds secure input / focused element is secure

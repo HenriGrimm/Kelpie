@@ -10,7 +10,9 @@ import { actionGrammar, normalizeCombo, parseAction } from '../src/dsl/actions.t
 import { systemPrompt } from '../src/agent/prompt.ts';
 import { AppSet, appKeys, onDenyList, windowsCombo } from '../src/platform.ts';
 import { FLOOR_APPS, SENSITIVE_APPS, TERMINAL_APPS } from '../src/safety/lists.ts';
-import { MOCK_SCRIPTS } from '@kelpie/driver-client';
+import { DriverError, MOCK_SCRIPTS, MockDriver } from '@kelpie/driver-client';
+import { DEFAULT_SETTINGS } from '@kelpie/protocol';
+import { TaskSession, type Pilot } from '../src/agent/session.ts';
 import { matchFastPath } from '../src/agent/fastpath.ts';
 import { resolveApp } from '../src/agent/apps.ts';
 import { adjustForMachine, detectTier, loadProfile, qwen4ForPC } from '../src/models/profiles.ts';
@@ -272,4 +274,47 @@ test('llama-server fits layers to the GPU on Windows, offloads everything on a M
   const mac = new LlamaServer(base).args();
   assert.equal(mac[mac.indexOf('-ngl') + 1], '999');
   assert.ok(!mac.includes('--fit'));
+});
+
+/** A desktop where Task Manager opens but Windows keeps Kelpie out of it, as it runs as administrator. */
+function elevatedScene(): MockDriver {
+  const d = new MockDriver();
+  d.addApp({ info: { ...NOTEPAD }, window: { title: 'Untitled' }, nodes: [{ id: 1, role: 'AXButton', label: 'OK' }] });
+  const call = d.call.bind(d);
+  d.call = (async (method: string, params: any) => {
+    if (method === 'apps.open' && /taskmgr/i.test(params.bundleId)) {
+      throw new DriverError('not_permitted', 'Taskmgr.exe runs as administrator, so Windows blocks Kelpie from controlling it', method);
+    }
+    return call(method as 'hello', params);
+  }) as typeof d.call;
+  return d;
+}
+
+async function runElevated(replies: string[]) {
+  const seen: string[] = [];
+  const pilot: Pilot = {
+    vision: false,
+    async complete(c) {
+      seen.push(String(c.messages.at(-1)!.content));
+      return { text: replies.shift() ?? 'fail "script exhausted"', reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } };
+    },
+  };
+  const outcome = await new TaskSession({
+    driver: elevatedScene(), pilot, profile: loadProfile('compact'), settings: () => DEFAULT_SETTINGS, scripts: MOCK_SCRIPTS,
+    emit: () => undefined, confirm: async () => true, audit: () => undefined, memory: () => null, protectedPaths: [], log: () => undefined,
+  }, 'tidy up my windows').run();
+  return { outcome, seen };
+}
+
+test('an app running as administrator does not end the task or ask for macOS permissions', async () => {
+  const { outcome, seen } = await runElevated(['> Look\nopen_app "taskmgr.exe"', 'done "Worked in Notepad instead"']);
+  assert.equal(outcome.ok, true, outcome.summary);
+  assert.match(seen[1], /Taskmgr\.exe runs as administrator/);
+  assert.doesNotMatch(seen[1], /macOS|Accessibility|Screen Recording/);
+});
+
+test('running into an administrator app twice stops with the Windows reason', async () => {
+  const { outcome } = await runElevated(['> Look\nopen_app "taskmgr.exe"', '> Again\nopen_app "taskmgr.exe"', 'done "no"']);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.summary, 'Taskmgr.exe runs as administrator, so Windows blocks Kelpie from controlling it');
 });

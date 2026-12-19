@@ -93,6 +93,8 @@ pub fn frontmost() -> Option<Value> {
 }
 
 fn same_app(app: &App, id: &str) -> bool {
+    // The Start menu's "appsfolder:Chrome" is the running window's AppUserModelID "Chrome".
+    let id = id.strip_prefix("appsfolder:").unwrap_or(id);
     app.id.eq_ignore_ascii_case(id)
         || app.exe.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(id) || exe_file(e).eq_ignore_ascii_case(id))
         || app.aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))
@@ -330,4 +332,21 @@ fn app_id_from_parsing(parsing: &str) -> Option<String> {
         return Some(format!("appsfolder:{parsing}"));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_menu_id_matches_the_running_app() {
+        let exe = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+        let chrome = App { pid: 1, id: "Chrome".into(), name: "Google Chrome".into(), exe: Some(exe.into()), aumid: Some("Chrome".into()) };
+        for id in ["appsfolder:Chrome", "Chrome", "chrome.exe", exe] {
+            assert!(same_app(&chrome, id), "{id}");
+        }
+        // A web app installed from Chrome is its own app.
+        assert!(!same_app(&chrome, "appsfolder:Chrome._crx_abc"));
+        assert!(!same_app(&chrome, "appsfolder:MSEdge"));
+    }
 }

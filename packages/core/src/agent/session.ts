@@ -25,7 +25,7 @@ import { compactObservation, diffObservation, formatFindResults, sameObservation
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
 import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
-import { onDenyList } from '../platform.ts';
+import { currentOS, onDenyList } from '../platform.ts';
 import { matchFastPath } from './fastpath.ts';
 import { firstUserMessage, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
 
@@ -137,6 +137,8 @@ export class TaskSession {
   private ignoreActivityUntil = 0;
   private steps = 0;
   private floorHits = 0;
+  /** Windows: actions refused because the app runs as administrator. */
+  private blockedHits = 0;
   private phase: TaskPhase = 'idle';
   private started = performance.now();
   private now: Date | undefined;
@@ -723,7 +725,7 @@ export class TaskSession {
         return { ok: true };
       case 'look': {
         const shot = await this.capture();
-        if (!shot) return { ok: false, detail: 'screen capture failed (Screen Recording permission?)' };
+        if (!shot) return { ok: false, detail: currentOS() === 'win32' ? 'screen capture failed (the window may run as administrator)' : 'screen capture failed (Screen Recording permission?)' };
         this.pendingImage = shot.jpegBase64;
         return { ok: true, detail: `screenshot ${shot.width}×${shot.height} attached` };
       }
@@ -834,6 +836,12 @@ export class TaskSession {
       const msg = describeError(error);
       report(decision.risk, 'failed', msg);
       if (error instanceof DriverError && error.code === 'not_permitted') {
+        // Windows has no grant to give: one app is out of reach (it runs as administrator).
+        // Tell the pilot, so it can work elsewhere, and stop if it runs into this again.
+        if (currentOS() === 'win32') {
+          this.blockedHits += 1;
+          return { line, ok: false, detail: msg, changesUi: true, stopTask: this.blockedHits >= 2 ? msg : undefined };
+        }
         return { line, ok: false, detail: msg, changesUi: false, stopTask: 'Kelpie needs Accessibility and Screen Recording permission for KelpieDriver' };
       }
       return { line, ok: false, detail: msg, changesUi: true };
@@ -1088,7 +1096,7 @@ export function describeError(error: unknown): string {
       case 'stale':
         return `${error.message} (the element changed; use the latest ids)`;
       case 'not_permitted':
-        return `macOS permission missing: ${error.message}`;
+        return currentOS() === 'win32' ? error.message : `macOS permission missing: ${error.message}`;
       case 'secure_input':
         return 'a password field or secure input is active; Kelpie will not type there';
       case 'floor':
