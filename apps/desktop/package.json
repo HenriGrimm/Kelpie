@@ -2,7 +2,7 @@
   "name": "@kelpie/desktop",
   "productName": "Kelpie",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "Apache-2.0",
   "description": "Kelpie: a local, voice-driven desktop agent for Apple Silicon Macs",
   "type": "module",
