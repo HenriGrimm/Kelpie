@@ -15,7 +15,7 @@ import os from 'node:os';
 import { app, clipboard, nativeTheme, powerMonitor, screen, shell } from 'electron';
 
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
-import { DEFAULT_SETTINGS } from '@kelpie/protocol';
+import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
 
 import { formatCombo, validateCombo } from '../shared/hotkeys.ts';
 import { formatDuration, humanizeAction } from '../shared/humanize.ts';
@@ -28,6 +28,7 @@ import { ConfirmCard } from './confirm.ts';
 import type { CoreLink, CoreLinkStatus } from './core-link.ts';
 import { Hotkeys } from './hotkeys.ts';
 import { Hud } from './hud.ts';
+import { cleanKey, type KeyStore } from './keys.ts';
 import { LOG_PATH, scoped, tailLog } from './log.ts';
 import { Mic, WINDOWS_MIC_SETTINGS } from './mic.ts';
 import { Overlay } from './overlay.ts';
@@ -80,6 +81,8 @@ interface TaskState {
 export interface ControllerOptions {
   link: CoreLink;
   prefs: PrefsStore;
+  /** Endpoint API keys (encrypted on disk). */
+  keys?: KeyStore;
   snapshot: boolean;
   /** Core talks to a real driver whose screen coordinates are physical pixels (Windows), not DIPs. */
   physicalCoords?: boolean;
@@ -102,6 +105,7 @@ export class Controller {
   readonly updater: Updater;
   readonly link: CoreLink;
   private readonly prefs: PrefsStore;
+  private readonly keys: KeyStore | null;
   private readonly snapshot: boolean;
 
   private state: AppState;
@@ -127,6 +131,7 @@ export class Controller {
   constructor(opts: ControllerOptions) {
     this.link = opts.link;
     this.prefs = opts.prefs;
+    this.keys = opts.keys ?? null;
     this.snapshot = opts.snapshot;
     const settings = opts.prefs.lastSettings ?? { ...DEFAULT_SETTINGS };
     const mem = os.totalmem();
@@ -160,6 +165,7 @@ export class Controller {
       hotkeyErrors: [],
       logPath: LOG_PATH,
       update: this.updater.current,
+      storedKeys: this.keys?.names() ?? [],
     };
     this.view = this.blankView('hidden');
     this.tray = new KelpieTray({
@@ -1071,6 +1077,15 @@ export class Controller {
       case 'update.notes':
         this.openReleaseNotes();
         return;
+      case 'endpoint.key':
+        if (from('settings')) this.setEndpointKey(cmd.ref, cmd.key);
+        return;
+      case 'open.keyPage': {
+        // Only the pages listed with the presets, never a URL from the renderer.
+        const page = providerById(cmd.provider)?.keyPage;
+        if (page && /^https:\/\//.test(page)) void shell.openExternal(page);
+        return;
+      }
       default:
         return;
     }
@@ -1120,6 +1135,28 @@ export class Controller {
     if (key === this.practiceSent) return;
     this.practiceSent = key;
     push(this.panels.onboarding, { kind: 'practice', view });
+  }
+
+  private setEndpointKey(ref: string, raw: string | null): void {
+    if (!this.keys || !validKeyRef(ref)) return;
+    const key = raw === null ? null : cleanKey(raw);
+    if (raw !== null && !key) {
+      this.toast('error', 'That doesn’t look like an API key', 'Paste the whole key, without spaces.');
+      return;
+    }
+    if (!this.keys.set(ref, key)) {
+      this.toast('error', 'Kelpie couldn’t store the key', process.platform === 'darwin' ? 'Kelpie keeps API keys encrypted with your Keychain, and it isn’t available.' : 'Kelpie keeps API keys encrypted for your Windows account, and that isn’t available.');
+      return;
+    }
+    log.info(key ? `stored API key ${ref}` : `removed API key ${ref}`);
+    this.state.storedKeys = this.keys.names();
+    this.send({ type: 'secrets.set', secrets: this.keys.all() });
+    this.schedulePushState();
+  }
+
+  /** The stored API key of that name, for listing an endpoint's models. */
+  storedKey(ref: unknown): string | undefined {
+    return typeof ref === 'string' && validKeyRef(ref) ? this.keys?.get(ref) : undefined;
   }
 
   setSettings(patch: Partial<Settings>): void {
@@ -1289,7 +1326,7 @@ export class Controller {
   private diagnostics(): string {
     const redacted = {
       ...this.state,
-      settings: { ...this.state.settings, endpoint: this.state.settings.endpoint ? { ...this.state.settings.endpoint, url: '<redacted>', apiKeyRef: this.state.settings.endpoint.apiKeyRef ? '<set>' : undefined } : null, denyApps: `${this.state.settings.denyApps.length} apps` },
+      settings: { ...this.state.settings, endpoint: this.state.settings.endpoint ? { ...this.state.settings.endpoint, url: providerById(this.state.settings.endpoint.provider)?.url === this.state.settings.endpoint.url ? this.state.settings.endpoint.url : '<redacted>', apiKeyRef: this.state.settings.endpoint.apiKeyRef ? '<set>' : undefined } : null, denyApps: `${this.state.settings.denyApps.length} apps` },
       os: `${os.type()} ${os.release()} ${os.arch()}`,
       electron: process.versions.electron,
       displays: screen.getAllDisplays().map((d) => ({ bounds: d.bounds, scale: d.scaleFactor })),
@@ -1371,7 +1408,7 @@ export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Setting
   else if (p.endpoint && typeof p.endpoint === 'object') {
     const e = p.endpoint as Record<string, unknown>;
     if (typeof e.url === 'string' && /^https?:\/\//i.test(e.url) && typeof e.model === 'string' && (e.role === 'escalation' || e.role === 'primary')) {
-      out.endpoint = { url: e.url.slice(0, 500), model: e.model.slice(0, 200), role: e.role, ...(typeof e.apiKeyRef === 'string' && e.apiKeyRef ? { apiKeyRef: e.apiKeyRef.slice(0, 200) } : {}), ...(e.vision === true ? { vision: true } : {}) };
+      out.endpoint = { url: e.url.slice(0, 500), model: e.model.slice(0, 200), role: e.role, ...(typeof e.apiKeyRef === 'string' && e.apiKeyRef ? { apiKeyRef: e.apiKeyRef.slice(0, 200) } : {}), ...(e.vision === true ? { vision: true } : {}), ...(typeof e.provider === 'string' && providerById(e.provider) ? { provider: e.provider } : {}) };
     }
   }
   // Bundle ids on macOS; image names on Windows ("notepad.exe"), which may hold spaces and parentheses.

@@ -23,6 +23,8 @@ const log = scoped('core');
 export interface CoreHostOptions {
   entry: string;
   init: () => Extract<CoreCommand, { type: 'init' }>;
+  /** Sent right after init on every spawn (API keys, which core keeps in memory only). */
+  afterInit?: () => CoreCommand[];
   env: Record<string, string>;
 }
 
@@ -100,6 +102,7 @@ export class CoreHost implements CoreLink {
     child.on('spawn', () => {
       log.info(`kelpie-core pid ${child.pid}`);
       child.postMessage(this.opts.init());
+      for (const cmd of this.opts.afterInit?.() ?? []) child.postMessage(cmd);
       child.postMessage({ type: 'settings.get' } satisfies CoreCommand);
       child.postMessage({ type: 'status.get' } satisfies CoreCommand);
       for (const cmd of this.queue.splice(0)) child.postMessage(cmd);

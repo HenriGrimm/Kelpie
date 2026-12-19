@@ -67,6 +67,12 @@ export type CoreCommand =
   | { type: 'permissions.request'; kind: 'accessibility' | 'screenRecording' | 'inputMonitoring' | 'microphone' }
   | { type: 'driver.install' }
   | { type: 'calibrate' }
+  /**
+   * API keys for endpoints, by key name (`endpoint.apiKeyRef`). Kelpie.app keeps them
+   * encrypted on disk and sends them after each init; core holds them in memory only.
+   * Replaces the whole set.
+   */
+  | { type: 'secrets.set'; secrets: Record<string, string> }
   | { type: 'shutdown' };
 
 /** Messages from core to Kelpie.app. */
@@ -158,7 +164,13 @@ export interface Settings {
   endpoint: {
     url: string;
     model: string;
+    /**
+     * Name of the API key: one Kelpie.app stored (Settings › Models), else an
+     * environment variable of that name.
+     */
     apiKeyRef?: string;
+    /** The provider preset it was set up from (`PROVIDERS`), for Settings. */
+    provider?: string;
     role: 'escalation' | 'primary';
     /** The model accepts OpenAI image_url parts, so a primary endpoint is sent screenshots. */
     vision?: boolean;

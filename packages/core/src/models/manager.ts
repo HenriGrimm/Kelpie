@@ -26,6 +26,8 @@ export interface ModelManagerOptions {
   /** This Mac's RAM; defaults to os.totalmem(). */
   memBytes?: number;
   settings: () => Settings;
+  /** A stored API key by name (Kelpie.app sends them); else the environment variable of that name is used. */
+  secret?: (ref: string) => string | undefined;
   emit: (event: CoreEvent) => void;
   log: Log;
 }
@@ -362,7 +364,7 @@ export class ModelManager {
   private endpointFor(role: 'primary' | 'escalation'): ChatEndpoint | null {
     const e = this.opts.settings().endpoint;
     if (!e || e.role !== role) return null;
-    return { url: e.url, model: e.model, apiKey: e.apiKeyRef ? process.env[e.apiKeyRef] : undefined, llamaExtensions: false };
+    return { url: e.url, model: e.model, apiKey: e.apiKeyRef ? (this.opts.secret?.(e.apiKeyRef) ?? process.env[e.apiKeyRef]) : undefined, llamaExtensions: false };
   }
 
   /** The Pilot the agent loop uses. Loads lazily; restarts a crashed server once. */
