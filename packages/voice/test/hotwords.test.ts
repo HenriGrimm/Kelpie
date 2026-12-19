@@ -10,6 +10,8 @@ import {
   encodeWord,
   normalizeHotwords,
   parseTokens,
+  qwen3Hotwords,
+  QWEN3_MAX_HOTWORDS,
 } from '../src/hotwords.ts';
 import { minnowDictationDir } from '../src/models.ts';
 import path from 'node:path';
@@ -71,4 +73,10 @@ test('short hotwords, other first letters and common words are left alone', () =
   assert.equal(correctHotwords('ship it', ['Kelpie']), 'ship it');
   assert.equal(correctHotwords('', ['Kelpie']), '');
   assert.equal(correctHotwords('kelpy', []), 'kelpy');
+});
+
+test('Qwen3-ASR hotwords: plain words, comma-separated, deduplicated and capped', () => {
+  assert.equal(qwen3Hotwords(['Kelpie', 'Safari', 'kelpie', '  Visual  Studio Code ', 'A, B', '']), 'Kelpie,Safari,Visual Studio Code');
+  const many = Array.from({ length: 100 }, (_, i) => `App${i}`);
+  assert.equal(qwen3Hotwords(many).split(',').length, QWEN3_MAX_HOTWORDS);
 });

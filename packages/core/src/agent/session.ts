@@ -64,8 +64,12 @@ export interface SessionDeps {
   scripts: ScriptInfo[];
   emit: (event: CoreEvent) => void;
   confirm: (req: ConfirmRequest, signal: AbortSignal) => Promise<boolean>;
+  /** A screen reader is running: its navigation keys are not the user taking over. */
+  screenReader?: () => boolean;
   audit: (entry: AuditEntry) => void;
   memory: () => string | null;
+  /** The user's language (English name) when it isn't English: the pilot writes to them in it. */
+  language?: () => string | null;
   protectedPaths: string[];
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -182,6 +186,7 @@ export class TaskSession {
       now: this.now ?? new Date(),
       runningApps: running.filter((a) => !a.hidden).slice(0, 12).map((a) => (a.active ? `${a.name} (front)` : a.name)),
       memory: this.deps.memory(),
+      language: this.deps.language?.() ?? null,
       observation: this.observationText(snap),
       previous: this.previous,
       overheard: this.overheard,
@@ -913,7 +918,9 @@ export class TaskSession {
     let fastPath: string | null = null;
     emit({ type: 'task.request', taskId: this.taskId, text: this.request });
     this.deps.audit({ taskId: this.taskId, at: new Date().toISOString(), kind: 'request', request: this.request });
-    const offActivity = driver.on('userActivity', () => {
+    const offActivity = driver.on('userActivity', (e) => {
+      // A screen reader user moves through the screen with keys: that is not taking over.
+      if (e?.kind === 'key' && this.deps.screenReader?.()) return;
       if (this.confirming || Date.now() < this.ignoreActivityUntil) return;
       // While the model thinks too: its plan would otherwise run under the user's hands.
       if (this.phase === 'acting' || this.phase === 'thinking') this.pause('You took over: press the hotkey to resume');

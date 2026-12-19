@@ -226,6 +226,9 @@ export class MockCore implements CoreLink {
       case 'voice.hold':
         this.hold = cmd.on;
         return;
+      case 'a11y.screenReader':
+      case 'a11y.announce':
+        return;
       case 'task.start':
         this.startTask(cmd.text);
         return;
