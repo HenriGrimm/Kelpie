@@ -364,6 +364,15 @@ export function classify(action: Action, ctx: SafetyContext): Classification {
       return { risk: info.risk, reason: info.summary, effect: info.summary, verb: info.id.split('.').pop()!.replace(/_/g, ' '), facts, alwaysConfirm: info.id === 'shortcuts.run' };
     }
 
+    case 'autofill': {
+      // The password manager fills only logins saved for the page's site, so a lookalike
+      // page gets nothing; Kelpie presses the manager's shortcut and never sees the password.
+      const f = floorForApp(app, ctx);
+      if (f) return f;
+      if (!app || !BROWSERS.has(app)) return floor('password manager autofill works only in a web browser');
+      return local('autofill sign-in', 'the password manager fills only logins saved for this site');
+    }
+
     case 'shortcut':
       return { risk: 'notable', reason: 'runs one of your Shortcuts, which can do anything', effect: `Run Shortcut "${action.name}"`, verb: 'run', facts: [{ label: 'Shortcut', value: action.name }], alwaysConfirm: true };
   }

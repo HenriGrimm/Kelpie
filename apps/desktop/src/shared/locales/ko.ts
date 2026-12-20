@@ -703,6 +703,11 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Kelpie 엔진이 멈췄습니다(코드 {0}). 다시 시작하는 중…',
   'step {0}': '{0}단계',
   '{0} progress': '{0} 진행 상황',
+  'Signing in with your password manager': '비밀번호 관리자로 로그인하는 중',
+  'Sign in with my password manager': '내 비밀번호 관리자로 로그인',
+  'On a sign-in page, Kelpie presses your password manager’s fill shortcut and the manager fills in the login it saved for that site. Kelpie never sees, says or types your passwords. Automatic uses 1Password when its app is open, otherwise Bitwarden.': '로그인 페이지에서 Kelpie는 비밀번호 관리자의 자동 입력 단축키를 누르고, 관리자가 그 사이트에 저장된 로그인 정보를 채웁니다. Kelpie는 비밀번호를 보거나 말하거나 입력하지 않습니다. 자동은 1Password 앱이 열려 있으면 1Password를, 아니면 Bitwarden을 사용합니다.',
+  'Automatic': '자동',
+  'Sign-ins': '로그인',
 };
 
 export default messages;

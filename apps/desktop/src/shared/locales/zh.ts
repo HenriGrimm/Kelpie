@@ -707,6 +707,11 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Kelpie 的引擎已停止（代码 {0}）。正在重新启动…',
   'step {0}': '第 {0} 步',
   '{0} progress': '{0} 进度',
+  'Signing in with your password manager': '正在用你的密码管理器登录',
+  'Sign in with my password manager': '用我的密码管理器登录',
+  'On a sign-in page, Kelpie presses your password manager’s fill shortcut and the manager fills in the login it saved for that site. Kelpie never sees, says or types your passwords. Automatic uses 1Password when its app is open, otherwise Bitwarden.': '在登录页面上，Kelpie 会按下密码管理器的自动填充快捷键，由密码管理器填入它为该网站保存的登录信息。Kelpie 从不查看、说出或输入你的密码。“自动”在 1Password 应用打开时使用 1Password，否则使用 Bitwarden。',
+  'Automatic': '自动',
+  'Sign-ins': '登录',
 };
 
 export default messages;

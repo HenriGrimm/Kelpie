@@ -133,6 +133,8 @@ export function humanizeAction(line: string, label?: string): string {
       return a ? t('Running the shortcut {0}', q(a, 32)) : t('Running a shortcut');
     case 'wait':
       return t('Waiting for the screen to settle');
+    case 'autofill':
+      return t('Signing in with your password manager');
     case 'ask':
       return a ? a : t('Asking you something');
     case 'done':

@@ -698,6 +698,11 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'El motor de Kelpie se detuvo (código {0}). Reiniciando…',
   'step {0}': 'paso {0}',
   '{0} progress': 'progreso de {0}',
+  'Signing in with your password manager': 'Iniciando sesión con tu gestor de contraseñas',
+  'Sign in with my password manager': 'Iniciar sesión con mi gestor de contraseñas',
+  'On a sign-in page, Kelpie presses your password manager’s fill shortcut and the manager fills in the login it saved for that site. Kelpie never sees, says or types your passwords. Automatic uses 1Password when its app is open, otherwise Bitwarden.': 'En una página de inicio de sesión, Kelpie pulsa el atajo de autocompletar de tu gestor de contraseñas y el gestor rellena el inicio de sesión que guardó para ese sitio. Kelpie nunca ve, dice ni escribe tus contraseñas. Automático usa 1Password si su app está abierta; si no, Bitwarden.',
+  'Automatic': 'Automático',
+  'Sign-ins': 'Inicios de sesión',
 };
 
 export default messages;

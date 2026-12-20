@@ -442,3 +442,32 @@ test('running into an administrator app twice stops with the Windows reason', as
   assert.equal(outcome.ok, false);
   assert.equal(outcome.summary, 'Taskmgr.exe runs as administrator, so Windows blocks Kelpie from controlling it');
 });
+
+test('autofill presses the password manager shortcut with ctrl, without the macOS-only route', async () => {
+  const d = new MockDriver();
+  d.addApp({
+    info: { pid: 9, bundleId: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', exe: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', name: 'Google Chrome', active: true, hidden: false },
+    window: { title: 'Sign in' },
+    nodes: [{ id: 1, role: 'AXTextField', label: 'Email', value: '' }, { id: 2, role: 'AXTextField', secure: true, label: 'Password' }],
+    onKeys: (combo, scene) => {
+      if (combo === 'ctrl+\\') scene.front!.nodes[0].value = 'dana@example.com';
+    },
+  });
+  d.addApp({ info: { pid: 10, bundleId: 'C:\\Program Files\\1Password\\app\\8\\1Password.exe', name: '1Password', active: false, hidden: false }, window: { title: '1Password' }, nodes: [] });
+  const seen: string[] = [];
+  const replies = ['> Fill\nautofill', 'done "ok"'];
+  const pilot: Pilot = {
+    vision: false,
+    async complete(c) {
+      seen.push(String(c.messages.at(-1)!.content));
+      return { text: replies.shift() ?? 'fail "x"', reasoning: '', finishReason: 'stop', timings: { promptTokens: 1, promptEvaluated: 1, promptMs: 1, predictedTokens: 1, predictedMs: 1, totalMs: 1, firstTokenMs: 1 } };
+    },
+  };
+  await new TaskSession({
+    driver: d, pilot, profile: loadProfile('compact'), settings: () => DEFAULT_SETTINGS, scripts: MOCK_SCRIPTS,
+    emit: () => undefined, confirm: async () => true, audit: () => undefined, memory: () => null, protectedPaths: [], log: () => undefined,
+  }, 'sign in').run();
+  assert.equal(d.calls.filter((c) => c.method === 'input.autofill').length, 0);
+  assert.deepEqual(d.calls.find((c) => c.method === 'input.keys')?.params, { combo: 'ctrl+\\' });
+  assert.match(seen[1], /1Password filled the sign-in form/);
+});

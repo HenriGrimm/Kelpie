@@ -333,6 +333,22 @@ public final class Driver {
             try self.input.press(combo, repeat: rep)
             return ok
         }
+        route("input.autofill") { [unowned self] p, _ in
+            guard let manager = try p.optEnum("manager", Array(AutofillRules.combos.keys).sorted()), let comboString = AutofillRules.combos[manager] else {
+                throw DriverError.badRequest("manager must be 1password or bitwarden")
+            }
+            try InputController.requireTrusted()
+            _ = try self.keyboardTarget()
+            let front = NSWorkspace.shared.frontmostApplication
+            let owner = SecureInput.ownerPid()
+            if let why = AutofillRules.refusal(frontBundleId: front?.bundleIdentifier, secureInputHeld: owner != nil, secureOwnerIsFront: owner != nil && owner == front?.processIdentifier) {
+                throw DriverError.secureInput(why)
+            }
+            let combo: KeyCombo
+            do { combo = try KeyComboParser.parse(comboString) } catch let e as ComboError { throw DriverError.badRequest(e.description) }
+            try self.input.press(combo, repeat: 1)
+            return ["ok": true, "combo": comboString]
+        }
         route("input.type") { [unowned self] p, _ in
             let text = try p.string("text")
             guard text.count <= 20_000 else { throw DriverError.badRequest("text is longer than 20000 characters") }

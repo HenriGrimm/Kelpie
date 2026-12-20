@@ -25,6 +25,7 @@ import { compactObservation, diffObservation, formatFindResults, sameObservation
 import { classify, decide, type Decision, type SafetyContext } from '../safety/classify.ts';
 import { FLOOR_APPS, SENSITIVE_APPS } from '../safety/lists.ts';
 import { resolveApp } from './apps.ts';
+import { autofillCombo, fillState, isUnlockPrompt, MANAGER_NAMES, pickManager, type Manager } from './autofill.ts';
 import { currentOS, onDenyList } from '../platform.ts';
 import { matchFastPath } from './fastpath.ts';
 import { firstUserMessage, NOT_FOR_ME, resultsMessage, systemPrompt, withImage, type StepResult } from './prompt.ts';
@@ -114,6 +115,8 @@ const NOT_EDITABLE = new Set(['AXRow', 'AXCell', 'AXButton', 'AXLink', 'AXStatic
 /** How long a question to the user stays open before the task ends. */
 const ASK_TIMEOUT_MS = 5 * 60_000;
 const MAX_TASK_MS = 15 * 60_000;
+/** How long autofill waits for the user to unlock their password manager or pick a login. */
+const AUTOFILL_WAIT_MS = 2 * 60_000;
 
 class StopSignal extends Error {
   constructor() {
@@ -674,6 +677,66 @@ export class TaskSession {
     return { ok: true, detail: 'the press changed nothing, so Kelpie clicked it' };
   }
 
+  /**
+   * Presses the password manager's fill shortcut, waits while the user unlocks it or picks a
+   * login in its own window, then says whether the form was filled. Kelpie never reads or types
+   * the password; it only learns whether the password field holds text.
+   */
+  private async autofill(): Promise<{ ok: boolean; detail?: string }> {
+    const d = this.deps.driver;
+    const running = await d.call('apps.list', {}).catch(() => [] as AppInfo[]);
+    const manager = pickManager(this.deps.settings().passwordManager, running);
+    if (!manager) return { ok: false, detail: 'password manager autofill is off in Settings; ask the user to sign in themselves' };
+    const name = MANAGER_NAMES[manager];
+    // The latest read, from before this action (step marks it stale before running any action).
+    const before = this.snapshot;
+    await this.pressAutofill(manager);
+    await this.settle();
+    // The manager may want the user first: unlock (master password, Touch ID, Windows Hello) or pick a login.
+    let front = await d.call('apps.frontmost', {}).catch(() => null);
+    if (isUnlockPrompt(front)) {
+      const who = front?.name || name;
+      this.setPhase('paused', `Waiting for you in ${who}: unlock it or pick a login`);
+      this.suppressActivity(AUTOFILL_WAIT_MS);
+      const until = Date.now() + AUTOFILL_WAIT_MS;
+      while (isUnlockPrompt(front) && Date.now() < until) {
+        await sleep(400, this.abort.signal);
+        this.checkStop();
+        front = await d.call('apps.frontmost', {}).catch(() => null);
+      }
+      this.endSuppression(800);
+      this.setPhase('acting', 'Signing in with your password manager');
+      if (isUnlockPrompt(front)) return { ok: false, detail: `${who} is still waiting for the user; ask them to unlock it or pick a login, then try autofill again` };
+      await this.settle();
+    }
+    const after = await this.observe().catch(() => null);
+    if (!after || after.snapshotId === -1) return { ok: true, detail: `pressed ${name}'s autofill shortcut` };
+    switch (fillState(before, after)) {
+      case 'filled':
+        return { ok: true, detail: `${name} filled the sign-in form; press its sign-in button next` };
+      case 'empty':
+        return { ok: false, detail: `${name} filled nothing: it may be locked, show a list to pick from, or have no login for this site. Ask the user to unlock it or sign in themselves; never ask for the password` };
+      default:
+        return { ok: true, detail: `pressed ${name}'s autofill shortcut; if the fields are still empty, ask the user to sign in` };
+    }
+  }
+
+  private async pressAutofill(manager: Manager): Promise<void> {
+    const d = this.deps.driver;
+    const os = currentOS();
+    if (os === 'darwin') {
+      try {
+        await d.call('input.autofill', { manager });
+        return;
+      } catch (error) {
+        // Drivers before 0.1.7 lack input.autofill; their input.keys still works unless a password field has focus.
+        if (!(error instanceof DriverError) || error.code !== 'bad_request' || !/unknown method/.test(error.message)) throw error;
+      }
+    }
+    // Windows: UI Automation keys reach a focused password field; only the secure desktop is refused.
+    await d.call('input.keys', { combo: autofillCombo(manager, os) });
+  }
+
   private async execute(action: Action, pre: { point?: { x: number; y: number }; bundleId?: string }, risk: RiskClass = 'local'): Promise<{ ok: boolean; detail?: string; extra?: string }> {
     const d = this.deps.driver;
     const node = 'id' in action && typeof action.id === 'number' ? this.known.get(action.id) : undefined;
@@ -790,6 +853,8 @@ export class TaskSession {
       case 'wait':
         await sleep(action.ms, this.abort.signal);
         return { ok: true };
+      case 'autofill':
+        return await this.autofill();
       case 'look': {
         const shot = await this.capture();
         if (!shot) return { ok: false, detail: currentOS() === 'win32' ? 'screen capture failed (the window may run as administrator)' : 'screen capture failed (Screen Recording permission?)' };
@@ -1265,6 +1330,8 @@ export function describeAction(action: Action, known: Map<number, AXNode>): stri
       return 'Waiting';
     case 'look':
       return 'Looking at the screen';
+    case 'autofill':
+      return 'Signing in with your password manager';
     case 'ask':
       return action.question;
     case 'done':
