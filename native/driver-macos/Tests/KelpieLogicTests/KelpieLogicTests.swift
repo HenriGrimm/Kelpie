@@ -117,6 +117,27 @@ final class FloorRulesTests: XCTestCase {
         XCTAssertNotNil(FloorRules.verdict(t("com.example.unknown", "1Password")))
     }
 
+    func testAutofillCombosAreFixedAndParse() throws {
+        XCTAssertEqual(Set(AutofillRules.combos.keys), ["1password", "bitwarden"])
+        let onePassword = try KeyComboParser.parse(AutofillRules.combos["1password"]!)
+        XCTAssertEqual(onePassword.modifiers, [.cmd])
+        let bitwarden = try KeyComboParser.parse(AutofillRules.combos["bitwarden"]!)
+        XCTAssertEqual(bitwarden.modifiers, [.cmd, .shift])
+    }
+
+    func testAutofillOnlyInBrowsers() {
+        for b in ["com.google.Chrome", "com.google.Chrome.canary", "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac.Beta", "company.thebrowser.Browser", "com.brave.Browser"] {
+            XCTAssertNil(AutofillRules.refusal(frontBundleId: b, secureInputHeld: false, secureOwnerIsFront: false), b)
+            // The browser's own password field holds secure input: that is what autofill is for.
+            XCTAssertNil(AutofillRules.refusal(frontBundleId: b, secureInputHeld: true, secureOwnerIsFront: true), b)
+        }
+        for b in ["com.apple.Terminal", "com.1password.1password", "com.google.Chromecast", "com.apple.mail", nil] as [String?] {
+            XCTAssertNotNil(AutofillRules.refusal(frontBundleId: b, secureInputHeld: false, secureOwnerIsFront: false), b ?? "nil")
+        }
+        // Some other app (a terminal's Secure Keyboard Entry, a password manager) holds secure input.
+        XCTAssertNotNil(AutofillRules.refusal(frontBundleId: "com.google.Chrome", secureInputHeld: true, secureOwnerIsFront: false))
+    }
+
     func testKelpieItself() {
         XCTAssertNotNil(FloorRules.verdict(t("com.kelpie.app")))
         XCTAssertNotNil(FloorRules.verdict(t("com.kelpie.driver")))

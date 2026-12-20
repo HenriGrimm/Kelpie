@@ -119,7 +119,12 @@ grants again. Ad-hoc builds also fail peer pinning unless both sides run with `K
   field or the secure-input owner (`kCGSSessionSecureInputPID`) is the target or frontmost app. `ax.setValue`
   refuses secure elements and targets holding secure input (and re-runs the full check before its paste fallback);
   `ax.select` refuses secure elements. Clicks, drags and scrolls are not blocked by secure input (the floor still
-  applies), so the agent can always click away from a password field. Secure fields never carry a `value`.
+  applies), so the agent can always click away from a password field. Secure fields never carry a `value`; they
+  carry `filled` (whether they hold text) when AXValue or AXNumberOfCharacters says.
+- **Autofill:** `input.autofill {manager: "1password"|"bitwarden"}` presses that manager's fixed fill shortcut
+  (⌘\ or ⇧⌘L, `KelpieLogic/AutofillRules.swift`) only with a browser in front. It is the one key route that runs
+  while the front browser's own password field holds secure input; another holder is refused with `secure_input`.
+  The manager fills the page; nothing is typed.
 - **URLs:** http, https, mailto plus `allowedSchemes`; never `x-apple.systempreferences:`, `javascript:`,
   `data:`, `vbscript:`; `file:` only if allowed and never into Kelpie's config. The app that would handle the URL
   is floor-checked too.

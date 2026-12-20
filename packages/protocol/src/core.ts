@@ -211,8 +211,17 @@ export interface Settings {
    * `look`. Needs a vision model; costs prompt time each turn (docs/research/always-screen.md).
    */
   alwaysSendScreen?: boolean;
+  /**
+   * The password manager whose browser autofill shortcut the pilot's `autofill`
+   * presses. 'auto': 1Password when its app is running, else Bitwarden. Kelpie
+   * never sees or types the password: the manager fills the page itself.
+   */
+  passwordManager?: PasswordManager;
   onboarded: boolean;
 }
+
+export type PasswordManager = 'auto' | '1password' | 'bitwarden' | 'off';
+export const PASSWORD_MANAGERS: readonly PasswordManager[] = ['auto', '1password', 'bitwarden', 'off'];
 
 export const DEFAULT_SETTINGS: Settings = {
   autonomy: 'auto',
@@ -233,6 +242,7 @@ export const DEFAULT_SETTINGS: Settings = {
   auditRetentionDays: 30,
   showAgentCursor: true,
   alwaysSendScreen: false,
+  passwordManager: 'auto',
   onboarded: false,
 };
 

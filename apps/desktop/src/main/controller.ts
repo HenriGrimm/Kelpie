@@ -15,7 +15,7 @@ import os from 'node:os';
 import { app, clipboard, dialog, nativeTheme, powerMonitor, screen, shell } from 'electron';
 
 import type { CoreCommand, CoreEvent, Settings, StepReport, TaskPhase } from '@kelpie/protocol';
-import { DEFAULT_SETTINGS, providerById, validKeyRef } from '@kelpie/protocol';
+import { DEFAULT_SETTINGS, PASSWORD_MANAGERS, providerById, validKeyRef } from '@kelpie/protocol';
 
 import { formatCombo, speakCombo, validateCombo } from '../shared/hotkeys.ts';
 import { idleCloses, stopEffect } from '../shared/hud-task.ts';
@@ -1537,6 +1537,7 @@ export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Setting
   const p = patch as Record<string, unknown>;
   if (typeof p.autonomy === 'string' && AUTONOMY.includes(p.autonomy)) out.autonomy = p.autonomy as Settings['autonomy'];
   if (typeof p.speed === 'string' && SPEED.includes(p.speed)) out.speed = p.speed as Settings['speed'];
+  if (typeof p.passwordManager === 'string' && (PASSWORD_MANAGERS as readonly string[]).includes(p.passwordManager)) out.passwordManager = p.passwordManager as Settings['passwordManager'];
   for (const key of ['pushToTalk', 'stopHotkey', 'approveHotkey'] as const) {
     const v = p[key];
     if (typeof v === 'string' && !validateCombo(v)) out[key] = v;

@@ -29,6 +29,8 @@ export type Action =
   | { kind: 'shortcut'; name: string }
   | { kind: 'wait'; ms: number }
   | { kind: 'look' }
+  /** Has the user's password manager fill the sign-in form in the front browser tab. */
+  | { kind: 'autofill' }
   | { kind: 'ask'; question: string }
   | { kind: 'done'; summary: string }
   | { kind: 'fail'; reason: string };
@@ -42,7 +44,7 @@ export const MAX_ACTIONS_PER_TURN = 4;
 /** Every verb parseAction knows. A reply line starting with one of these must parse. */
 export const ACTION_VERBS: ReadonlySet<string> = new Set([
   'press', 'context', 'set', 'type', 'key', 'menu', 'select', 'click', 'rightclick', 'doubleclick', 'scroll', 'drag',
-  'find', 'open_app', 'open_url', 'script', 'shortcut', 'wait', 'look', 'ask', 'done', 'fail',
+  'find', 'open_app', 'open_url', 'script', 'shortcut', 'wait', 'look', 'autofill', 'ask', 'done', 'fail',
 ]);
 
 export interface Turn {
@@ -271,6 +273,9 @@ export function parseAction(raw: string): Action {
     case 'look':
       if (tokens.length) throw new ParseError('look takes no arguments', line);
       return { kind: 'look' };
+    case 'autofill':
+      if (tokens.length) throw new ParseError('autofill takes no arguments', line);
+      return { kind: 'autofill' };
     case 'ask': {
       const question = str();
       end();
@@ -382,6 +387,8 @@ export function actionFromCall(verbRaw: string, args: Args): string | null {
     }
     case 'look':
       return 'look';
+    case 'autofill':
+      return 'autofill';
     case 'ask':
       return (s => (s ? `ask ${s}` : null))(str('question', 'text', 'message'));
     case 'done':
@@ -464,7 +471,7 @@ export function rewriteStructured(text: string): string {
         // Broken tags ("<parameter=Mail</parameter>", a stray "</parameter>"): keep only the text.
         const bare = body.replace(/<parameter=([^<>]*)<\/parameter>/gi, '$1').replace(/<\/?parameter[^>]*>/gi, '').trim();
         // The whole action line as the body: <function=set>#60 "dana@example.com"</function>.
-        const asLine = bare ? tryParseAction(`${verb} ${bare}`) : verb === 'look' ? tryParseAction('look') : null;
+        const asLine = bare ? tryParseAction(`${verb} ${bare}`) : verb === 'look' || verb === 'autofill' ? tryParseAction(verb) : null;
         if (asLine) return `\n${formatAction(asLine)}\n`;
         if (bare) args._ = bare;
       }
@@ -571,7 +578,7 @@ function joinOpenStrings(lines: string[]): string[] {
 function actionInNote(note: string): { note: string; action: Action } | null {
   // Right after punctuation with no space ("…shortcut.key cmd+n"), any verb; after a space,
   // only a verb with an id or a quoted string, so prose ("take a look") stays prose.
-  for (const m of note.matchAll(/(?:[.:;!?…)]([a-z_]+) |(?:^|\s)([a-z_]+) (?=["#]))|[.:;!?…)](look)$/g)) {
+  for (const m of note.matchAll(/(?:[.:;!?…)]([a-z_]+) |(?:^|\s)([a-z_]+) (?=["#]))|[.:;!?…)](look|autofill)$/g)) {
     const verb = m[1] ?? m[2] ?? m[3];
     if (!ACTION_VERBS.has(verb)) continue;
     const at = m.index! + m[0].lastIndexOf(verb);
@@ -715,6 +722,8 @@ export function formatAction(a: Action): string {
       return `wait ${a.ms}`;
     case 'look':
       return 'look';
+    case 'autofill':
+      return 'autofill';
     case 'ask':
       return `ask ${quote(a.question)}`;
     case 'done':
@@ -746,7 +755,7 @@ export function actionGrammar(opts: { vision: boolean; maxActions?: number; os?:
 note ::= "> " notechar{1,100} "\n"
 notechar ::= [^\n<>{}]
 body ::= terminal | step ("\n" step){0,${max - 1}}
-step ::= press | set | type | key | menu | select | context | clicktarget | scroll | drag | find | openapp | openurl | script${shortcutStep} | wait${visionActions}
+step ::= press | set | type | key | menu | select | context | clicktarget | scroll | drag | find | openapp | openurl | script${shortcutStep} | wait | autofill${visionActions}
 terminal ::= ask | done | fail
 id ::= "#" [0-9]{1,6}
 num ::= [0-9]{1,5}
@@ -765,6 +774,7 @@ context ::= "context " id
 clicktarget ::= "click " str
 clickpt ::= ("click " | "rightclick " | "doubleclick ") num "," num
 look ::= "look"
+autofill ::= "autofill"
 scroll ::= "scroll " (id " ")? ("up" | "down" | "left" | "right") " " [1-9] [0-9]?
 drag ::= "drag " id " -> " id
 find ::= "find " str

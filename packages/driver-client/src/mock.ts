@@ -41,6 +41,8 @@ export interface MockApp {
   onScroll?: (node: MockNode, direction: string, scene: MockDriver) => void;
   onSetValue?: (node: MockNode, value: string, scene: MockDriver) => void;
   onKeys?: (combo: string, scene: MockDriver) => void;
+  /** input.autofill: the password manager's fill shortcut. */
+  onAutofill?: (manager: '1password' | 'bitwarden', scene: MockDriver) => void;
   onType?: (text: string, scene: MockDriver) => void;
   /** Return true when the app has this menu item; other paths fail as not_found, like the real driver. */
   onMenu?: (path: string[], scene: MockDriver) => boolean | void;
@@ -130,6 +132,7 @@ export class MockDriver implements Driver {
       fp: node.fp ?? `${node.role}:${node.label ?? ''}`,
       more: node.more,
       secure: node.secure,
+      filled: node.secure ? !!node.value : undefined,
       url: node.url,
     };
   }
@@ -250,6 +253,9 @@ export class MockDriver implements Driver {
       case 'input.keys':
         this.front?.onKeys?.(p.combo, this);
         return r({ ok: true });
+      case 'input.autofill':
+        this.front?.onAutofill?.(p.manager, this);
+        return r({ ok: true, combo: p.manager === '1password' ? 'cmd+\\' : 'cmd+shift+l' });
       case 'input.type': {
         const app = this.front;
         const focused = app?.nodes.find((n) => n.id === app.focusedId);

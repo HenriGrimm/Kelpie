@@ -196,6 +196,8 @@ struct ElementInfo {
     var frame: CGRect?
     var url: String?
     var secure = false
+    /// Secure fields: whether they hold text (never what). nil when it can't be read.
+    var filled: Bool?
     /// AXChildren, when read with `children: true` (empty if the element has none); nil otherwise.
     var children: [AXUIElement]?
     /// Set when the element no longer exists.
@@ -220,6 +222,14 @@ struct ElementInfo {
     }
 
     static let checkRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXMenuItemCheckbox"]
+
+    /// Whether a secure field holds text, without keeping any of it: browsers report the bullets as
+    /// AXValue, AppKit may report nothing and only a character count. nil when neither can be read.
+    static func secureFieldFilled(_ el: AXUIElement, rawValue: CFTypeRef?) -> Bool? {
+        if let s = AX.stringValue(rawValue), !s.isEmpty { return true }
+        if let n = AX.attr(el, kAXNumberOfCharactersAttribute) as? NSNumber { return n.intValue > 0 }
+        return AX.stringValue(rawValue) != nil ? false : nil
+    }
 
     /// Reads one element with a single batched call (plus AXTitleUIElement when needed).
     static func read(_ el: AXUIElement, children: Bool = false) -> ElementInfo {
@@ -247,6 +257,7 @@ struct ElementInfo {
         info.placeholder = clean(AX.stringValue(v[NodeAttrs.placeholder]))
         info.ident = clean(AX.stringValue(v[NodeAttrs.ident]))
 
+        if info.secure { info.filled = secureFieldFilled(el, rawValue: v[NodeAttrs.value]) }
         if !info.secure, let raw = v[NodeAttrs.value] {
             let t = CFGetTypeID(raw)
             if t == CFBooleanGetTypeID() {
@@ -425,6 +436,7 @@ struct NodeOut {
         if let c = info.checked { d["checked"] = c }
         if more > 0 { d["more"] = more }
         if info.secure { d["secure"] = true }
+        if info.secure, let f = info.filled { d["filled"] = f }
         if let u = info.url { d["url"] = u }
         return d
     }

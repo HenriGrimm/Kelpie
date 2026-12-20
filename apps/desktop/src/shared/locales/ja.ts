@@ -702,6 +702,11 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Kelpie のエンジンが停止しました (コード {0})。再起動しています…',
   'step {0}': 'ステップ {0}',
   '{0} progress': '{0} の進行状況',
+  'Signing in with your password manager': 'パスワードマネージャーでサインインしています',
+  'Sign in with my password manager': 'パスワードマネージャーでサインイン',
+  'On a sign-in page, Kelpie presses your password manager’s fill shortcut and the manager fills in the login it saved for that site. Kelpie never sees, says or types your passwords. Automatic uses 1Password when its app is open, otherwise Bitwarden.': 'サインインページで、Kelpie はパスワードマネージャーの自動入力ショートカットを押し、マネージャーがそのサイト用に保存したログイン情報を入力します。Kelpie がパスワードを見たり、読み上げたり、入力したりすることはありません。「自動」は 1Password のアプリが開いていれば 1Password、それ以外は Bitwarden を使います。',
+  'Automatic': '自動',
+  'Sign-ins': 'サインイン',
 };
 
 export default messages;

@@ -114,7 +114,7 @@ export function formatNode(node: AXNode, extras: { isDefault?: boolean; isCancel
   if (!node.enabled) parts.push('disabled');
   if (extras.isDefault) parts.push('default');
   if (extras.isCancel) parts.push('cancel');
-  if (node.secure) parts.push('secure');
+  if (node.secure) parts.push(node.filled ? 'secure filled' : 'secure');
   if (node.url && node.role === 'AXLink') parts.push(`→ ${clip(node.url, 60)}`);
   if (node.more) parts.push(`(+${node.more} more)`);
   return parts.join(' ');
@@ -189,7 +189,8 @@ function sameNode(a: AXNode, b: AXNode): boolean {
     a.focused === b.focused &&
     a.selected === b.selected &&
     a.checked === b.checked &&
-    a.more === b.more
+    a.more === b.more &&
+    a.filled === b.filled
   );
 }
 

@@ -75,6 +75,8 @@ export interface AXNode {
   /** Count of children omitted (collapsed list rows, off-viewport). */
   more?: number;
   secure?: boolean;
+  /** Secure fields only: the field holds text (never what it is). Drivers before 0.1.7 leave it out. */
+  filled?: boolean;
   /** URL for AXLink / web areas, when available. */
   url?: string;
 }
@@ -206,6 +208,12 @@ export interface DriverMethods {
   'input.scroll': { params: Point & { dx: number; dy: number }; result: { ok: true } };
   /** combo like "cmd+shift+4", "return", "escape", "f5", "space". Mapped through the current keyboard layout. */
   'input.keys': { params: { combo: string; repeat?: number }; result: { ok: true } };
+  /**
+   * macOS: presses a password manager's own browser autofill shortcut (1Password ⌘\, Bitwarden ⇧⌘L), also
+   * while a password field holds secure input, which input.keys refuses. Only these fixed combos, only with a
+   * browser in front. The manager fills the page; nothing is typed. Drivers before 0.1.7 answer bad_request.
+   */
+  'input.autofill': { params: { manager: '1password' | 'bitwarden' }; result: { ok: true; combo: string } };
   /** auto = keystrokes for short ASCII on a US-like layout without IME, else clipboard paste (saved/restored). */
   'input.type': { params: { text: string; method?: 'auto' | 'keys' | 'paste' }; result: { ok: true; method: 'keys' | 'paste' } };
 

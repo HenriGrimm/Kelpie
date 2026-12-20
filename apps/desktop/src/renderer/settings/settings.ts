@@ -326,6 +326,18 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
   const s = state!;
   const deny = denyList({ value: s.settings.denyApps, onChange: (ids) => set({ denyApps: ids }) });
   const schemes = schemeEditor(s.settings.allowedUrlSchemes, (v) => set({ allowedUrlSchemes: v }));
+  const passwords = segmented({
+    label: t('Sign in with my password manager'),
+    hint: t('On a sign-in page, Kelpie presses your password manager’s fill shortcut and the manager fills in the login it saved for that site. Kelpie never sees, says or types your passwords. Automatic uses 1Password when its app is open, otherwise Bitwarden.'),
+    value: s.settings.passwordManager ?? 'auto',
+    options: [
+      { value: 'auto', label: t('Automatic') },
+      { value: '1password', label: '1Password' },
+      { value: 'bitwarden', label: 'Bitwarden' },
+      { value: 'off', label: t('Off') },
+    ],
+    onChange: (v) => set({ passwordManager: v }),
+  });
   const memory = toggle({ label: t('Remember how I work'), hint: t('People, folders and preferences, stored on {0} with local embeddings.', thisComputer()), checked: s.settings.memoryEnabled, onChange: (on) => set({ memoryEnabled: on }) });
   const days = h('input.input.num', { type: 'number', min: '1', max: '365', step: '1', id: 'audit-days', 'aria-describedby': 'audit-hint' }) as HTMLInputElement;
   days.value = String(s.settings.auditRetentionDays);
@@ -351,6 +363,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
         h('div', null, isWindows() ? t('Password managers and Credential Manager, password fields, UAC and sign-in prompts, Windows Security, and Kelpie’s own files. Kelpie refuses these even if asked, and so does KelpieDriver.') : t('Password managers and Keychain, password fields, macOS security and privacy prompts, Login Items, and Kelpie’s own files. Kelpie refuses these even if asked, and so does KelpieDriver.')),
       ),
     ),
+    ...group(t('Sign-ins'), passwords.el),
     h('h2.group', null, t('Apps Kelpie won’t touch')),
     h('div.box', null, deny.el),
     ...group(t('Links and memory'), schemes.el, memory.el, audit),
@@ -360,6 +373,7 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
     update: (st) => {
       deny.set(st.settings.denyApps);
       schemes.set(st.settings.allowedUrlSchemes);
+      passwords.set(st.settings.passwordManager ?? 'auto');
       memory.set(st.settings.memoryEnabled);
       if (document.activeElement !== days) days.value = String(st.settings.auditRetentionDays);
     },
