@@ -707,6 +707,15 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Kelpie 的引擎已停止（代码 {0}）。正在重新启动…',
   'step {0}': '第 {0} 步',
   '{0} progress': '{0} 进度',
+  'When Kelpie is idle': 'Kelpie 空闲时',
+  'Unload the model when idle': '空闲时卸载模型',
+  'Frees the memory the model takes once Kelpie has had nothing to do for a while. The next command waits a few seconds while it loads again.': 'Kelpie 一段时间无事可做后，释放模型占用的内存。下一条命令需要等几秒钟，等模型重新加载。',
+  'Unload after': '卸载时间',
+  'How long Kelpie waits with nothing to do. A running task, a question or a command you’re saying keeps the model loaded.': 'Kelpie 空闲多久后卸载。正在运行的任务、等待回答的问题或你正在说的命令都会让模型保持加载。',
+  '{0} minute': '{0} 分钟',
+  '{0} minutes': '{0} 分钟',
+  '{0} hour': '{0} 小时',
+  '{0} hours': '{0} 小时',
 };
 
 export default messages;

@@ -111,6 +111,8 @@ export class MockCore implements CoreLink {
       profile: tier,
       models: PROFILE_MODELS[tier].map((m) => ({ ...m, state: granted ? 'warm' : 'absent' })),
       voice: 'ready',
+      // As profiles/*.json: Compact unloads after 10 min idle, Standard after 30, Pro and Max keep the model.
+      idleUnloadDefaultMin: tier === 'compact' ? 10 : tier === 'standard' ? 30 : null,
       task: null,
     };
   }

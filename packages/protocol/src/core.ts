@@ -163,6 +163,8 @@ export interface CoreStatus {
   language?: string;
   /** A speech model being downloaded for that language ("Multilingual dictation"). */
   voiceDownloading?: string;
+  /** The profile's own idle unload, in minutes (null: it keeps the model loaded); Settings › Models shows it as the default. */
+  idleUnloadDefaultMin?: number | null;
   task: { taskId: string; phase: TaskPhase; request: string } | null;
 }
 
@@ -211,7 +213,28 @@ export interface Settings {
    * `look`. Needs a vision model; costs prompt time each turn (docs/research/always-screen.md).
    */
   alwaysSendScreen?: boolean;
+  /**
+   * Stop the local model after Kelpie has been idle `unloadAfterMin` minutes, freeing
+   * its memory; the next command loads it again. Unset: the profile's default
+   * (`CoreStatus.idleUnloadDefaultMin`).
+   */
+  unloadWhenIdle?: boolean;
+  /** Minutes idle before the model unloads (1–1440). Unset: the profile's, else 15. */
+  unloadAfterMin?: number;
   onboarded: boolean;
+}
+
+/** Minutes idle before the model unloads when the setting is on and the profile names none. */
+export const DEFAULT_UNLOAD_AFTER_MIN = 15;
+
+/**
+ * Minutes idle before the local model unloads, or null to keep it loaded:
+ * the user's setting, else the profile's default.
+ */
+export function idleUnloadMinutes(settings: Pick<Settings, 'unloadWhenIdle' | 'unloadAfterMin'>, profileDefault: number | null): number | null {
+  if (settings.unloadWhenIdle === false) return null;
+  if (settings.unloadWhenIdle === undefined && profileDefault == null) return null;
+  return settings.unloadAfterMin ?? profileDefault ?? DEFAULT_UNLOAD_AFTER_MIN;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

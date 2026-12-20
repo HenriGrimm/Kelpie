@@ -703,6 +703,15 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Kelpie 엔진이 멈췄습니다(코드 {0}). 다시 시작하는 중…',
   'step {0}': '{0}단계',
   '{0} progress': '{0} 진행 상황',
+  'When Kelpie is idle': 'Kelpie가 유휴 상태일 때',
+  'Unload the model when idle': '유휴 시 모델 내리기',
+  'Frees the memory the model takes once Kelpie has had nothing to do for a while. The next command waits a few seconds while it loads again.': 'Kelpie가 한동안 할 일이 없으면 모델이 차지하는 메모리를 비웁니다. 다음 명령은 모델을 다시 불러오는 몇 초 동안 기다립니다.',
+  'Unload after': '내리기까지',
+  'How long Kelpie waits with nothing to do. A running task, a question or a command you’re saying keeps the model loaded.': 'Kelpie가 할 일 없이 기다리는 시간입니다. 실행 중인 작업, 질문, 말하고 있는 명령이 있으면 모델을 계속 불러온 상태로 둡니다.',
+  '{0} minute': '{0}분',
+  '{0} minutes': '{0}분',
+  '{0} hour': '{0}시간',
+  '{0} hours': '{0}시간',
 };
 
 export default messages;
