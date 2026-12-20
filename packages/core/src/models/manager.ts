@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CoreEvent, CoreStatus, Settings } from '@kelpie/protocol';
+import { idleUnloadMinutes, type CoreEvent, type CoreStatus, type Settings } from '@kelpie/protocol';
 import type { Pilot, PilotCall } from '../agent/session.ts';
 import { chat, type ChatEndpoint, type ChatResponse } from './chat.ts';
 import { download, isGguf, remoteFileInfo, sha256File } from './download.ts';
@@ -26,6 +26,8 @@ export interface ModelManagerOptions {
   /** This Mac's RAM; defaults to os.totalmem(). */
   memBytes?: number;
   settings: () => Settings;
+  /** A task, card or spoken command is under way: the idle unload waits for it. */
+  busy?: () => boolean;
   /** A stored API key by name (Kelpie.app sends them); else the environment variable of that name is used. */
   secret?: (ref: string) => string | undefined;
   emit: (event: CoreEvent) => void;
@@ -54,6 +56,8 @@ export class ModelManager {
   private state: CoreStatus['models'][number]['state'] = 'absent';
   private detail: string | undefined;
   private prefixKey: string | null = null;
+  /** The system prefix's saved slot when the model was unloaded; restored when the same weights load again. */
+  private unloadedPrefix: { key: string; model: string } | null = null;
   private downloading: AbortController | null = null;
   /** Files of the located model found damaged after a failed load; the next prepare repairs them. */
   private damaged: { spec: ModelSpec; files: string[] } | null = null;
@@ -305,6 +309,14 @@ export class ModelManager {
         this.damaged = { spec: located.spec, files: bad.map((b) => b.file) };
         throw new Error(`${bad.map((b) => `${path.basename(b.file)} is damaged (${b.why})`).join('; ')}. Try Again downloads ${bad.length === 1 ? 'it' : 'them'} again.`);
       }
+      // Loaded again after an unload: put the system prefix back from disk before any
+      // request runs, so the command that woke the model skips prefilling it.
+      const saved = this.unloadedPrefix;
+      this.unloadedPrefix = null;
+      if (saved?.model === located.model && (await server.restoreSlot(saved.key).catch(() => false))) {
+        this.prefixKey = saved.key;
+        this.opts.log('info', 'restored cached system prefix');
+      }
       this.server = server;
       this.lastError = null;
       this.setState('warm', `${located.spec.name} ready in ${(server.loadMs / 1000).toFixed(1)} s`);
@@ -322,20 +334,36 @@ export class ModelManager {
     }
   }
 
-  /** Resets the idle-unload timer (PLAN §3.3 residency). */
+  /** Minutes idle before the model unloads (Settings › Models, else the profile), or null. */
+  get idleUnloadMin(): number | null {
+    return idleUnloadMinutes(this.opts.settings(), this.opts.profile.pilot.idleUnloadMin);
+  }
+
+  /** Restarts the idle-unload countdown (PLAN §3.3 residency); none while no model is loaded. */
   touch(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    const minutes = this.opts.profile.pilot.idleUnloadMin;
-    if (minutes == null) return;
-    this.idleTimer = setTimeout(() => this.unload('idle'), minutes * 60_000);
+    this.idleTimer = null;
+    const minutes = this.idleUnloadMin;
+    if (minutes == null || !this.server) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      // A long approval wait or a user still talking is not idle: look again later.
+      if (this.opts.busy?.()) this.touch();
+      else this.unload('idle');
+    }, minutes * 60_000);
     this.idleTimer.unref();
   }
 
   unload(reason: string): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     if (!this.server) return;
     this.opts.log('info', `unloading pilot (${reason})`);
     const s = this.server;
     this.server = null;
+    // The system prefix stays saved on disk: the next load restores it instead of prefilling again.
+    if (this.prefixKey && this.located) this.unloadedPrefix = { key: this.prefixKey, model: this.located.model };
+    this.prefixKey = null;
     s.stop();
     this.setState(this.located ? 'cold' : 'absent', `unloaded (${reason})`);
   }

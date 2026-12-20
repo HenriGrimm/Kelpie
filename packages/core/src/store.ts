@@ -79,6 +79,8 @@ function sanitize(s: Settings): Settings {
     auditRetentionDays: Math.min(365, Math.max(1, Number(s.auditRetentionDays) || 30)),
     alwaysListening: typeof s.alwaysListening === 'boolean' ? s.alwaysListening : true,
     wakeWord: cleanWakeWord(s.wakeWord),
+    unloadWhenIdle: typeof s.unloadWhenIdle === 'boolean' ? s.unloadWhenIdle : undefined,
+    unloadAfterMin: Number.isFinite(s.unloadAfterMin) ? Math.min(1440, Math.max(1, Math.round(s.unloadAfterMin!))) : undefined,
     language: s.language === 'auto' || languageInfo(s.language) ? s.language : 'auto',
   };
 }

@@ -710,6 +710,15 @@ const messages: Messages = {
   'Kelpie’s engine stopped (code {0}). Restarting…': 'Le moteur de Kelpie s’est arrêté (code {0}). Redémarrage…',
   'step {0}': 'étape {0}',
   '{0} progress': 'progression de {0}',
+  'When Kelpie is idle': 'Quand Kelpie est inactif',
+  'Unload the model when idle': 'Décharger le modèle en cas d’inactivité',
+  'Frees the memory the model takes once Kelpie has had nothing to do for a while. The next command waits a few seconds while it loads again.': 'Libère la mémoire occupée par le modèle quand Kelpie n’a rien eu à faire depuis un moment. La commande suivante attend quelques secondes le temps qu’il se recharge.',
+  'Unload after': 'Décharger après',
+  'How long Kelpie waits with nothing to do. A running task, a question or a command you’re saying keeps the model loaded.': 'Combien de temps Kelpie attend sans rien faire. Une tâche en cours, une question ou une commande que vous êtes en train de dire gardent le modèle chargé.',
+  '{0} minute': '{0} minute',
+  '{0} minutes': '{0} minutes',
+  '{0} hour': '{0} heure',
+  '{0} hours': '{0} heures',
 };
 
 export default messages;

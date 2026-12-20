@@ -7,7 +7,7 @@
 import './settings.css';
 
 import type { Settings, TierId } from '@kelpie/protocol';
-import { LANGUAGES, PROVIDERS, providerById, resolveLanguage, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
+import { DEFAULT_UNLOAD_AFTER_MIN, idleUnloadMinutes, LANGUAGES, PROVIDERS, providerById, resolveLanguage, validKeyRef, type ProviderPreset } from '@kelpie/protocol';
 
 import { formatCombo } from '../../shared/hotkeys.ts';
 import { languageName, m, t, tn } from '../../shared/i18n.ts';
@@ -368,6 +368,42 @@ function privacy(): { el: HTMLElement; update: (s: AppState) => void } {
 
 // ── Models ──────────────────────────────────────────────────────────────────
 
+// ── Unload when idle ────────────────────────────────────────────────────────
+
+const UNLOAD_CHOICES = [5, 10, 15, 30, 60, 120];
+
+const minutesText = (n: number): string => (n >= 60 && n % 60 === 0 ? tn(n / 60, '{0} hour', '{0} hours') : tn(n, '{0} minute', '{0} minutes'));
+
+/** Settings › Models › Memory: unload the local model after a while idle (the profile's default until changed). */
+function idleUnload(): { el: HTMLElement; update: (s: AppState) => void } {
+  const profileMin = (st: AppState): number | null => st.status?.idleUnloadDefaultMin ?? null;
+  const delay = (st: AppState): number => st.settings.unloadAfterMin ?? profileMin(st) ?? DEFAULT_UNLOAD_AFTER_MIN;
+  const after = h('select.input', { id: 'unload-after', 'aria-label': t('Unload after') }) as HTMLSelectElement;
+  const unload = toggle({
+    label: t('Unload the model when idle'),
+    hint: t('Frees the memory the model takes once Kelpie has had nothing to do for a while. The next command waits a few seconds while it loads again.'),
+    checked: idleUnloadMinutes(state!.settings, profileMin(state!)) != null,
+    onChange: (on) => set(on ? { unloadWhenIdle: true, unloadAfterMin: Number(after.value) } : { unloadWhenIdle: false }),
+  });
+  after.addEventListener('change', () => set({ unloadWhenIdle: true, unloadAfterMin: Number(after.value) }));
+  const afterRow = h('div.row', null, h('div.row-text', null, h('label', { for: 'unload-after' }, t('Unload after')), h('div.hint', null, t('How long Kelpie waits with nothing to do. A running task, a question or a command you’re saying keeps the model loaded.'))), after);
+  const fill = (st: AppState): void => {
+    const d = delay(st);
+    const choices = UNLOAD_CHOICES.includes(d) ? UNLOAD_CHOICES : [...UNLOAD_CHOICES, d].sort((a, b) => a - b);
+    after.replaceChildren(...choices.map((n) => h('option', { value: String(n) }, minutesText(n))));
+    after.value = String(d);
+  };
+  fill(state!);
+  const draw = (st: AppState): void => {
+    const on = idleUnloadMinutes(st.settings, profileMin(st)) != null;
+    unload.set(on);
+    after.disabled = !on;
+    if (document.activeElement !== after) fill(st);
+  };
+  draw(state!);
+  return { el: h('div.box', null, unload.el, afterRow), update: draw };
+}
+
 function models(): { el: HTMLElement; update: (s: AppState) => void } {
   const tierBox = h('div.box');
   const modelBox = h('div.box');
@@ -395,6 +431,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
   tierSel.addEventListener('change', () => set({ tierOverride: (tierSel.value || null) as TierId | null }));
 
   const endpoint = endpointSection();
+  const idle = idleUnload();
 
   const calib = h('div.hint');
   const el = h(
@@ -408,6 +445,8 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
     h('h2.group', null, t('Models')),
     modelBox,
     h('div.button-row', null, h('button.btn', { type: 'button', onclick: () => kelpie.send({ type: 'models.prepare' }) }, t('Download & Prepare')), h('button.btn', { type: 'button', onclick: () => { calib.textContent = t('Measuring… about 20 seconds.'); kelpie.send({ type: 'calibrate' }); } }, t('Run Speed Test')), calib),
+    h('h2.group', null, t('When Kelpie is idle')),
+    idle.el,
     h('h2.group', null, t('Cloud models and other computers')),
     endpoint.el,
   );
@@ -434,6 +473,7 @@ function models(): { el: HTMLElement; update: (s: AppState) => void } {
         ),
       );
       endpoint.update(st);
+      idle.update(st);
       fillTiers(st.detectedTier);
       if (document.activeElement !== tierSel) tierSel.value = st.settings.tierOverride ?? '';
       const list = st.status?.models ?? [];

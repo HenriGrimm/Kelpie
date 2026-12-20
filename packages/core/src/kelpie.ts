@@ -245,6 +245,8 @@ export class Kelpie {
       // Turning voice match off forgets the learned voice.
       if (s.voiceMatch === false && this.voiceprint.size) this.forgetVoice();
       this.selectProfile();
+      // Turned on, off or a new delay: count the idle time from now.
+      this.models?.touch();
       void this.registerHotkeys();
     });
     if (this.opts.prewarm && this.models?.model) void this.prewarm();
@@ -270,7 +272,7 @@ export class Kelpie {
     const switching = !!this.profile;
     this.profile = profile;
     if (this.models) this.models.setProfile(profile);
-    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), secret: (ref) => this.secrets.get(ref), emit: this.opts.emit, log: this.log, userAgent: `Kelpie/${this.opts.appVersion}` });
+    else this.models = new ModelManager({ dataDir: this.opts.dataDir, resourcesDir: this.opts.resourcesDir, profile, memBytes, settings: () => this.settings.get(), busy: () => !!this.task || !!this.pending || this.listener?.state === 'addressed', secret: (ref) => this.secrets.get(ref), emit: this.opts.emit, log: this.log, userAgent: `Kelpie/${this.opts.appVersion}` });
     this.log('info', `tier ${profile.label} (${detected.reason}${override ? `, overridden to ${override}` : ''}); pilot ${this.models.model ? this.models.model.spec.name : 'not on disk'}`);
     this.emitStatus();
     // The user picked this profile: get its model (download if needed) and warm it.
@@ -1076,6 +1078,7 @@ export class Kelpie {
       voice: this.voiceState,
       language: this.spokenLanguage().code,
       ...(this.voiceDownloading ? { voiceDownloading: this.voiceDownloading } : {}),
+      idleUnloadDefaultMin: this.profile?.pilot.idleUnloadMin ?? null,
       task: this.task ? { taskId: this.task.taskId, phase: this.task.currentPhase, request: this.task.request } : null,
     };
   }
