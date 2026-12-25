@@ -96,8 +96,8 @@ export const DICTATION_EN_06B: DictationModel = Object.freeze({
   attribution: 'NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0), ONNX export by k2-fsa sherpa-onnx',
   archive: Object.freeze({
     urls: [`${SHERPA_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2`],
-    sha256: '6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714',
-    bytes: 482_440_461,
+    sha256: 'a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc',
+    bytes: 482_499_464,
     root: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
     files: [
       { name: 'encoder.int8.onnx', bytes: 652_282_309 },
@@ -655,6 +655,7 @@ async function fetchToFile(url: string, part: string, bytes: number, signal: Abo
       transform(chunk: Buffer, _encoding, callback) {
         received += chunk.length;
         if (received > bytes) {
+          void fsp.rm(part, { force: true });
           callback(new Error(`The download is larger than expected (${bytes} bytes)`));
           return;
         }
