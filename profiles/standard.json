@@ -123,9 +123,9 @@
         "family": "qwen"
       }
     ],
-    "ctx": 32768,
+    "ctx": 16384,
     "kvType": "q8_0",
-    "maxImageTokens": 1024,
+    "maxImageTokens": 576,
     "residency": "warm",
     "idleUnloadMin": 30
   },
